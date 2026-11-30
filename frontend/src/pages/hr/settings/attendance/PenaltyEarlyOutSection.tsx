@@ -215,7 +215,7 @@ export function PenaltyEarlyOutSection({
           { where: "Staff Payroll", what: "the day is paid as a Half Day", to: "/hr/payroll" },
         ]}
         defaultText="On, before 16:30"
-        note="Works whether or not the Penalty Early Out switch is on. The day is charged once: it is not also a Penalty Early Out, and a quarter-shift arrival on the same day is not deducted again. Not applied to a day with an approved half-day leave, half-day CL, birthday or compensation half, nor to today's day before its shift has ended."
+        note="Works whether or not the Penalty Early Out switch is on. The day is charged once: it is not also a Penalty Early Out, and a quarter-shift arrival on the same day is not deducted again. An approved unpaid afternoon half-day leave is judged the same way (the afternoon is the unpaid leave); a day with a paid half (half-day CL, birthday or compensation half) or a morning half-day leave is not, nor today's day before its shift has ended."
         preview={
           halfDayOn ? (
             <PreviewCard title="Example" scenario={scenario} testId="half-day-exit-preview">

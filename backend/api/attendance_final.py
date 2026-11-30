@@ -1786,12 +1786,25 @@ def compute_day_record(emp, d: date_type, punch_logs=None, settings=None,
                 half_early, half_minutes, half_why = early_out_half_day_check(
                     day_secs[-1], effective_shift, settings, window_early=win_early, applied_evening=applied_evening,
                 )
-                if half_early and not leave_slot and computed.get("status") == AttendanceDayRecord.STATUS_PRESENT:
+                # An approved UNPAID afternoon half-day leave (a Leave Request; no paid CL / Birthday Compensation half on
+                # the day) is judged too (owner 2026-11-30): they worked the morning and the afternoon is the unpaid leave,
+                # so leaving before the cut-off is a Half Day, not a paid Full Day. Leaving at / after it stays a Full Day
+                # with no penalty (the leave covers the early exit). A morning half-day leave and paid halves are untouched.
+                unpaid_afternoon_leave = half_day_slot == LeaveRequest.HALF_DAY_AFTERNOON and not paid_halves
+                if (
+                    half_early
+                    and (not leave_slot or unpaid_afternoon_leave)
+                    and computed.get("status") == AttendanceDayRecord.STATUS_PRESENT
+                ):
                     computed["status"] = AttendanceDayRecord.STATUS_HALF
                     computed["shifts_earned"] = Decimal("0.50")
                     computed["is_half_shift"] = True
                     computed["early_leave"] = bool(getattr(settings, "early_out_penalty_in_late_pool", False))
-                    if computed["early_leave"]:
+                    if unpaid_afternoon_leave:
+                        half_why = half_why.replace(
+                            "instead of a Penalty Early Out", "; the afternoon is the approved half-day leave (unpaid)"
+                        ).replace(" ;", ";")
+                    elif computed["early_leave"]:
                         half_why += "; also counted as one Early-Out mark in the late pool"
                     computed["early_out_minutes"] = half_minutes
                     reason = _reason_without(computed.get("late_reason"), "Evening Early-Out")

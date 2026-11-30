@@ -143,6 +143,42 @@ class EngineTests(EngineBase):
         self.assertEqual((rec.status, rec.shifts_earned, rec.penalty_early_out), ("present", Decimal("1.00"), False))
         self.assertNotIn("Half Day for leaving early", rec.late_reason or "")
 
+    def judge_with_leave(self, slot, half_cl=None):
+        return compute_day_record(
+            self.emp,
+            DAY,
+            settings=PayrollSettings.get(),
+            half_day_leave_dates={DAY: slot},
+            half_cl_dates={DAY: half_cl} if half_cl else {},
+        )
+
+    def test_an_unpaid_afternoon_half_day_leave_leaving_before_1630_is_a_half_day(self):
+        # the 23 Nov case on production: approved afternoon half-day leave, last punch 14:30:51
+        self.set(early_out_penalty_in_late_pool=True)
+        self.punch(DAY, time(9, 0), time(14, 30, 51))
+        rec = self.judge_with_leave("afternoon")
+        self.assertEqual(
+            (rec.status, rec.shifts_earned, rec.is_half_day_leave, rec.penalty_early_out, rec.early_leave),
+            ("half_shift", Decimal("0.50"), True, False, False),
+        )
+        self.assertIn("the afternoon is the approved half-day leave (unpaid)", rec.late_reason)
+        self.assertNotIn("Penalty Early Out", rec.late_reason)
+
+    def test_an_afternoon_leave_leaving_at_or_after_1630_stays_a_full_day_without_penalty(self):
+        self.punch(DAY, time(9, 0), time(16, 30))
+        rec = self.judge_with_leave("afternoon")
+        self.assertEqual((rec.status, rec.shifts_earned, rec.penalty_early_out), ("present", Decimal("1.00"), False))
+
+    def test_a_paid_half_or_a_morning_leave_is_untouched(self):
+        self.punch(DAY, time(9, 0), time(15, 0))
+        # a paid half-day CL on the afternoon too: the CL pays that half, so the day stays 1.00
+        rec = self.judge_with_leave("afternoon", half_cl={"second_half"})
+        self.assertEqual((rec.status, rec.shifts_earned), ("present", Decimal("1.00")))
+        # a morning half-day leave, yet they came all morning and left at 15:00: not this rule
+        rec = self.judge_with_leave("morning")
+        self.assertEqual((rec.status, rec.shifts_earned), ("present", Decimal("1.00")))
+        self.assertNotIn("Half Day for leaving early", rec.late_reason or "")
+
     def test_payroll_pays_it_as_a_half_day(self):
         self.punch(DAY, time(9, 0), time(15, 0))
         self.punch(date(2026, 10, 21), time(9, 0), time(18, 5))
