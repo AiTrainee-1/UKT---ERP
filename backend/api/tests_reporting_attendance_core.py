@@ -113,6 +113,8 @@ class Base(TestCase):
         ps.attendance_mode = "simple"
         ps.morning_late_in_enabled = True
         ps.evening_early_out_enabled = True
+        # leaving before 16:30 is a Half Day since 2026-11-30 (tests_early_out_half_day): off here
+        ps.early_out_half_day_before = None
         ps.save()
 
         cls.b1 = Branch.objects.create(name="Unit 1", code="U1")

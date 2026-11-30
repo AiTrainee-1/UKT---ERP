@@ -111,13 +111,16 @@ class CatalogueTests(SimpleTestCase):
 
     def test_no_backend_source_file_builds_or_reads_the_portal_link_again(self):
         backend = Path(__file__).resolve().parent.parent
+        # HR emails' own {{portal_link}} / {{exit_portal_link}} variables (the onboarding and exit portals, 2026-11-28)
+        # are not the retired WhatsApp employee-portal link
+        allowed = {("email_catalog.py", "portal_link")}
         offenders = []
         for path in [*(backend / "api").glob("*.py"), backend / "config" / "settings.py"]:
             if path.name.startswith("tests"):
                 continue
             text = path.read_text(encoding="utf-8")
             for needle in ("EMPLOYEE_PORTAL_URL", "WHATSAPP_LINK_PREVIEW", "portal_link", "link_url", '"type": "link"'):
-                if needle in text:
+                if needle in text and (path.name, needle) not in allowed:
                     offenders.append(f"{path.name}: {needle}")
         self.assertEqual(offenders, [])
 

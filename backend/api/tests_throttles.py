@@ -35,6 +35,9 @@ FACTORY_RATES = {
     "otp_request": "300/min",
     "otp_verify": "600/min",
     "gate_submit": "120/min",
+    # the public careers page (recruitment_plus/careers.py, 2026-11-30)
+    "careers": "120/min",
+    "careers_apply": "10/min",
 }
 BASE = Path(dj_settings.BASE_DIR)
 

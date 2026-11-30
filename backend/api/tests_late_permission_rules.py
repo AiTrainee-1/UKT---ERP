@@ -83,6 +83,8 @@ class _RulesMixin:
         ps.evening_early_out_enabled = True
         ps.permission_monthly_cap = 3
         ps.late_free_allowance = 3
+        # leaving before 16:30 is a Half Day since 2026-11-30 (tests_early_out_half_day): off here
+        ps.early_out_half_day_before = None
         ps.save()
         cls.shift = _make_shift()
         cls.emp = Employee.objects.create(
@@ -613,6 +615,8 @@ class ExcusedDayTests(TestCase):
         ps = PayrollSettings.get()
         ps.attendance_mode = "simple"
         ps.evening_early_out_enabled = True
+        # leaving before 16:30 is a Half Day since 2026-11-30 (tests_early_out_half_day): off here
+        ps.early_out_half_day_before = None
         ps.save()
         cls.shift = _make_shift()
         cls.emp = Employee.objects.create(

@@ -42,6 +42,8 @@ class ZoneBoundaryTests(TestCase):
         cls.settings.afternoon_late_window_minutes = 60
         cls.settings.afternoon_permission_window_minutes = 60
         cls.settings.permission_monthly_cap = 3
+        # leaving before 16:30 is a Half Day since 2026-11-30 (tests_early_out_half_day): off here
+        cls.settings.early_out_half_day_before = None
         cls.settings.save()
 
         cls.shift = ShiftTemplate.objects.create(
@@ -227,6 +229,8 @@ class CompensationDayTests(TestCase):
     def setUpTestData(cls):
         cls.settings = PayrollSettings.get()
         cls.settings.attendance_mode = "strict"
+        # leaving before 16:30 is a Half Day since 2026-11-30 (tests_early_out_half_day): off here
+        cls.settings.early_out_half_day_before = None
         cls.settings.save()
 
         cls.shift = ShiftTemplate.objects.create(
