@@ -580,6 +580,8 @@ export function type2Pause(config: OvertimeConfig | undefined, featuresOff: bool
 
 export type AssignRow = {
   key: string;
+  /** The OT record (the "Choose date" calendar reads its month and suggestion). */
+  recordId: number;
   employeeId: number;
   employeeCode: string;
   employeeName: string;
@@ -597,6 +599,7 @@ export type AssignRow = {
 export function initialAssignRows(rows: OvertimeRow[]): AssignRow[] {
   return rows.map((r) => ({
     key: rowKey(r),
+    recordId: r.id,
     employeeId: r.employeeId,
     employeeCode: r.employeeCode,
     employeeName: r.employeeName,

@@ -691,14 +691,18 @@ class HelperRules(TestCase):
     def test_catalogue(self):
         # 2026-11-11: "request" became one kind per request type and "advance" general / term; the payroll month,
         # OT, bonus, interview and screening decisions got switches of their own (permission-inventory.md)
+        # 2026-11-28: compensation_placement (compensation days on a chosen date) and onboarding_insert (Staff
+        # Onboarding's Insert into HRMS), both extra rights on top of Edit; separation_confirm, settlement_approve and
+        # exit_feedback_view (Staff Offboarding), extra rights on top of Edit too
+        # 2026-11-30: requisition_approve (Recruitment & Workforce: HR's approval of a hiring requirement), on top of Edit
         self.assertEqual(
             hr_access.APPROVAL_KEYS,
             ("leave", "permission", "casual_leave", "missing_punch", "attendance_correction", "on_duty", "on_duty_punch",
              "outpass", "request_leave", "request_salary_enquiry", "request_shift_correction", "request_advance",
              "request_permission", "request_general", "resignation", "interview_result", "resume_decision",
-             "advance_general", "advance_term", "payroll_hold", "payroll_add", "payroll_finalize", "payroll_mark_paid",
-             "payroll_release", "payroll_mark_cleared", "compensation_ot", "birthday_compensation",
-             "bonus_status"),
+             "onboarding_insert", "separation_confirm", "settlement_approve", "exit_feedback_view", "requisition_approve", "advance_general", "advance_term", "payroll_hold", "payroll_add", "payroll_finalize",
+             "payroll_mark_paid", "payroll_release", "payroll_mark_cleared", "compensation_ot", "birthday_compensation",
+             "compensation_placement", "bonus_status"),
         )  # fmt: skip
         self.assertEqual(set(hr_access.ASSISTANT_LOCKED), {"missing_punch", "attendance_correction"})
         for kind in hr_access.APPROVAL_KINDS:

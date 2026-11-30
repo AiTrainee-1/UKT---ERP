@@ -54,6 +54,18 @@ const PAGES_WITHOUT_REFRESH: (string | RegExp)[] = [
   "/hr/salary-slip",
   // Missed Payroll puts the Refresh button in its title row, beside the month
   "/hr/missed-payroll",
+  // Recruitment settings (letter / email templates, automation, email log) puts the Refresh button in its title row
+  "/hr/recruitment/settings",
+  // Staff Onboarding (its tabs and each candidate's page in the path) puts the Refresh button in its title row
+  /^\/hr\/recruitment\/onboarding(\/|$)/,
+  // Staff Offboarding (its tabs and one resignation's page in the path): its title row has the Refresh button
+  /^\/hr\/resignation(\/|$)/,
+  // Recruitment & Workforce (Phase 4): Hiring Requirements, Job Openings, Applicants and Interviews (tabs and records in
+  // the path) have the Refresh button in their title row
+  /^\/hr\/recruitment\/(requirements|openings|applicants)(\/|$)/,
+  /^\/hr\/interviews(\/|$)/,
+  // Company Vehicle (its tabs and each vehicle's profile in the path): its title row has the Refresh button
+  /^\/hr\/vehicles(\/|$)/,
   "/hr/account-management",
   "/hr/user-management",
   "/hr/notifications",

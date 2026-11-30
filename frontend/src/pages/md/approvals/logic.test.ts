@@ -89,7 +89,8 @@ describe("HOD approvals helpers", () => {
       kind: "resignation",
       steps: [{ label: null, roles: ["hod"], state: "pending", by: null, at: null, comment: null }],
     });
-    expect(approvalWarning(last)).toMatch(/inactive/);
+    // owner 2026-11-28 (Staff Offboarding): accepting no longer deactivates; HR confirms the separation later
+    expect(approvalWarning(last)).toMatch(/stays active until HR confirms the separation/);
     const withHr = item({
       kind: "resignation",
       steps: [

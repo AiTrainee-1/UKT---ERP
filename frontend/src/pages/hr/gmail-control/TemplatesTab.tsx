@@ -234,23 +234,44 @@ function EditDialog({ template, onClose }: { template: GmailControlTemplate; onC
   );
 }
 
-export default function TemplatesTab() {
-  const { data, isLoading } = useGmailControlTemplates();
+/**
+ * `modules`: only the email types of these modules (the server's catalog keys), for a page that edits one area's emails
+ * (Recruitment settings -> Email templates: onboarding, offboarding, recruitment). Without it, every email type.
+ */
+export default function TemplatesTab({ modules }: { modules?: readonly string[] } = {}) {
+  const { data: all, isLoading, isError, error } = useGmailControlTemplates();
   const [editing, setEditing] = useState<GmailControlTemplate | null>(null);
 
-  if (isLoading || !data) return <Skeleton className="h-96 rounded-2xl" />;
+  if (isError) {
+    const said = (error as { data?: { error?: unknown } } | null)?.data?.error;
+    return (
+      <p role="alert" className="rounded-xl bg-red-50 px-3 py-2.5 text-sm text-red-700" data-testid="templates-error">
+        {typeof said === "string" && said.trim() ? said : "The email templates could not be loaded."}
+      </p>
+    );
+  }
+  if (isLoading || !all) return <Skeleton className="h-96 rounded-2xl" />;
 
+  const data = modules ? all.filter((t) => modules.includes(t.category)) : all;
   // Groups in the order the server lists them, one per module.
   const groups = Array.from(new Map(data.map((t) => [t.category, t.categoryLabel])).entries());
 
   return (
     <div className="space-y-5">
       <p className="text-xs text-gray-500">
-        The subject and text of every email the HRMS sends, in one place. Use variables such as{" "}
-        <code>{"{{employee_name}}"}</code> where the recipient's name, dates and so on should appear; the editor lists
-        the ones each email has and shows a live preview of the finished email. Attachments (the salary slip, the
-        letter) are added automatically.
+        The subject and text of {modules ? "each of these emails" : "every email the HRMS sends"}, in one place. Use
+        variables such as <code>{"{{employee_name}}"}</code> where the recipient's name, dates and so on should appear;
+        the editor lists the ones each email has and shows a live preview of the finished email. Attachments (the salary
+        slip, the letter) are added automatically.
       </p>
+      {data.length === 0 && (
+        <p
+          className="rounded-xl border-2 border-dashed border-slate-200 px-6 py-8 text-center text-sm text-slate-500"
+          data-testid="templates-empty"
+        >
+          No email types here yet.
+        </p>
+      )}
       {groups.map(([category, label]) => {
         const rows = data.filter((t) => t.category === category);
         return (

@@ -232,6 +232,7 @@ class GeminiClient:
         sleep: Callable[[float], None] = time.sleep,
         limiter: RateLimiter | None = None,
         on_request: Callable[[str, GeminiReply | None, GeminiError | None], None] | None = None,
+        timeout: tuple[float, float] | None = None,
     ):
         self.models = [m for m in models if m]
         self.api_key = api_key if api_key is not None else os.environ.get("GEMINI_API_KEY", "")
@@ -242,6 +243,8 @@ class GeminiClient:
         self.limiter = limiter if limiter is not None else shared_limiter(requests_per_minute)
         self.on_request = on_request
         self.requests_made = 0
+        # (connect, read) seconds; Resume Screening (recruitment_plus/screening_ai.py) asks for a shorter read than the MD
+        self.timeout = timeout or TIMEOUT
 
     # -- low level ---------------------------------------------------------------------------------------------
 
@@ -258,7 +261,7 @@ class GeminiClient:
         self.limiter.wait()
         self.requests_made += 1
         try:
-            response = self.session.post(url, headers=self._headers(), data=json.dumps(body), timeout=TIMEOUT)
+            response = self.session.post(url, headers=self._headers(), data=json.dumps(body), timeout=self.timeout)
         except requests.Timeout:
             raise GeminiError("timeout", "Gemini took too long to answer.") from None
         except requests.RequestException as exc:
@@ -297,8 +300,11 @@ class GeminiClient:
         allowed: list[str] | None = None,
         max_output_tokens: int = 4096,
         thinking: bool = True,
+        json_mode: bool = False,
     ) -> dict:
         body: dict[str, Any] = {"contents": contents, "generationConfig": {"maxOutputTokens": max_output_tokens}}
+        if json_mode:  # the reply is one JSON document (Resume Screening, 2026-11-30)
+            body["generationConfig"]["responseMimeType"] = "application/json"
         if system:
             body["systemInstruction"] = {"parts": [{"text": system}]}
         if tools:

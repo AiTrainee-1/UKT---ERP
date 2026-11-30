@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import {
   AlertTriangle,
   Briefcase,
+  CarFront,
   CheckCircle2,
   ClipboardList,
   Crown,
@@ -47,6 +48,7 @@ import HrUserDialog from "./account-management/HrUserDialog";
 import MdProfileTab from "./account-management/MdProfileTab";
 import RoleDialog from "./account-management/RoleDialog";
 import RolesTab from "./account-management/RolesTab";
+import VehiclePortalTab from "./account-management/VehiclePortalTab";
 import {
   NONE,
   NO_FILTERS,
@@ -88,6 +90,8 @@ export default function AccountManagement() {
   const [staffDialog, setStaffDialog] = useState<{ category: StaffCategory; user: HrUserItem | null } | null>(null);
   const [confirm, setConfirm] = useState<Confirm>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
+  // Vehicle portal logins (2026-11-28): the header's button opens that tab's dialog
+  const [vehicleCreating, setVehicleCreating] = useState(false);
 
   const updateUserMutation = useUpdateHrUser();
   const deleteUserMutation = useDeleteHrUser();
@@ -188,6 +192,10 @@ export default function AccountManagement() {
             >
               <UserPlus size={15} /> Create account
             </Button>
+          ) : tab === "vehicle_portal" ? (
+            <Button onClick={() => setVehicleCreating(true)} className="gap-1.5" data-testid="create-vehicle-login">
+              <UserPlus size={15} /> Create vehicle login
+            </Button>
           ) : (
             <Button
               onClick={() => setRoleDialog({ open: true, role: null })}
@@ -256,11 +264,17 @@ export default function AccountManagement() {
                   count: accountsOf(users, "hr_assistant").length,
                   color: "#6d28d9",
                 },
+                // the Company Vehicle portal's own logins (/vehicle-login), 2026-11-28
+                { value: "vehicle_portal", label: "Vehicle portal logins", icon: <CarFront size={14} /> },
               ]}
               value={tab}
               onChange={setTab}
             />
           </div>
+
+          <TabsContent value="vehicle_portal">
+            <VehiclePortalTab creating={vehicleCreating} onCreatingChange={setVehicleCreating} />
+          </TabsContent>
 
           <TabsContent value="accounts">
             {summary.noRole > 0 && (

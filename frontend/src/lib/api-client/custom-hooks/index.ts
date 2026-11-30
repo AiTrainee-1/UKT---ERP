@@ -75,3 +75,23 @@ export * from "./factory-employees";
 export * from "./employee-investigation";
 // Employee Enquiries (2026-11-24): the mobile app's questions to HR, handled as a to-do list
 export * from "./enquiries";
+// The Shared HR Automation Engine (Phase 1, 2026-11-28): logged emails (compose / preview / resend), the email queue,
+// letter templates, issued letters, activity, its settings and the public portal's OTP gate
+export * from "./hr-automation";
+// Staff Onboarding Automation (Phase 2, 2026-11-28): candidates, verification, employment, letters, the final insert, its
+// settings and the candidate portal's calls (built on the HR Automation engine above)
+export * from "./onboarding";
+// Staff Resignation & Offboarding Automation (Phase 3, 2026-11-28): resignations from submission to separation, notice,
+// clearance, exit interview, full & final settlement, exit documents, its settings and the exit / clearance portals' calls
+export * from "./offboarding";
+// Company Vehicle (2026-11-28): the fleet, temporary trips and permanent assignments, service & maintenance, drivers,
+// reports with Excel / PDF exports, categories and settings (/api/vehicles/)
+export * from "./vehicles";
+// Account Management -> Vehicle portal logins (2026-11-28): the Company Vehicle portal's own logins
+export * from "./vehicle-portal-accounts";
+// Recruitment & Workforce (Phase 4, 2026-11-30), part B: the public careers pages, Resume Screening's AI, Settings ->
+// Recruitment and the MD's list of hiring requirements
+export * from "./recruitment-careers";
+// Recruitment & Workforce (Phase 4, 2026-11-30), part A: headcount (Required Roles), hiring requirements, job openings,
+// applicants with their screening and interviews, the start of Staff Onboarding and the dashboard's new figures
+export * from "./recruitment-workforce";

@@ -42,7 +42,7 @@ from rest_framework.decorators import api_view
 from rest_framework.request import Request
 from rest_framework.response import Response
 
-from . import advance_earnings, advance_rules, approval_workflow as approval
+from . import advance_earnings, advance_rules, approval_workflow as approval, employee_transparency
 from .auth import get_token_employee_id, require_auth
 from .clock import FACTORY_TZ, ist_today
 from .models import Advance, Employee
@@ -424,6 +424,10 @@ def my_advance_json(a: Advance, today: date | None = None) -> dict:
         )
 
     data["timeline"] = timeline(a, requested, schedule, in_workflow=in_workflow)
+    # additive (2026-11-28, owner: approval transparency): how the approved amount was decided - the ask, the eligible
+    # limit and its basis, the Salary Advance rounding, each review step (by role: HR / Management / Auditor), the final
+    # amount, why it is lower, the remarks (employee_transparency.amount_story)
+    data["amountStory"] = employee_transparency.amount_story(a)
     if hasattr(a, "settlement_item"):
         # decided through the Automation Method's review: the employee never sees who inside it decided (the MD, the
         # auditor - owner 2026-11-28, "Under review" only). No name at all: both apps then say "Approved by HR".
@@ -527,7 +531,13 @@ def _employee(request: Request) -> tuple[Employee | None, Response | None]:
 def _own_rows(emp: Employee):
     return (
         Advance.objects.filter(employee=emp)
-        .select_related("employee", "employee__department", "employee__designation", "employee__branch")
+        .select_related(
+            "employee",
+            "employee__department",
+            "employee__designation",
+            "employee__branch",
+            "settlement_item__batch",  # the amount story reads the review row and its batch (2026-11-28)
+        )
         .prefetch_related("repayments")
         .order_by("-created_at", "-id")
     )

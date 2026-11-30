@@ -620,6 +620,24 @@ function placementOf(world: World, qs: URLSearchParams): PlacementCalendar {
       left: credit,
       placesAtOnce: true,
     });
+  } else if (type === "relaxation") {
+    // Type 2 Assign -> Relaxation "Choose date" (2026-11-28): the OT month, the row's shifts
+    const row = world.ot.find((r) => r.id === Number(value));
+    if (!row)
+      throw apiError(404, { error: "That overtime record was not found for this employee.", code: "not_found" });
+    const shifts = Number(qs.get("shifts") ?? row.suggestedShifts ?? 0);
+    source = placementSource({
+      type: "relaxation",
+      id: row.id,
+      compType: "shift",
+      compTypeLabel: "Shift compensation",
+      title: `Overtime of ${row.date}`,
+      workDate: row.date,
+      overtimeRecordId: row.id,
+      total: shifts,
+      left: shifts,
+      assignOnly: true,
+    });
   } else if (type === "holiday_work") {
     source = placementSource({
       type: "holiday_work",

@@ -1921,6 +1921,64 @@
               "enforce": "server"
             },
             {
+              "key": "recruitment.onboarding",
+              "label": "Staff Onboarding",
+              "type": "page",
+              "help": "Selected staff candidates from registration to Insert into HRMS: portal, verification, letters, approval.",
+              "routes": ["/hr/recruitment/onboarding"],
+              "enforce": "server",
+              "children": [
+                {
+                  "key": "recruitment.onboarding.candidates",
+                  "label": "Candidates",
+                  "type": "tab",
+                  "help": "Register and manage candidates: details, employment configuration, salary confirmation and tasks.",
+                  "routes": ["/hr/recruitment/onboarding/candidates"],
+                  "enforce": "server"
+                },
+                {
+                  "key": "recruitment.onboarding.verification",
+                  "label": "Verification",
+                  "type": "tab",
+                  "help": "Verify sections and documents, send corrections, ask for documents, view the masked numbers in full.",
+                  "routes": ["/hr/recruitment/onboarding/verification"],
+                  "enforce": "server"
+                },
+                {
+                  "key": "recruitment.onboarding.letters",
+                  "label": "Company letters",
+                  "type": "tab",
+                  "help": "Issue, send and revoke the candidates' company letters.",
+                  "routes": ["/hr/recruitment/onboarding/letters"],
+                  "enforce": "server"
+                },
+                {
+                  "key": "recruitment.onboarding.approval",
+                  "label": "Final approval",
+                  "type": "tab",
+                  "help": "Confirm joining, the final checklist and Insert into HRMS (inserting also needs its approval right).",
+                  "routes": ["/hr/recruitment/onboarding/approval"],
+                  "enforce": "server"
+                },
+                {
+                  "key": "recruitment.onboarding.email",
+                  "label": "Email automation",
+                  "type": "tab",
+                  "help": "The onboarding emails: switches, queue and log (their data is Emails & letters').",
+                  "routes": ["/hr/recruitment/onboarding/email"],
+                  "enforce": "screen"
+                },
+                {
+                  "key": "recruitment.onboarding.history",
+                  "label": "History",
+                  "type": "tab",
+                  "help": "Inserted, cancelled and did-not-join candidates.",
+                  "routes": ["/hr/recruitment/onboarding/history"],
+                  "enforce": "server"
+                }
+              ]
+            },
+            {
               "key": "recruitment.new_joinees",
               "label": "New Joinees",
               "type": "page",
@@ -1931,8 +1989,83 @@
               "key": "recruitment.resignations",
               "label": "Resignations",
               "type": "page",
-              "help": "Resignations and their letters.",
-              "enforce": "server"
+              "help": "Resignations and the whole exit: approvals, notice period, clearance, exit interview, settlement, documents.",
+              "routes": ["/hr/resignation"],
+              "enforce": "server",
+              "children": [
+                {
+                  "key": "recruitment.resignations.requests",
+                  "label": "Requests",
+                  "type": "tab",
+                  "help": "The resignations, HR's approve / reject, management's decision, offline registration and withdrawals.",
+                  "routes": ["/hr/resignation/requests"],
+                  "enforce": "server"
+                },
+                {
+                  "key": "recruitment.resignations.notice",
+                  "label": "Notice period",
+                  "type": "tab",
+                  "help": "Last working days, early release, notice waivers and the handover.",
+                  "routes": ["/hr/resignation/notice-period"],
+                  "enforce": "server"
+                },
+                {
+                  "key": "recruitment.resignations.clearance",
+                  "label": "Clearance",
+                  "type": "tab",
+                  "help": "Department clearances: create, send, resend links and record a department's answer on its behalf.",
+                  "routes": ["/hr/resignation/clearance"],
+                  "enforce": "server"
+                },
+                {
+                  "key": "recruitment.resignations.interview",
+                  "label": "Exit interview",
+                  "type": "tab",
+                  "help": "Who submitted the exit interview and the aggregate analytics (the answers need their approval right).",
+                  "routes": ["/hr/resignation/exit-interview"],
+                  "enforce": "server"
+                },
+                {
+                  "key": "recruitment.resignations.settlement",
+                  "label": "Settlement",
+                  "type": "tab",
+                  "help": "The full & final settlement: prepare, edit, the approval chain, payment and the bank file (salary access needed for the figures).",
+                  "routes": ["/hr/resignation/settlement"],
+                  "enforce": "server"
+                },
+                {
+                  "key": "recruitment.resignations.documents",
+                  "label": "Exit documents",
+                  "type": "tab",
+                  "help": "Issue and track the exit letters and send a new exit portal link.",
+                  "routes": ["/hr/resignation/documents"],
+                  "enforce": "server"
+                },
+                {
+                  "key": "recruitment.resignations.approval",
+                  "label": "Final approval",
+                  "type": "tab",
+                  "help": "The separation checklist, Confirm Employee Separation (also needs its approval right), completion and the follow-up tasks.",
+                  "routes": ["/hr/resignation/approvals"],
+                  "enforce": "server"
+                },
+                {
+                  "key": "recruitment.resignations.email",
+                  "label": "Email automation",
+                  "type": "tab",
+                  "help": "The offboarding emails: switches, queue and log (their data is Emails & letters').",
+                  "routes": ["/hr/resignation/email-automation"],
+                  "enforce": "screen"
+                },
+                {
+                  "key": "recruitment.resignations.history",
+                  "label": "History",
+                  "type": "tab",
+                  "help": "Separated, completed, rejected and withdrawn resignations.",
+                  "routes": ["/hr/resignation/history"],
+                  "enforce": "server"
+                }
+              ]
             },
             {
               "key": "recruitment.required_roles",
@@ -1942,10 +2075,41 @@
               "enforce": "server"
             },
             {
+              "key": "recruitment.headcount",
+              "label": "Headcount planning",
+              "type": "feature",
+              "help": "Sanctioned headcount per department and designation with active, joining, leaving, open and the gap (the Required Roles page's figures; View reads, Edit changes the sanctioned figures).",
+              "enforce": "server"
+            },
+            {
+              "key": "recruitment.requisitions",
+              "label": "Hiring Requirements",
+              "type": "page",
+              "help": "Raise, approve and track hiring requirements (approving also needs its approval right).",
+              "routes": ["/hr/recruitment/requirements"],
+              "enforce": "server"
+            },
+            {
+              "key": "recruitment.openings",
+              "label": "Job Openings",
+              "type": "page",
+              "help": "Create, publish, pause and close job openings and their careers page.",
+              "routes": ["/hr/recruitment/openings"],
+              "enforce": "server"
+            },
+            {
+              "key": "recruitment.applicants",
+              "label": "Applicants",
+              "type": "page",
+              "help": "The applicants of the job openings: board, profile, resume, AI screening, scheduling interviews, stages, Start onboarding (also needs Staff Onboarding -> Candidates).",
+              "routes": ["/hr/recruitment/applicants"],
+              "enforce": "server"
+            },
+            {
               "key": "recruitment.interviews",
               "label": "Interviews",
               "type": "page",
-              "help": "Job postings and applicants (their data is the Recruitment section's).",
+              "help": "Job postings and applicants (their data is the Recruitment section's), and the interview schedule: feedback, complete / cancel, the invitation again (Recruitment & Workforce, 2026-11-30).",
               "enforce": "server"
             },
             {
@@ -2060,6 +2224,88 @@
                   ]
                 }
               ]
+            },
+            {
+              "key": "recruitment.communication",
+              "label": "Emails & letters",
+              "type": "feature",
+              "help": "Compose, preview and resend emails, the email log and queue, letter templates and issued letters (View reads, Edit sends and edits).",
+              "enforce": "server"
+            },
+            {
+              "key": "recruitment.settings",
+              "label": "Settings",
+              "type": "page",
+              "help": "Recruitment settings: letter templates, email templates, automation (queue, sending hours, portal links), onboarding (timelines, documents, letters), offboarding (notice, clearance, settlement, letters), recruitment (MD step, careers page, AI screening, interviews) and the email log.",
+              "routes": ["/hr/recruitment/settings"],
+              "enforce": "server"
+            }
+          ]
+        },
+        {
+          "key": "vehicles",
+          "label": "Company Vehicle",
+          "type": "page",
+          "help": "The company's vehicles: which are available or in use, who has them (temporarily or permanently), service and maintenance, drivers, reports and settings.",
+          "routes": ["/hr/vehicles"],
+          "inherits": "recruitment",
+          "enforce": "server",
+          "children": [
+            {
+              "key": "vehicles.dashboard",
+              "label": "Dashboard",
+              "type": "tab",
+              "help": "The live board: counts, every vehicle as a card, today's timeline, charts and alerts.",
+              "routes": ["/hr/vehicles/dashboard"],
+              "enforce": "server"
+            },
+            {
+              "key": "vehicles.fleet",
+              "label": "Vehicles",
+              "type": "tab",
+              "help": "The vehicle list and each vehicle's profile: add, edit, photo, status (service, maintenance, inactive, retire).",
+              "routes": ["/hr/vehicles/fleet"],
+              "enforce": "server"
+            },
+            {
+              "key": "vehicles.assignments",
+              "label": "Assignments",
+              "type": "tab",
+              "help": "Temporary trips (book, return, extend, cancel; free vehicles for a time) and permanent assignments.",
+              "routes": ["/hr/vehicles/assignments"],
+              "enforce": "server"
+            },
+            {
+              "key": "vehicles.service",
+              "label": "Service & maintenance",
+              "type": "tab",
+              "help": "Service, maintenance, repair, accident and inspection records with costs and invoices; service due.",
+              "routes": ["/hr/vehicles/service"],
+              "enforce": "server"
+            },
+            {
+              "key": "vehicles.drivers",
+              "label": "Drivers",
+              "type": "tab",
+              "help": "The drivers (employees or external) and their driving licences.",
+              "routes": ["/hr/vehicles/drivers"],
+              "enforce": "server"
+            },
+            {
+              "key": "vehicles.reports",
+              "label": "Reports",
+              "type": "tab",
+              "help": "Availability, usage, assignment, service and expense reports with Excel and PDF.",
+              "routes": ["/hr/vehicles/reports"],
+              "enforce": "server"
+            },
+            {
+              "key": "vehicles.settings",
+              "label": "Settings",
+              "type": "tab",
+              "help": "Vehicle categories, assignment rules, alert days, service intervals and the overdue email.",
+              "routes": ["/hr/vehicles/settings"],
+              "enforce": "server"
             }
           ]
         }
@@ -2109,6 +2355,13 @@
               "label": "HR Assistant",
               "type": "tab",
               "help": "HR Assistant logins.",
+              "locked": "Super Admin only"
+            },
+            {
+              "key": "account_management.vehicle_logins",
+              "label": "Vehicle portal logins",
+              "type": "tab",
+              "help": "The logins of the Company Vehicle portal and what each may do there.",
               "locked": "Super Admin only"
             },
             {
@@ -3111,6 +3364,46 @@
       "label": "Resume screening decisions",
       "module": "recruitment.resume_screening",
       "description": "Mark a screened candidate selected or rejected.",
+      "group": "recruitment",
+      "needsEdit": true
+    },
+    {
+      "key": "onboarding_insert",
+      "label": "Insert candidate into HRMS",
+      "module": "recruitment.onboarding.approval",
+      "description": "Approve a verified onboarding candidate and create the staff employee (Staff Onboarding -> Final approval).",
+      "group": "recruitment",
+      "needsEdit": true
+    },
+    {
+      "key": "separation_confirm",
+      "label": "Confirm employee separation",
+      "module": "recruitment.resignations.approval",
+      "description": "Confirm a leaving employee's separation: the employee becomes inactive (Resignations -> Final approval).",
+      "group": "recruitment",
+      "needsEdit": true
+    },
+    {
+      "key": "settlement_approve",
+      "label": "Approve full & final settlements",
+      "module": "recruitment.resignations.settlement",
+      "description": "Approve or send back a full & final settlement at an Accounts / Auditor / Management step.",
+      "group": "recruitment",
+      "needsEdit": true
+    },
+    {
+      "key": "exit_feedback_view",
+      "label": "Read exit interview answers",
+      "module": "recruitment.resignations.interview",
+      "description": "Read the confidential exit interview answers of leaving employees (the analytics are aggregate for everyone).",
+      "group": "recruitment",
+      "needsEdit": true
+    },
+    {
+      "key": "requisition_approve",
+      "label": "Approve hiring requirements",
+      "module": "recruitment.requisitions",
+      "description": "Approve or reject a hiring requirement (HR's step; the MD's comes after it when Recruitment settings ask).",
       "group": "recruitment",
       "needsEdit": true
     },

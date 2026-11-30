@@ -40,6 +40,13 @@ describe("the catalogue", () => {
       "resignation",
       "interview_result",
       "resume_decision",
+      "onboarding_insert",
+      // Staff Offboarding (2026-11-28): Confirm employee separation, settlement chain steps, exit interview answers
+      "separation_confirm",
+      "settlement_approve",
+      "exit_feedback_view",
+      // Recruitment & Workforce (2026-11-30): HR's approval of a hiring requirement
+      "requisition_approve",
       "advance_general",
       "advance_term",
       "payroll_hold",

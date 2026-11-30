@@ -36,8 +36,20 @@ def _jobs_create(request: Request) -> Response:
         salary_range=data.get("salaryRange"),
         status=data.get("status", "open"),
     )
+    _new_fields(job)
     job = Job.objects.select_related("department").get(pk=job.pk)
     return Response(_job_with_meta(job), status=201)
+
+
+def _new_fields(job: Job) -> None:
+    """Recruitment & Workforce (2026-11-30): a reference number and a careers address, so an opening posted here is the
+    same opening on the Job Openings page and (while "open" = published) on the careers page."""
+    from .recruitment_plus import openings
+
+    try:
+        openings.ensure_ref(job)
+    except Exception:  # the old page's post never fails because of it
+        pass
 
 
 @api_view(["GET", "PATCH", "DELETE"])
@@ -67,6 +79,7 @@ def _jobs_update(request: Request, pk: int) -> Response:
         if key in request.data:
             setattr(job, attr, request.data[key])
     job.save()
+    _new_fields(job)
     return Response(_job_with_meta(job))
 
 
@@ -109,7 +122,10 @@ def _applicants_submit(request: Request) -> Response:
     job = Job.objects.filter(pk=job_id).first()
     if not job:
         return _error("Job not found", 404)
-    if job.status != "open":
+    # a published opening is stored as "open" (recruitment_plus/openings.py); past its closing date it takes no more
+    from .recruitment_plus import openings
+
+    if job.status != "open" or not openings.accepting(job):
         return _error("This position is no longer accepting applications", 400)
     if not data.get("name") or not data.get("email") or not data.get("phone"):
         return _error("Name, email, and phone are required", 400)
@@ -121,7 +137,19 @@ def _applicants_submit(request: Request) -> Response:
         cover_letter=data.get("coverLetter"),
         experience=data.get("experience"),
     )
+    _new_applicant_fields(applicant)
     return Response(_applicant_with_title(applicant), status=201)
+
+
+def _new_applicant_fields(applicant: Applicant) -> None:
+    """Recruitment & Workforce (2026-11-30): the old public form's applicant gets a reference, its stage history, the
+    careers source and the duplicate flag like a careers-page application (never failing the form)."""
+    from .recruitment_plus import applicants as rp
+
+    try:
+        rp.after_legacy_apply(applicant)
+    except Exception:
+        pass
 
 
 @api_view(["PATCH"])
@@ -138,10 +166,20 @@ def update_applicant_status(request: Request, pk: int) -> Response:
 
         if refused := hr_access.approval_refusal(request, "interview_result"):
             return refused
+    old_status = applicant.status
     applicant.status = new_status
     if "interviewDate" in request.data:
         applicant.interview_date = request.data["interviewDate"]
     if "notes" in request.data:
         applicant.notes = request.data["notes"]
     applicant.save()
+    if new_status != old_status:
+        # Recruitment & Workforce (2026-11-30): the applicant's stage follows the old page's status
+        from .auth import get_hr_display_name
+        from .recruitment_plus import applicants as rp
+
+        try:
+            rp.legacy_status_changed(applicant, new_status, get_hr_display_name(request))
+        except Exception:
+            pass
     return Response(_applicant_with_title(applicant))

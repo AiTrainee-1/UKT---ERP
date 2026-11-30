@@ -328,7 +328,10 @@ DEFINITIONS: tuple[WorkflowDef, ...] = (
         key="resignation",
         label="Resignation",
         group="Recruitment & payroll",
-        purpose="A staff member submits a resignation. Final approval makes the employee inactive.",
+        purpose=(
+            "A staff member submits a resignation. Final approval accepts it and starts the notice period; the employee "
+            "stays active until HR confirms the separation (Staff Offboarding)."
+        ),
         requested_by="Employee",
         default_steps=(_step(HOD), _step(HR)),
         hod_flag="can_approve_resignations",

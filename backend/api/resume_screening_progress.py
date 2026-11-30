@@ -25,6 +25,10 @@ _state: dict = {
     "currentFile": None,
     "startedAt": None,
     "finishedAt": None,
+    # Recruitment & Workforce (2026-11-30, additive): the bulk upload's second phase, Gemini on the best local scores
+    "phase": "idle",       # idle | local | ai | done
+    "aiTotal": 0,
+    "aiCompleted": 0,
 }
 
 
@@ -38,6 +42,22 @@ def start(total: int) -> None:
         _state["currentFile"] = None
         _state["startedAt"] = datetime.now(timezone.utc).isoformat()
         _state["finishedAt"] = None
+        _state["phase"] = "local"
+        _state["aiTotal"] = 0
+        _state["aiCompleted"] = 0
+
+
+def start_ai(total: int) -> None:
+    with _lock:
+        _state["phase"] = "ai"
+        _state["aiTotal"] = total
+        _state["aiCompleted"] = 0
+
+
+def step_ai(filename: str) -> None:
+    with _lock:
+        _state["currentFile"] = filename
+        _state["aiCompleted"] += 1
 
 
 def step(filename: str, ok: bool) -> None:
@@ -53,6 +73,7 @@ def step(filename: str, ok: bool) -> None:
 def finish() -> None:
     with _lock:
         _state["stage"] = "completed"
+        _state["phase"] = "done"
         _state["currentFile"] = None
         _state["finishedAt"] = datetime.now(timezone.utc).isoformat()
 

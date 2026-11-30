@@ -27,10 +27,15 @@ import {
   useResignationEmail,
   useWhatsAppResignation,
   useDeleteResignation,
+  useGetEmployee,
   downloadResignationPdf,
   getListResignationsQueryKey,
   type ResignationRequest,
 } from "@/lib/api-client";
+import { ComposeEmailDialog } from "@/components/hr-automation/ComposeEmailDialog";
+import { COMMUNICATION_KEY, EmailLogPanel } from "@/components/hr-automation/EmailLogPanel";
+import { useLevel } from "@/lib/tab-access";
+import { RowAction } from "@/pages/hr/settlement/table-kit";
 import { useAuth } from "@/contexts/AuthContext";
 import { useQueryClient } from "@tanstack/react-query";
 import { useToast } from "@/hooks/use-toast";
@@ -58,6 +63,7 @@ import {
   AlertTriangle,
   Trash2,
   MessageCircle,
+  MailPlus,
 } from "lucide-react";
 
 // ── Survey Questions ─────────────────────────────────────────────────────────
@@ -214,6 +220,40 @@ const overridesApproval = (r: ResignationRequest) =>
 // HR's approval is final unless a mandatory step is still waiting after it.
 const finalForHr = (r?: ResignationRequest | null) => !r?.approval || wouldFinish(r.approval, "hr");
 
+// ── Write an email ────────────────────────────────────────────────────────────
+// The resignation row has no email address, so the employee is looked up when the dialog opens; To fills in when the
+// address arrives (unless HR has typed one already).
+
+function ResignationCompose({
+  r,
+  readOnly,
+  onClose,
+}: {
+  r: ResignationRequest;
+  readOnly: boolean;
+  onClose: () => void;
+}) {
+  const { data: employee } = useGetEmployee(r.employeeId);
+  // the row carries the address since 2026-11-28 (employeeEmail); an older backend leaves it to the lookup
+  const fromRow = (r as { employeeEmail?: string | null }).employeeEmail ?? "";
+  const email = fromRow || (employee && typeof employee.email === "string" ? employee.email : "");
+  const name = r.employeeName ?? "";
+  return (
+    <ComposeEmailDialog
+      onClose={onClose}
+      module="recruitment"
+      refType="resignation"
+      refId={r.id}
+      employeeId={r.employeeId}
+      defaultTo={email ? [email] : []}
+      defaultSubject="Your resignation"
+      defaultBody={`Dear ${name || "colleague"},\n\n\n\nRegards,\nHR team, {{company_name}}`}
+      context={`${name || "Employee"}${r.employeeCode ? ` (${r.employeeCode})` : ""} · resignation`}
+      readOnly={readOnly}
+    />
+  );
+}
+
 // ── Resignation Table ─────────────────────────────────────────────────────────
 
 function ResignationTable({
@@ -228,6 +268,7 @@ function ResignationTable({
   onEmail,
   onWhatsApp,
   onDelete,
+  onCompose,
   pdfLoading,
   emailLoading,
   whatsappLoading,
@@ -243,6 +284,8 @@ function ResignationTable({
   onEmail: (r: ResignationRequest) => void;
   onWhatsApp: (r: ResignationRequest) => void;
   onDelete: (r: ResignationRequest) => void;
+  /** Write an email to the employee (absent when the role may not see emails). */
+  onCompose?: (r: ResignationRequest) => void;
   pdfLoading: number | null;
   emailLoading: number | null;
   whatsappLoading: number | null;
@@ -352,6 +395,17 @@ function ResignationTable({
                   </Button>
                 )}
 
+                {onCompose && (
+                  <RowAction
+                    label="Write an email"
+                    icon={<MailPlus size={14} />}
+                    color="blue"
+                    onClick={() => onCompose(r)}
+                    testId={`resignation-compose-${r.id}`}
+                    aria={`Write an email to ${r.employeeName ?? "the employee"}`}
+                  />
+                )}
+
                 <Button
                   size="sm"
                   variant="ghost"
@@ -385,6 +439,9 @@ export default function Resignations() {
   const [whatsappLoading, setWhatsappLoading] = useState<number | null>(null);
   const [pdfLoading, setPdfLoading] = useState<number | null>(null);
   const [resignTab, setResignTab] = useState("active");
+  // Writing an email and the email history are "Emails & letters" (recruitment.communication): View reads, Edit sends.
+  const commLevel = useLevel()(COMMUNICATION_KEY);
+  const [composeFor, setComposeFor] = useState<ResignationRequest | null>(null);
 
   const { token } = useAuth();
   const queryClient = useQueryClient();
@@ -423,7 +480,7 @@ export default function Resignations() {
           toast({
             title: finished ? "Resignation Approved" : "Approval recorded",
             description: finished
-              ? `${selected.employeeName}'s account has been deactivated.`
+              ? `${selected.employeeName} stays active through the notice period, until HR confirms the separation.`
               : `${waitingText(result?.approval) ?? "Waiting for the next approval"}: the resignation is final once that is done.`,
           });
           setConfirmOpen(false);
@@ -538,6 +595,7 @@ export default function Resignations() {
     onEmail: handleEmail,
     onWhatsApp: handleWhatsApp,
     onDelete: setDeleteTarget,
+    onCompose: commLevel !== "hidden" ? setComposeFor : undefined,
     pdfLoading,
     emailLoading,
     whatsappLoading,
@@ -671,8 +729,8 @@ export default function Resignations() {
       </div>
 
       {/* ── Detail Dialog ── */}
-      <Dialog open={!!selected && !confirmOpen && !rejecting} onOpenChange={() => setSelected(null)}>
-        <DialogContent className="max-w-lg max-h-[85vh] overflow-y-auto">
+      <Dialog open={!!selected && !confirmOpen && !rejecting && !composeFor} onOpenChange={() => setSelected(null)}>
+        <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Resignation Details</DialogTitle>
           </DialogHeader>
@@ -841,10 +899,31 @@ export default function Resignations() {
                   </Button>
                 </div>
               )}
+
+              {commLevel !== "hidden" && (
+                <div className="space-y-2 pt-1" data-testid="resignation-emails">
+                  <div className="flex justify-end">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="gap-1.5"
+                      onClick={() => setComposeFor(selected)}
+                      data-testid="resignation-detail-compose"
+                    >
+                      <MailPlus className="w-3.5 h-3.5" /> Write an email
+                    </Button>
+                  </div>
+                  <EmailLogPanel module="all" refType="resignation" refId={selected.id} title="Emails" pageSize={5} />
+                </div>
+              )}
             </div>
           )}
         </DialogContent>
       </Dialog>
+
+      {composeFor && (
+        <ResignationCompose r={composeFor} readOnly={commLevel !== "edit"} onClose={() => setComposeFor(null)} />
+      )}
 
       {/* ── Confirm HR Action ── */}
       <AlertDialog

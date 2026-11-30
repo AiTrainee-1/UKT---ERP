@@ -261,6 +261,10 @@ def job_json(job, department_name: str | None = None, applicant_count: int | Non
         "salaryRange": job.salary_range,
         "status": job.status,
         "createdAt": _dt(job.created_at),
+        # Recruitment & Workforce (2026-11-30, additive): the reference and the careers page address part (the old
+        # /apply/job/<id> form redirects to /careers/<slug> when there is one)
+        "refNo": getattr(job, "ref_no", None),
+        "slug": getattr(job, "slug", None),
     }
     if applicant_count is not None:
         data["applicantCount"] = applicant_count
@@ -281,6 +285,9 @@ def applicant_json(applicant, job_title: str | None = None) -> dict:
         "interviewDate": applicant.interview_date,
         "notes": applicant.notes,
         "createdAt": _dt(applicant.created_at),
+        # Recruitment & Workforce (2026-11-30, additive)
+        "refNo": getattr(applicant, "ref_no", None),
+        "stage": getattr(applicant, "stage", None),
     }
 
 

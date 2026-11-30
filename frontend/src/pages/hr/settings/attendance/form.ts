@@ -22,6 +22,11 @@ export type StaffDraft = {
   earlyOutPenaltyDeduction: string;
   earlyOutPenaltyFrom: "shift_end" | "deadline";
   earlyOutPenaltyInLatePool: boolean;
+  /**
+   * Early exit = Half Day (2026-11-30): a last punch before this "HH:MM" (and before the shift end) makes the day a Half
+   * Day instead of a Penalty Early Out. "" = off; null = not reported by the server (an older backend).
+   */
+  earlyOutHalfDayBefore: string | null;
   secondHalfStart: string;
   lateWindow: string;
   permissionWindow: string;
@@ -91,6 +96,9 @@ const text = (value: number | null | undefined, fallback: number) => String(valu
 /** Penalty Early Out as the server ships it (PayrollSettings.early_out_penalty_*): off, 75 minutes, 0.25 shift. */
 export const PENALTY_DEFAULTS = { minutes: 75, deduction: 0.25, maxMinutes: 720 } as const;
 
+/** Early exit = Half Day as the server ships it (PayrollSettings.early_out_half_day_before): on, before 16:30. */
+export const HALF_DAY_EXIT_DEFAULT = "16:30";
+
 export function staffDraftFrom(data: Partial<PayrollSettingsItem>): StaffDraft {
   return {
     attendanceMode: data.attendanceMode === "simple" ? "simple" : "strict",
@@ -101,6 +109,8 @@ export function staffDraftFrom(data: Partial<PayrollSettingsItem>): StaffDraft {
     earlyOutPenaltyDeduction: text(data.earlyOutPenaltyDeduction, PENALTY_DEFAULTS.deduction),
     earlyOutPenaltyFrom: data.earlyOutPenaltyFrom === "deadline" ? "deadline" : "shift_end",
     earlyOutPenaltyInLatePool: data.earlyOutPenaltyInLatePool === true,
+    earlyOutHalfDayBefore:
+      typeof data.earlyOutHalfDayBefore === "string" ? data.earlyOutHalfDayBefore.slice(0, 5) : null,
     secondHalfStart: data.halfDaySecondHalfStartTime || "14:30",
     lateWindow: text(data.arrivalLateWindowMinutes, DEFAULT_ARRIVAL.lateWindowMinutes),
     permissionWindow: text(data.arrivalPermissionWindowMinutes, DEFAULT_ARRIVAL.permissionWindowMinutes),
@@ -252,6 +262,14 @@ export function validateStaff(
         "Penalty Early Out deduction must be from 0.01 to 1 shift, with at most two decimals (for example 0.25).";
     }
   }
+  if (
+    access.companyWideEditable &&
+    d.earlyOutHalfDayBefore !== null &&
+    d.earlyOutHalfDayBefore !== "" &&
+    minutesOf(d.earlyOutHalfDayBefore) === null
+  ) {
+    errors.earlyOutHalfDayBefore = "Enter the Half Day leaving time as a valid clock time (for example 16:30).";
+  }
   return errors;
 }
 
@@ -267,6 +285,7 @@ export const firstError = (errors: StaffErrors): string | null =>
   errors.nextMorningFrom ??
   errors.earlyOutPenaltyMinutes ??
   errors.earlyOutPenaltyDeduction ??
+  errors.earlyOutHalfDayBefore ??
   null;
 
 type FieldInfo = {
@@ -302,6 +321,12 @@ export const STAFF_FIELDS: Record<keyof StaffDraft, FieldInfo> = {
   earlyOutPenaltyInLatePool: {
     label: "Penalty Early Out also a late-pool mark",
     show: (v) => (v ? "Yes" : "No"),
+    number: false,
+    money: true,
+  },
+  earlyOutHalfDayBefore: {
+    label: "Half Day when leaving before",
+    show: (v) => (v === null ? "not reported" : v ? String(v) : "Off"),
     number: false,
     money: true,
   },
@@ -388,6 +413,7 @@ export function staffPayload(
       companyWide.earlyOutPenaltyFrom = draft.earlyOutPenaltyFrom;
       companyWide.earlyOutPenaltyInLatePool = draft.earlyOutPenaltyInLatePool;
     }
+    if (draft.earlyOutHalfDayBefore !== null) companyWide.earlyOutHalfDayBefore = draft.earlyOutHalfDayBefore;
     if (access.halfDayReported) companyWide.halfDaySecondHalfStartTime = draft.secondHalfStart;
     if (access.arrivalReported) {
       companyWide.arrivalLateWindowMinutes = arrival.lateWindowMinutes;

@@ -60,6 +60,8 @@ COMPANY_WIDE_FIELDS = frozenset(
         "early_out_penalty_deduction",
         "early_out_penalty_from",
         "early_out_penalty_in_late_pool",
+        # Early exit = Half Day (2026-11-30): read from the company row by the engine, like the penalty above.
+        "early_out_half_day_before",
         # The staff next-morning cut-off (compensation claims 2026-11-19): the attendance engine reads the company row, and
         # its from-date protects history, so a branch can never hold a private value.
         "staff_next_morning_enabled",

@@ -1,4 +1,4 @@
-import { useRoute } from "wouter";
+import { Redirect, useRoute } from "wouter";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
@@ -24,6 +24,9 @@ const applySchema = z.object({
 });
 
 type ApplyForm = z.infer<typeof applySchema>;
+
+/** "open" (the old job board) and "published" (a Phase 4 job opening) both take applications. */
+const acceptsApplications = (status: string) => status === "open" || status === "published";
 
 export default function JobApply() {
   const [, params] = useRoute("/apply/job/:id");
@@ -73,6 +76,11 @@ export default function JobApply() {
     );
   };
 
+  // Phase 4 (2026-11-30): an opening published on the careers page has its own address there (its slug); the old link
+  // leads to it, so a candidate applies with the new form (resume, consent). A job without a slug keeps this form.
+  const slug = (job as { slug?: string | null } | undefined)?.slug;
+  if (slug) return <Redirect to={`/careers/${encodeURIComponent(slug)}`} replace />;
+
   if (!jobId || Number.isNaN(jobId)) {
     return (
       <div className="min-h-screen bg-sidebar flex items-center justify-center p-6">
@@ -114,7 +122,7 @@ export default function JobApply() {
                       {job.salaryRange ? ` · ${job.salaryRange}` : ""}
                     </CardDescription>
                   </div>
-                  <Badge variant={job.status === "open" ? "default" : "secondary"}>
+                  <Badge variant={acceptsApplications(job.status) ? "default" : "secondary"}>
                     {job.status}
                   </Badge>
                 </div>
@@ -151,7 +159,7 @@ export default function JobApply() {
                   </p>
                 </CardContent>
               </Card>
-            ) : job.status !== "open" ? (
+            ) : !acceptsApplications(job.status) ? (
               <Card>
                 <CardContent className="py-10 text-center text-muted-foreground">
                   This position is closed and no longer accepting applications.

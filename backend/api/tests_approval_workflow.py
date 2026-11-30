@@ -815,7 +815,10 @@ class ResignationPipelineTests(Base):
     def hod_action(self, pk, action="approve"):
         return self.as_hod("patch", f"/api/manager/resignations/{pk}/action", {"action": action, "comment": "ok"})
 
-    def test_default_hod_then_hr_and_only_the_final_approval_deactivates_the_employee(self):
+    def test_default_hod_then_hr_and_the_final_approval_accepts_without_deactivating(self):
+        # Owner decision 2026-11-28 (Staff Offboarding): the final approval used to make the employee inactive at once;
+        # now it accepts the resignation and starts the notice period, and the employee stays ACTIVE until HR confirms
+        # the separation (offboarding/services.separate, tests_offboarding.py).
         data = self.submit()
         self.assertEqual(data["status"], "pending")
         self.assertEqual(self.hr_action(data["id"]).status_code, 400)  # HR cannot approve before the HOD
@@ -823,9 +826,11 @@ class ResignationPipelineTests(Base):
         self.assertEqual(step1["status"], "dept_approved")
         self.emp.refresh_from_db()
         self.assertEqual(self.emp.status, "active")
-        self.assertEqual(self.hr_action(data["id"]).json()["status"], "approved")
+        final = self.hr_action(data["id"]).json()
+        self.assertEqual(final["status"], "approved")
+        self.assertEqual(final["offboardingStage"], "notice_period")
         self.emp.refresh_from_db()
-        self.assertEqual(self.emp.status, "inactive")
+        self.assertEqual(self.emp.status, "active")
 
     def test_hr_may_always_reject_even_before_the_hod(self):
         data = self.submit()
@@ -860,7 +865,8 @@ class ResignationPipelineTests(Base):
         self.assertEqual(self.emp.status, "active")
         self.assertEqual(self.hod_action(data["id"]).json()["status"], "approved")
         self.emp.refresh_from_db()
-        self.assertEqual(self.emp.status, "inactive")
+        # still active after the final approval (owner 2026-11-28): only Confirm Employee Separation deactivates
+        self.assertEqual(self.emp.status, "active")
 
     def test_the_hod_list_shows_what_the_hod_can_decide_now(self):
         self.configure("resignation", HR_THEN_HOD)

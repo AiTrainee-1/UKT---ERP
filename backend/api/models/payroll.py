@@ -847,6 +847,14 @@ class PayrollSettings(models.Model):
         default=False, db_default=False, db_column="early_out_penalty_in_late_pool",
         help_text="Staff only. Also count a Penalty Early Out as one Early-Out mark in the late pool. Off by default.",
     )
+    # Early exit = Half Day (staff, owner 2026-11-30): a last punch BEFORE this clock time - and before the day's
+    # effective end - makes an otherwise Full Day a Half Day (0.50 shift) INSTEAD of a Penalty Early Out (which still
+    # applies to a later early exit). Works whatever the Penalty Early Out switch says; NULL = off. Company-wide.
+    # db_default: an old backend instance still running during a rolling deploy inserts rows without it.
+    early_out_half_day_before = models.TimeField(
+        null=True, blank=True, default=time(16, 30), db_default=time(16, 30), db_column="early_out_half_day_before",
+        help_text="Staff only. Leaving before this time (and before the shift end) makes the day a Half Day. Empty = off.",
+    )
 
     # ── Half-Day Detection (staff) ─────────────────────────────────────────
     # Replaces the old punctuality-window escalation entirely: Full/Half/

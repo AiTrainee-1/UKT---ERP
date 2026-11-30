@@ -14,7 +14,7 @@ import { invalidateCompensation } from "./compensation";
 import { normalizeClaim, type CompensationClaim } from "./compensation-claims";
 
 /** What is placed: a Type 2 OT record, a day off worked, an approved credit claim, or the balance as a whole. */
-export type PlacementSourceType = "overtime" | "holiday_work" | "claim" | "balance";
+export type PlacementSourceType = "overtime" | "holiday_work" | "claim" | "balance" | "relaxation";
 
 /** shift = a Type 2 OT record, overtime = an OT shift credit, sunday / holiday = a day off worked, birthday = an older
  *  birthday credit, balance = the balance as a whole. */
@@ -44,6 +44,8 @@ export type PlacementSource = PlacementSourceKey & {
   creditFixed: boolean;
   /** true for overtime / holiday_work: the credit and the day go in one request. */
   placesAtOnce: boolean;
+  /** True for a Type 2 record HR assigns directly: the calendar only picks the granted date (2026-11-28). */
+  assignOnly?: boolean;
   canPlace: boolean;
   /** Why nothing can be placed (shown; the calendar stays readable). */
   refusal: string | null;
@@ -165,8 +167,10 @@ export type PlacementCalendarParams = {
   employeeId: number | null;
   /** YYYY-MM; null = the current month. */
   month: string | null;
-  /** The string form: "balance", "claim:40", "overtime:12", "holiday_work:2026-11-22". */
+  /** The string form: "balance", "claim:40", "overtime:12", "holiday_work:2026-11-22", "relaxation:12". */
   source: string;
+  /** Type 2 Assign -> Relaxation (source "relaxation:<record id>"): the shifts chosen in the Assign row. */
+  shifts?: number | null;
 };
 
 export const getPlacementCalendarQueryKey = (params: PlacementCalendarParams) => [CALENDAR_PATH, params] as const;
@@ -181,6 +185,7 @@ export const usePlacementCalendar = (params: PlacementCalendarParams, options: {
     queryFn: () => {
       const qs = new URLSearchParams({ employeeId: String(params.employeeId), source: params.source });
       if (params.month) qs.set("month", params.month);
+      if (params.shifts != null) qs.set("shifts", String(params.shifts));
       return customFetch<PlacementCalendar>(`${CALENDAR_PATH}?${qs.toString()}`);
     },
   });

@@ -151,7 +151,8 @@ export function stepName(step: { label: string | null; roles: string[] }): strin
   return step.label || step.roles.map((r) => ROLE_NAMES[r] ?? r).join(" or ") || "Step";
 }
 
-/** Only the final approval of a resignation deactivates the employee: say so before the MD approves one that is final. */
+/** What approving a resignation does (owner, 2026-11-28: an approval never deactivates the employee any more; the
+ *  employee serves the notice period and becomes inactive only when HR confirms the separation). */
 export function approvalWarning(item: ApprovalItem): string | null {
   if (item.kind !== "resignation") return null;
   const hrStillDecides = item.steps.some(
@@ -159,7 +160,7 @@ export function approvalWarning(item: ApprovalItem): string | null {
   );
   return hrStillDecides
     ? "HR still has to approve it after this step."
-    : "If this is the last step, approving it makes the employee inactive straight away. There is no undo.";
+    : "If this is the last step, the resignation is accepted: the employee serves the notice period and stays active until HR confirms the separation.";
 }
 
 // ─── pages of the request list ──────────────────────────────────────────────────────────────────────────────────

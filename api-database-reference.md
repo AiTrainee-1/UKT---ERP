@@ -588,6 +588,8 @@ One claim workflow for every kind (2026-11-19): the employee (mobile app / Emplo
 
 **Settings → Attendance → Staff: next-morning cut-off** (`GET|PUT /api/payroll-settings`, group `settings.attendance.staff`, company-wide: a branch login gets 403 `company_wide_rule`): `staffNextMorningEnabled` (bool, default true), `staffNextMorningCutoff` (`"HH:MM"`, 00:01..12:00, default `"06:00"`), `staffNextMorningFrom` (date; only moves forward: an earlier date or clearing a set one is a 400 with a sentence; switching the rule on again without a date stamps today). A staff punch on day D+1 before the cut-off (moved earlier by D+1's shift start minus `firstPunchPreShiftBufferHours` on a working day) belongs to day D when D's own punches are odd; days before the from-date keep `lastPunchPostShiftGraceHours`. A change is audited as its own line.
 
+**Settings → Attendance → Staff: Half Day when leaving before** (2026-11-30, migration `0203_early_out_half_day`; `GET|PUT /api/payroll-settings`, group `settings.attendance.staff`, company-wide: a branch login gets 403 `company_wide_rule`): `earlyOutHalfDayBefore` (`"HH:MM"`, default `"16:30"`; `""` or `null` = off; anything else is a 400 with a sentence). A staff day that is otherwise a Full Day, whose last punch (its own minute) is before this time AND before the day's effective end (an approved in-cap Evening Early-Out permission or a company-announced early-out moves the end first), is stored as `half_shift`, `shifts_earned` 0.50, `is_half_shift` true, `penalty_early_out` false, `early_out_minutes` = minutes before that end, with the reason `Half Day for leaving early: ...` (`attendance_final.early_out_half_day_check`). It replaces the Penalty Early Out (a later early exit keeps the 0.25 penalty) and any quarter-shift arrival cut on the same day; `early_leave` (a late-pool Early-Out mark) only when `earlyOutPenaltyInLatePool` is on. Works whatever the Penalty Early Out switch says. Not applied to a day with an approved half-day leave, half-day CL or birthday-compensation half, a compensation day, a shift past midnight, or today's day before its shift end + grace. The staff payroll breakdown's `penaltyEarlyOut` block gains `halfDayBefore` (information only). Stored days change only when they are worked out again; payrolls are never rewritten.
+
 ## Compensation — Compensation days on a chosen date (compensation_placement.py, compensation_placement_views.py; migration 0196)
 
 Backend: `backend/api/compensation_placement.py` (rules), `compensation_placement_views.py` (endpoints),
@@ -1174,6 +1176,1466 @@ purpose) is the only send, and no other module may import the 2Factor client (a 
   the send itself (accepted, refused by 2Factor, not configured, a limit, the development lock), 400 no usable employee or
   number, 429 after 3 tests an hour per HR user. Audited (masked number only). On a development machine
   `SMS_ONLY_TO_EMPLOYEES` limits every SMS to those employees' numbers (a refused one is logged `blocked`, `dev_lock`).
+
+## HR Automation engine (hr_automation/; migration 0197)
+
+The shared engine of Staff Onboarding, Staff Offboarding and Recruitment automation (Phase 1, owner 2026-11-28): HR-written
+emails with preview / send / resend, every email logged with its recipients, HTML and files, a persistent email queue,
+secure portal links opened with an e-mailed one-time code, HR-editable letter templates and issued letters, the activity
+timeline of a record, and the engine's settings. Code: `api/hr_automation/` (`mail.py`, `variables.py`, `queue.py`,
+`scheduler.py`, `portal.py`, `letters.py` + `letter_defaults.py`, `activity.py`, `refs.py`, `views.py`, `urls.py`); models
+`api/models/hr_automation.py`; tests `api/tests_hr_automation.py`.
+
+**Auth.** Everything under `/api/hr-automation/` is `@require_hr`, permission key `recruitment.communication` ("Emails &
+letters", feature under Recruitment): GET = View, everything else = Edit, except the two read-only POSTs
+`emails/preview` and `letter-templates/<id>/preview` (`permission_registry.READ_ONLY_POST_PATTERNS`). `hr-automation/settings`
+is `recruitment.settings` (the Recruitment Settings page, route `/hr/recruitment/settings`). Both follow `recruitment` until a
+role sets them. A branch login only sees / acts on its branch's employees (emails by Gmail Control's branch rule, letters by
+employee, records of type `employee` / `resignation` -> 404); the settings are company-wide (403 `branch_scope`). Refusals
+are `{error, code, ...}` with the status.
+
+**Email sending.** Every send goes through `email_service.send_email` (Gmail Control switches, the dev-machine guard
+`EMAIL_ALLOW_SENDING`, the daily limit). New optional kwargs (all callers unchanged): `body` (wording override),
+`keep_attachments` (store each file as `EmailAttachment`), `manual` (HR wrote it; a refused row still keeps the subject,
+text, HTML and files so it can be resent), `ref_type`, `job`, `resend_of`, `prepared=(subject, text, html)` (a resend sends
+the stored email as it was). Every row now also stores `to_emails` / `cc_emails` / `bcc_emails`, `message_html`,
+`is_manual`, `automatic`. Catalog: modules `onboarding` ("Staff Onboarding") and `offboarding` ("Staff Offboarding") with
+switches `EmailSettings.onboarding_emails_enabled` / `offboarding_emails_enabled` (ON); types `hr_manual_email` (module
+other; subject `{{subject}}`, body `{{message}}`, heading `{{heading}}`, always overridden by HR's text) and `portal_otp`
+(module other: "Your verification code is **{{code}}**. It expires in {{minutes}} minutes."; the code is masked in the
+stored row).
+
+**EmailRow** = `{id, emailType, emailTypeLabel, module, refType, refId, to[], cc[], bcc[], recipientName, subject, status
+(sent|failed|blocked), error, isManual, automatic, attachmentCount, attachmentNames[], sentBy, createdAt, resendOf,
+employeeId, jobId}` (`to` falls back to `recipient_email` for older rows). The log shows only the engine's mail: rows with
+`related_module` in onboarding / offboarding / recruitment / other, the onboarding / offboarding / recruitment catalog types,
+`hr_manual_email`, `portal_otp`, or any `ref_type`; never the rest of the HRMS's mail (that is Gmail Control's).
+
+- **GET `/api/hr-automation/emails?module=&refType=&refId=&status=&q=&manual=&page=&pageSize=`** — `{items: EmailRow[],
+  page, pageSize (default 25, max 100), total, summary: {sent, failed, blocked, total}}`. `module` = onboarding | offboarding |
+  recruitment | other | all (default all); `manual` = 1/true or 0/false; `q` searches addresses, name, subject; `summary`
+  counts the filtered rows before the `status` filter. Newest first.
+- **GET `/api/hr-automation/emails/<id>`** — EmailRow + `{text, html (the stored HTML; rebuilt in the house layout from the
+  text for older rows), attachments: [{id, filename, contentType, size}], resends: [{id, status, createdAt}]}`. 404 outside
+  the scope above.
+- **GET `/api/hr-automation/emails/<id>/attachments/<aid>`** — the stored file, `Content-Disposition: attachment`.
+- **POST `/api/hr-automation/emails/preview`** `{module, refType, refId, subject, body, heading?, employeeId?}` — `{subject,
+  text, html, variablesUsed[], unknownVariables[]}`; nothing sent or stored. No record = sample values.
+- **POST `/api/hr-automation/emails/compose`** — multipart/form-data (or JSON without files): `to` (comma list or repeated;
+  required), `cc`, `bcc`, `subject` (required, ≤ 200), `body` (required, ≤ 20000), `heading?` (≤ 120, default the company
+  name), `module`, `refType`, `refId`, `employeeId?` (default: the record's employee for refType employee /
+  resignation), `letterIds` (comma list of issued letters of this record, not revoked),
+  `files` (repeated; ≤ 10 files incl. letters, ≤ 10 MB each, pdf/doc/docx/xls/xlsx/jpg/jpeg/png/txt/csv; the type is
+  decided by the extension). Settings' `defaultCc` is added. Sent as `hr_manual_email` with `manual=True,
+  keep_attachments=True`, `{{variables}}` from the record (unknown / empty = nothing; a line whose variables are all empty is
+  dropped). **201 `{log: EmailRow}`** when sent; **400 `{error, code: "email_blocked", log}`** / **502 `{error, code:
+  "email_failed", log}`** when not (the row is kept, with the files). 400 before sending: `no_recipient`, `invalid_email`
+  `{field}`, `no_subject`, `no_message`, `subject`, `message`, `file` `{filename?}`, `letter`, `letter_revoked`,
+  `too_many_recipients` (> 50). A sent email links its letters (`IssuedLetter.sent_log`). Writes an activity line (when there
+  is a `refType`) and an audit row (module `hr_automation`, action `email_compose`).
+- **POST `/api/hr-automation/emails/<id>/resend`** `{to?, cc?}` — sends the stored subject / HTML / text / kept files again as
+  a new row with `resendOf` = id (`to` / `cc` replace the stored ones; Bcc stays). Same answers as compose; 409
+  `nothing_to_resend` (refused before it was written out) / `attachments_not_kept` (an older row whose files were not kept).
+- **GET `/api/hr-automation/stats?module=`** — `{sent, failed, blocked, scheduled, cancelled, last7Days: [{date, sent, failed}]
+  (7 India days, oldest first), provider: "Google Workspace SMTP" | "SMTP" | "Not configured", sendingAllowed, blockReason
+  (SMTP missing, dev machine, Gmail Control's master or module switch off), total, queue: {scheduled, sending, sent, failed,
+  cancelled, skipped}}`.
+- **GET `/api/hr-automation/queue?module=&refType=&refId=&status=&page=&pageSize=`** — `{items: [Job], total, page,
+  pageSize}`, by due time. `status` may be a comma list. **Job** = `{id, module, refType, refId, stage, eventKey, emailType,
+  emailTypeLabel, to[], cc[], recipientName, dueAt, status (scheduled|sending|sent|failed|cancelled|skipped), attempts,
+  maxAttempts, lastError, sentLogId, cancelledReason, createdBy, createdAt, updatedAt}`.
+- **POST `/api/hr-automation/queue/<id>/cancel`** `{reason?}` (a scheduled or failed job; 409 `not_pending`),
+  **`/send-now`** (a scheduled / failed / skipped job at once, one attempt, ignoring the sending hours and the queue switch;
+  409 `not_pending`), **`/retry`** (a failed or skipped job -> scheduled, due now, attempts 0; 409 `not_failed`) -> Job.
+- **GET `/api/hr-automation/variables?module=&refType=`** — `[{name, label, sample}]`: the company's (company_name,
+  company_address, company_phone, company_email, company_website, hr_contact, today), the record type's (employee:
+  employee_name, first_name, employee_code, department, designation, unit, branch, joining_date, email, phone,
+  reporting_manager, fixed_salary, salary_per_shift, salary_basic, salary_da, salary_retention, salary_other, salary_petrol,
+  salary_rha, salary_special, salary_ca; resignation: the employee's + resignation_date, last_working_date,
+  resignation_reason, resignation_status; applicant: candidate_name, email, phone, job_title, interview_date,
+  applicant_status; screening_candidate: candidate_name, email, phone, city, department), then the module's (onboarding:
+  probation_period, work_location, working_hours, offer_valid_until, gross_salary, annual_ctc; offboarding: the resignation
+  ones + relieving_date, notice_period, service_period, fnf_earnings, fnf_deductions, fnf_net, fnf_payment_date).
+- **GET `/api/hr-automation/letter-templates?module=`** — `[{id, module, key, name, description, title, refPrefix,
+  requiresAck, salaryRelated, isActive, version, updatedBy, updatedAt}]`. The first call creates the 16 defaults once
+  (onboarding: offer_letter, salary_structure, appointment_letter, policy_handbook (ack), confidentiality_agreement (ack),
+  joining_report, welcome_letter; offboarding: resignation_acknowledgement, resignation_acceptance, lwd_confirmation,
+  no_dues_certificate, relieving_letter, experience_certificate, service_certificate, fnf_statement, farewell_letter); a
+  default HR deletes is not created again (`HrAutomationSettings.seeded_letters`).
+- **POST `/api/hr-automation/letter-templates`** `{module, key, name, title, body, refPrefix, requiresAck, salaryRelated,
+  description, isActive?}` — 201 the template + `{body, createdAt, variablesUsed}`. 400 `module`, `key` (`^[a-z][a-z0-9_]{1,59}$`),
+  `name` / `title` / `body` (required), `refPrefix` (2-8 capitals / digits; lower case is upper-cased; default LTR); 409
+  `duplicate`.
+- **GET / PUT / DELETE `/api/hr-automation/letter-templates/<id>`** — GET includes `body`. PUT any of `name, title, body,
+  refPrefix, requiresAck, salaryRelated, description, isActive`; a changed title or body is a new `version` (+ history row);
+  key and module never change. DELETE 204, or 409 `in_use` when a letter was issued from it (switch it off instead).
+- **GET `/api/hr-automation/letter-templates/<id>/versions`** — `[{version, title, body, savedBy, savedAt}]`, newest first.
+- **POST `/api/hr-automation/letter-templates/<id>/preview`** `{body?, title?, refType?, refId?}` — `application/pdf` (inline)
+  from the unsaved text when given; the record's values, else samples; ref no `UKT/HR/<prefix>/<year>/PREVIEW`.
+- **GET `/api/hr-automation/letters?module=&refType=&refId=&employeeId=`** — `[{id, refNo, title, templateId, templateKey,
+  templateName, version, module, refType, refId, employeeId, issuedBy, issuedAt, requiresAck, ackStatus
+  (pending|accepted|declined|not_required), acknowledgedAt, ackName, ackRemark, revokedAt, revokedReason, supersededById,
+  sentLogId, hasPdf}]`, newest first (≤ 500).
+- **POST `/api/hr-automation/letters`** (additive) `{templateId, refType, refId, employeeId?, values?}` — issues a letter now
+  (values = the record's variables with HR's `values` on top): 201 the letter. 409 `inactive` for a switched-off template.
+- **GET `/api/hr-automation/letters/<id>/pdf`** (`?download=1` for an attachment) — the PDF.
+- **POST `/api/hr-automation/letters/<id>/revoke`** (additive) `{reason}` — 400 `reason`, 409 `revoked`.
+- **GET `/api/hr-automation/activity?module=&refType=&refId=`** — `[{id, module, refType, refId, event, title, detail,
+  actorType (hr|system|candidate|employee|department|hod|md), actorName, data, createdAt}]`, newest first (≤ 200). Events so
+  far: email_sent, email_failed, email_blocked, email_skipped, email_cancelled, letter_issued, letter_accepted,
+  letter_declined, letter_revoked, portal_link_issued, portal_opened, portal_verified.
+- **GET / PUT `/api/hr-automation/settings`** (`recruitment.settings`) — `{queueEnabled, retryMinutes (1-1440), maxAttempts
+  (1-10), sendingHoursStart / sendingHoursEnd ("HH:MM" India time | null = any time; both or neither; start ≠ end; start >
+  end = overnight), portalLinkDays (1-60), otpMinutes (2-60), otpMaxAttempts (3-10), sessionHours (1-72), defaultCc,
+  hrNotifyEmails (comma-separated strings; PUT also takes a list; ≤ 20 each), updatedBy, updatedAt, onboardingEmailsEnabled,
+  offboardingEmailsEnabled (Gmail Control's module switches, saved to EmailSettings), limits {key: {min, max}}, canChange}`.
+  PUT: any subset; 400 `{error, code: <key> | sendingHours | invalid_email}`; 403 `permission_denied` (View only) /
+  `branch_scope`. Audited (module `hr_automation`, action `update`).
+- **POST `/api/hr-automation/portal-test-link`** (additive) `{email}` — 201 `{url, expiresAt, email}`: a 1-day "test" portal
+  link (`<frontend>/portal-test/<token>`) to try the one-time-code screens; only the code is emailed.
+
+**Queue** (`queue.py`): `schedule(module, ref_type, ref_id, stage, event_key, email_type, to, *, due_at, params, cc=(),
+attachments=None, recipient_name="", created_by="system")` (get_or_create on `event_key`), `cancel(module, ref_type, ref_id,
+stage=None, reason="")` (scheduled jobs), `reschedule(event_key, due_at)`, `tick(now=None)` (every 60 s from
+`hr_automation/scheduler.py`, started in `apps.py`: claims at most 50 due jobs with `select_for_update(skip_locked=True)` ->
+sending; asks `register_handler(module, fn)`'s `fn(job) -> Decision(send, params, reason, employee_id, to)`; sends with
+`send_email(automatic=True, keep_attachments=True, job=job)`; sent -> `sent` + `sent_log`; a Gmail Control switch off ->
+`skipped`; SMTP missing / dev machine / daily limit / a mail-server failure -> attempt + 1, due + `retryMinutes`, `failed`
+after `maxAttempts`; nothing claimed while `queueEnabled` is off or outside the sending hours; a job left
+`sending` for 15 minutes (a restart mid-send) is failed, never re-sent on its own). `attachments
+{"letterIds": [...]}` attaches those letters' PDFs. Activity lines for sent / failed / skipped / cancelled.
+
+**Public portal** (no login; `Cache-Control: no-store`, `X-Robots-Tag: noindex, nofollow`, `Referrer-Policy: no-referrer`;
+a per-address-and-link budget in the cache: open 120 / 10 min, otp 10 / hour, verify 30 / 10 min -> 429 `rate_limited`
+`{retryAfterSeconds}`). `purpose` = onboarding | offboarding | exit_clearance | test (frontend routes `/onboarding/<token>`,
+`/offboarding/<token>`, `/exit-clearance/<token>`, `/portal-test/<token>`). Link errors: 404 `link_invalid` (unknown, or
+another purpose), 410 `link_revoked` (a newer link for the record, or closed by HR), 410 `link_expired`.
+
+- **GET `/api/portal/<purpose>/<token>`** — `{purpose, email ("a***n@gmail.com"), expiresAt, otpRequired: true, verified
+  (the X-Portal-Session header is a live session), company: {name, logoUrl (the logo data URL) | null}}`; counts the visit.
+- **POST `/api/portal/<purpose>/<token>/otp`** — `{sent: true, resendInSeconds: 60, expiresInMinutes}`: a 6-digit code to the
+  link's address (`portal_otp`); a new code replaces the old and resets the wrong-code count. 429 `otp_wait`
+  `{retryAfterSeconds, resendInSeconds}` within 60 s of the last; 502 `otp_not_sent` when the email could not go (on a
+  development machine with DEBUG on and sending off, the code is written to the server log instead and the answer adds
+  `devNote`).
+- **POST `/api/portal/<purpose>/<token>/verify`** `{code}` — `{session, expiresAt}` (send it as the `X-Portal-Session`
+  header; it lasts `sessionHours`, never past the link). 400 `otp_required` (no code sent / already used), 400 `otp_expired`,
+  400 `otp_wrong {attemptsLeft}`, 423 `otp_locked {attemptsLeft: 0}` after `otpMaxAttempts` wrong codes (only a new code
+  helps). The code is single-use.
+- **POST `/api/portal/<purpose>/<token>/logout`** — `{loggedOut: true|false}` (closes the header's session).
+
+Service side (`portal.py`): `issue_link(purpose, ref_type, ref_id, email, *, created_by, days=None) -> (link, raw token)`
+(revokes the record's earlier links of that purpose and their sessions), `link_for(token, purpose, touch=False)`,
+`send_otp(link, request)`, `verify_otp(link, code, request) -> (session, raw)`, `session_for(request, link)` (401
+`session_required` / `session_expired`), `revoke(ref_type, ref_id, purpose)`, `public_url(request, purpose, token)`
+(`settlement_automation.service.public_origin`).
+
+**Letters** (`letters.py`): body format — blank line = paragraph, `# ` heading, `- ` bullet, `**bold**`, `{{variables}}`,
+`[[signature]]` (added at the end when missing), `[[table:Label={{var}};Label 2=text]]` (empty rows left out); a line whose
+variables are all empty is left out. `build_pdf(title, body, values, ref_no, *, doc_type)` = `document_pdf` premium page
+(Settings -> Documents theme: offer_letter for onboarding, experience_letter / resignation_letter for offboarding), company
+header, Ref + Date, title, body, signature; ₹ only where the font has it (else "Rs."). `issue(...)` numbers from
+`RefCounter` key `UKT/HR/<refPrefix>/<year>` -> `UKT/HR/OFR/2026/0001` (row lock, never reused), stores the PDF and the
+rendered text, supersedes the record's earlier unrevoked letter of the same template; `acknowledge(letter, accepted, name,
+ip, remark)` (409 not_required / revoked / superseded / already_acknowledged); `revoke(letter, reason)`.
+
+**Tables** (all new except the two altered): `email_message_log` + `to_emails, cc_emails, bcc_emails, message_html` (text,
+default ''), `is_manual, automatic` (bool, default false), `ref_type` (text, default ''), `resend_of_id` (FK self, SET_NULL),
+`job_id` (FK automation_jobs, SET_NULL); `email_settings` + `onboarding_emails_enabled, offboarding_emails_enabled` (bool,
+default true); `email_attachments` (log FK CASCADE, filename, content_type, size, file → FileBlob storage, created_at);
+`automation_jobs` (module, ref_type, ref_id, stage, event_key UNIQUE, email_type, to_emails, cc_emails, recipient_name,
+params JSON, attachments JSON, due_at (indexed), status, attempts, max_attempts, last_error, sent_log_id, cancelled_reason,
+created_by, created_at, updated_at; indexes (status, due_at), (module, ref_type, ref_id)); `portal_links` (purpose, ref_type,
+ref_id, email, token_hash UNIQUE (SHA-256), created_by, created_at, expires_at, revoked_at, first/last_opened_at, open_count,
+otp_hash (HMAC), otp_expires_at, otp_sent_at, otp_attempts, otp_verified_at); `portal_sessions` (link FK CASCADE,
+session_hash UNIQUE, created_at, expires_at, last_seen_at, ip, user_agent, revoked_at); `letter_templates` (module, key,
+name, description, body, title, ref_prefix, requires_ack, salary_related, is_active, version, updated_by, updated_at,
+created_at; UNIQUE (module, key)); `letter_template_versions` (template FK CASCADE, version, title, body, saved_by,
+saved_at); `issued_letters` (template FK PROTECT, template_version, module, ref_type, ref_id, employee FK SET_NULL, ref_no
+UNIQUE, title, rendered_body, pdf, issued_by, issued_at, sent_log_id, requires_ack, ack_status, acknowledged_at, ack_name,
+ack_ip, ack_remark, revoked_at, revoked_reason, superseded_by_id); `hr_activity` (module, ref_type, ref_id, event, title,
+detail, actor_type, actor_name, data JSON, created_at; index (module, ref_type, ref_id, created_at)); `hr_ref_counters`
+(key UNIQUE, value); `hr_automation_settings` (pk 1: queue_enabled, retry_minutes, max_attempts, sending_hours_start/end,
+portal_link_days, otp_minutes, otp_max_attempts, session_hours, default_cc, hr_notify_emails, seeded_letters JSON,
+updated_by, updated_at).
+
+**Phase 2 additions (additive).** `queue.register_after_send(module, fn(job, log))` (called once a job was sent; a failure is
+logged, never undoes the send); `portal.register_otp_policy(purpose, fn)` / `portal.otp_required(purpose)`: `GET
+/api/portal/<purpose>/<token>` answers `otpRequired` from it (default true; onboarding = Settings -> Onboarding's
+`requireOtp`); portal request budgets `data` (600 / 10 min) and `upload` (60 / 10 min); Compose / preview / letters refuse a
+branch login a record of type `onboarding_candidate` of another unit (404).
+
+## Staff Onboarding (onboarding/; migration 0198)
+
+Phase 2 (owner 2026-11-28): a selected STAFF candidate from registration to "Insert into HRMS", on the HR Automation engine
+above (queue, portal links + one-time codes, letters, activity, compose, variables). Code `api/onboarding/` (`constants.py`,
+`crypto.py`, `records.py`, `automation.py`, `services.py`, `portal_service.py`, `insert.py`, `serializers.py`, `views.py`,
+`portal_views.py`, `urls.py`); models `api/models/onboarding.py`; tests `api/tests_onboarding.py`,
+`api/tests_onboarding_portal.py`. Engine identifiers: module `onboarding`, ref_type `onboarding_candidate`, portal purpose
+`onboarding` (frontend route `/onboarding/<token>`).
+
+**Auth.** `/api/onboarding/...` is `@require_hr`; keys (permission_tree.py, all follow `recruitment` until a role sets
+them): `recruitment.onboarding` (page, route `/hr/recruitment/onboarding`, API prefix `onboarding`: overview and anything
+not below), `recruitment.onboarding.candidates` (route `/hr/recruitment/onboarding/candidates`, API `onboarding/candidates`:
+list, register, check-code, detail, PATCH, resend, cancel, reopen, employment, confirm-salary, tasks),
+`.verification` (route `.../verification`; `candidates/<id>/review|request-corrections|request-document|reveal`,
+`candidates/<id>/documents/<docId>/file`), `.letters` (route `.../letters`; `candidates/<id>/letters[/<lid>/revoke]`),
+`.approval` (route `.../approval`; `candidates/<id>/confirm-joining|validation|insert`), `.email` (route `.../email`,
+screen only: its data is `/api/hr-automation/*`, `recruitment.communication`), `.history` (route `.../history`, API
+`onboarding/history`). `onboarding/settings` is `recruitment.settings`. GET = View, everything else = Edit. **Insert** also
+needs the approval right **`onboarding_insert`** (hr_access.APPROVAL_KINDS, "Insert candidate into HRMS", group Recruitment,
+`needs_edit`: a role with explicit approvals that never set it keeps "Edit = may"; 403 `approval_not_permitted`). A
+branch login sees / acts on candidates of its own unit only (404 otherwise; registering for another unit 400 `branchId`);
+settings are company-wide (403 `branch_scope`). Refusals: `{error, code, field?, ...}` with the status.
+
+**Statuses** (`status`, `statusLabel`, `statusOwner`): `registered` (HR) -> `invitation_sent` (system: the invitation was
+accepted by the mail server) -> `portal_accessed` (first visit after the code) -> `in_progress` (first save / upload) ->
+`submitted` -> `under_verification` (HR's first review) -> `correction_required` -> `resubmitted` -> `verified` (every
+applicable section verified, every mandatory document verified / waived, nothing uploaded-unreviewed) -> `letters_issued` ->
+`acknowledgement_pending` (a letter needing acceptance is not accepted) -> `ready_to_join` (every "letters after
+verification" template issued and accepted) -> `joined` (HR confirmed the actual joining date) -> `ready_for_approval` (the
+10 checks pass; HR gets `onboarding_approval_hr`) -> `inserted`; closed: `cancelled`, `did_not_join`. After `verified` the
+stage follows the facts (revoking a letter can move it back). `overdue` is a flag (a deadline passed), not a status;
+`?status=overdue` filters it. Every change appends `{status, at, by}` to `stage_history`.
+
+**CandidateRow** = `{id, refNo, firstName, lastName, name, email, phone, proposedEmployeeCode, branch: {id, name, unit} |
+null, department: {id, name} | null, designation: {id, title} | null, recruitmentSource, sourceDetail, experienceType,
+expectedJoiningDate, submissionDeadline, status, statusLabel, statusOwner, statusChangedAt, daysInStage (whole days),
+overdue, pendingAction (text), createdAt, createdBy, invitedAt, firstOpenedAt, submittedAt, verifiedAt, joinedAt,
+insertedAt, insertedBy, employeeId, cancelledAt, cancelledBy, cancelReason, rejoining (bool), nextEmail: {id, emailType,
+label, dueAt} | null, progress: {profilePercent, documentsVerified, documentsTotal, lettersAccepted, lettersTotal}}`.
+
+- **GET `/api/onboarding/overview`** — `{counts: {<every status>: n, overdue, total, open}, tiles: {total, overdue,
+  awaitingSubmission (registered..in_progress), underVerification (submitted, under_verification, resubmitted),
+  correctionRequired, readyToInsert (ready_for_approval), onboarded (inserted)}, pendingActions: [{candidateId, refNo, name,
+  status, statusLabel, action, since, daysInStage, overdue}] (≤ 20, longest waiting first), recentActivity: [ActivityEntry +
+  candidateRefNo, candidateName] (≤ 15), upcomingEmails: [Job + candidateRefNo, candidateName] (≤ 10)}`.
+- **GET `/api/onboarding/candidates?status=&q=&department=&branch=&source=&overdue=&page=&pageSize=`** — `{items:
+  CandidateRow[], total, page, pageSize (25, max 100), counts}` newest first; `status` may be a comma list and may include
+  `overdue`; `q` searches names, email, phone, ref no, code; `counts` = the overview's counts of the filtered set before the
+  status filter.
+- **POST `/api/onboarding/candidates`** `{firstName*, lastName, email*, phone* (10-digit Indian mobile; +91 / spaces
+  accepted), proposedEmployeeCode*, branchId* (a branch login: its own), departmentId*, designationId* (staff ones; the
+  department of the unit, the designation of the department), recruitmentSource (naukri | indeed | linkedin | referral |
+  walk_in | campus | consultant | other; default other), sourceDetail, experienceType (fresher | experienced; default
+  fresher), expectedJoiningDate, submissionDays? (1-30, default Settings), documents?: [{key, requirement: mandatory |
+  optional | not_applicable}] (overrides of Settings' table), notes, language? (en | ta), applicantId?, screeningCandidateId?}`
+  -> **201 Detail**. Starts onboarding: ref no `ONB-<year>-0001` (`refs.next_ref("ONB-<year>")`), the code reserved, the
+  rows + documents created, a portal link (lifetime max(Settings -> Automation `portalLinkDays`, deadline + 3 days)), the
+  email plan (below). 400 `<field>` / `invalid_email` / `staff_only` / `documents`; **409 `code_taken` `{reason, field}`**
+  (an Employee has it, or an open candidate reserved it); **409 `duplicate` `{candidateId, refNo}`** (an open candidate with
+  the same email or mobile). An Employee with the same email / mobile (later: Aadhaar in `id_proof`) is noted as
+  `rejoining` (never a block).
+- **GET `/api/onboarding/candidates/check-code?code=&candidateId=`** — `{available, reason}`.
+- **GET `/api/onboarding/candidates/<id>`** — **Detail** = `{candidate: CandidateRow + {notes, language,
+  documentOverrides}, personal: {fullName, dateOfBirth, gender, maritalStatus, bloodGroup, fatherOrSpouseName, nationality,
+  personalEmail, mobile, alternateMobile, currentAddress: {line1, line2, city, district, state, pincode}, permanentSame,
+  permanentAddress: {...}}, emergency: {name, relation, phone}, statutory: {aadhaarNumber, panNumber (masked "XXXX XXXX
+  9012"), uanNumber, esiNumber, previousPf, masked: true}, education: [{id, level, course, institution, boardUniversity,
+  yearOfPassing, score}], experience: [{id, company, designation, fromDate, toDate, lastSalary, reasonForLeaving}], bank:
+  {accountHolder, bankName, branchName, accountNumber (masked), ifsc, masked: true}, sections: [{key (personal | emergency |
+  education | experience | bank | statutory), label, status (not_started | in_progress | submitted | verified | correction),
+  remark, reviewedBy, reviewedAt, locked, applicable}], documents: [{id, key, label, helpText, requirement, applicable,
+  status (missing | uploaded | verified | correction | waived), remark, version, requestedExtra, reviewedBy, reviewedAt, file:
+  {name, size, contentType, uploadedAt, url} | null, versions: [{id, version, name, size, contentType, uploadedAt, status,
+  remark, url}] (superseded uploads)}], employment: Employment, letters: [the engine's letter JSON], corrections: [{id,
+  items: [{kind, key, label, reason}], message, requestedBy, requestedAt, deadline, resolvedAt, emailLogId}], tasks: [Task],
+  portal: {linkActive, linkExpiresAt, firstOpenedAt, lastOpenedAt, openCount, verifiedAt, email}, timeline: [ActivityEntry],
+  emails: [EmailRow] (last 20: the candidate's emails and portal codes), queue: [Job] (scheduled), nextEmail: Job | null,
+  daysInStage, stageDurations: [{status, label, from, to, by, days (1 decimal), current}], validation: [Check], missing:
+  [{step, field, label}], rejoining: {employeeId, employeeCode, name, status, matchedOn} | null, employee: {id, code, name} |
+  null, allowedActions: {edit, compose, resendInvitation, cancel, reopen, review, requestCorrections, requestDocument,
+  editEmployment, confirmSalary, issueLetters, confirmJoining, insert, canApproveInsert}}`.
+- **PATCH `/api/onboarding/candidates/<id>`** — any registration field (`firstName, lastName, email, phone,
+  proposedEmployeeCode, branchId, departmentId, designationId, recruitmentSource, sourceDetail, experienceType,
+  expectedJoiningDate, submissionDeadline | submissionDays, notes, language, documents`) while open (409 `closed`) -> Detail. A
+  new deadline re-plans the submission reminders (clears `overdue`; a past date 400); a new joining date re-plans the joining
+  reminder; a new email issues a new link and sends the invitation again; a new experience type / overrides re-apply the
+  requirement of documents not uploaded yet. 409 `code_taken` / `duplicate` as above.
+- **POST `.../<id>/resend-invitation`** — a new link (the old one and its sessions revoked) + the invitation; before
+  submission the reminders are re-planned -> Detail.
+- **POST `.../<id>/cancel`** `{reason*, didNotJoin?: bool}` -> Detail: `cancelled` / `did_not_join`, every waiting email
+  cancelled, the portal links revoked. 409 `inserted` / `closed`; 400 `reason`.
+- **POST `.../<id>/reopen`** — a cancelled one back to its last open status (the code / address must still be free: 409
+  `code_taken` / `duplicate`); before submission: new deadline if passed, new link, invitation, reminders -> Detail. 409
+  `not_cancelled`.
+- **GET `.../<id>/documents/<docId>/file[?download=1]`** — the stored file (any version of this candidate), `private,
+  no-store`.
+- **POST `.../<id>/review`** `{items: [{kind: section | document, key (section key | document key) or id (document),
+  decision: verified | correction | waived (documents only), reason (required for correction)}]}` -> Detail. All applied
+  together. A verified section is locked. submitted / resubmitted -> under_verification; everything verified -> verified;
+  something un-verified after `verified` -> under_verification. 409 `not_submitted`; 400 `items`, `item`, `decision`,
+  `reason`, `no_file` (verifying a document without a file).
+- **POST `.../<id>/request-corrections`** `{deadlineDays? (1-30, default Settings), message?}` -> Detail: one
+  OnboardingCorrection from every section / document marked `correction` plus every extra document asked for and not
+  uploaded; status `correction_required`; only those items are editable in the portal; correction email now + reminder +
+  the correction deadline's overdue check. An open earlier request is resolved (replaced). 400 `nothing_to_correct`.
+- **POST `.../<id>/request-document`** `{label*, key? (slug; an existing not-applicable document is switched on),
+  requirement (mandatory | optional), reason, sendNow? (default true)}` -> Detail. A new document row (`requestedExtra`);
+  after submission with sendNow it goes out at once as a correction request (only it opens). 409 `document_exists`.
+- **POST `.../<id>/reveal`** `{field: aadhaar | pan | account}` -> `{field, value}` (`private, no-store`). Edit on
+  `.verification`; an audit row (module `onboarding`, action `reveal`, never the value) and an activity line. 404
+  `not_found` (nothing saved), 409 `unreadable` (the secret changed).
+- **GET / PUT `.../<id>/employment`** — **Employment** = `{employeeCode, branch, department, designation, reportingManager:
+  {id, code, name} | null, defaultReportingManager (the department's HOD: earliest active ManagerDepartmentAssignment) |
+  null, reportingManagerIsDefault, salaryAmount, salaryBreakup: {basic, da, retainingAllowance, otherAllowance,
+  petrolAllowance, hra, specialAllowance, ca} | null, salaryConfirmed, salaryConfirmedBy, salaryConfirmedAt, shift: {id,
+  name, startTime, endTime} | null, saturdayOff, actualJoiningDate, probationMonths, pfApplicable, esiApplicable, notes,
+  updatedBy, updatedAt}` + `{candidateStatus, validation}`. PUT any of `employeeCode, branchId, departmentId, designationId
+  (written to the candidate too), reportingManagerId (an active Department Head; null = the department's), salaryAmount,
+  salaryBreakup (salary_split.resolve: none = the automatic / re-scaled 50 + 50 split), shiftId (an active staff shift of the
+  unit or of none), saturdayOff, actualJoiningDate, probationMonths (0-24), pfApplicable, esiApplicable, notes`. A changed
+  salary (amount or split) clears the confirmation. 400 `salaryAmount` / `salaryBreakup` / `reportingManagerId` / `shiftId`;
+  409 `code_taken`, `closed`.
+- **POST `.../<id>/confirm-salary`** -> Detail (records who and when; 400 `no_salary`).
+- **GET `.../<id>/letters`** (additive) — the candidate's issued letters. **POST** `{templateKeys?: [...] (default
+  Settings' letters after verification that are switched on), send?: true}` -> Detail: issued through `letters.issue`
+  (module onboarding, values = the candidate's variables) in one transaction; `send` queues `onboarding_letters` with the
+  PDFs attached (+ `onboarding_ack_reminder` when a letter needs acceptance). 409 `not_verified` (before `verified`),
+  `salary_not_confirmed` (a salary-related template before the confirmation), `inactive`; 400 `template`.
+- **POST `.../<id>/letters/<letterId>/revoke`** `{reason*}` -> Detail.
+- **POST `.../<id>/confirm-joining`** `{actualJoiningDate*}` -> Detail: `joined` (then `ready_for_approval` when every check
+  passes, HR notified); the first time also issues the `joining_report` letter when Settings says so. 409 `not_verified`; 400
+  `future_date` (joining is confirmed on or after the day), `actualJoiningDate` (> 90 days back).
+- **GET `.../<id>/validation`** — `[Check]`, **Check** = `{key, label, ok, detail}`, keys in order: `personal_verified`
+  (personal, emergency, education, experience when experienced, statutory), `documents_verified`, `bank_verified`,
+  `salary_confirmed`, `department_hod`, `shift_assigned`, `letters_issued`, `acknowledgements`, `joining_confirmed`,
+  `code_available`.
+- **POST `.../<id>/insert`** -> **201** Detail + `{employee: {id, employeeCode, name}, alreadyInserted: false}`; an inserted
+  candidate answers **200** with the same employee and `alreadyInserted: true`. Needs `onboarding_insert`. One transaction
+  (candidate row locked): `employee_views._create_employee_from_data` (code, names, mobile, personal email, staff,
+  unit / department / designation, `joinDate` = actual joining date, monthly salary + split, DOB, gender, address,
+  bank name / account / IFSC, ESI number, `idProof` "Aadhaar … | PAN …", father / spouse name, blood group, emergency
+  contact, photo -> `photo_url` compressed data URL), then UAN, nationality, `reporting_manager` (chosen or the
+  department's HOD), `probation_end_date`; verified documents -> `EmployeeDocument` (pan -> pan_card, aadhaar ->
+  aadhaar_card, marksheets / degree -> educational_certificate, dob_proof -> voter_id_or_birth_certificate, bank_proof ->
+  bank_passbook, experience_certificate / relieving_letter -> experience_letter, others -> staff_letter; the photo is not a
+  document); `EmployeeShiftAssignment` (effective from the joining date, Saturday off); a `ManagerEmployeeAssignment` only
+  when the reporting manager is not the department's HOD; tasks biometric_enrolment, id_card, mobile_activation; the
+  candidate's letters get `employee`. After the commit: portal links revoked, waiting emails cancelled, "letters after
+  insert" issued, `onboarding_welcome` queued (those letters attached). 409 `validation_failed {checks: [failing Check]}`
+  (not `ready_for_approval`, or a check fails now, e.g. the code was taken meanwhile), `closed`; 400 `insert_failed` (the
+  database refused something: nothing is kept).
+- **POST `.../<id>/tasks/<taskId>`** `{status?: open | done, notes?}` -> **Task** `{id, key, label, status, doneBy, doneAt,
+  notes}`.
+- **GET `/api/onboarding/history?status=inserted|cancelled|did_not_join&q=&department=&branch=&source=&page=&pageSize=`** —
+  `{items: [CandidateRow (no progress) + {employeeCode, closedAt}], total, page, pageSize, counts: {inserted, cancelled,
+  did_not_join}}`.
+- **GET / PUT `/api/onboarding/settings`** (`recruitment.settings`) — `{enabled, submissionDays (1-30, 3),
+  firstReminderHours (1-240, 24), finalReminderHoursBefore (0-240, 24), correctionDays (1-30, 2), correctionReminderHours
+  (1-240, 24), ackReminderHours (1-240, 24), joiningReminderDaysBefore (0-14, 1), reportingTime, reportingLocation,
+  hrContactName, hrContactPhone, hrContactEmail (empty = Settings -> HR Contact, shown as hrContactDefault),
+  documentRequirements: [{key, label, fresher, experienced, helpText}] (15 defaults: photo, identity_proof, address_proof,
+  dob_proof, aadhaar, pan, resume, marksheets, degree, bank_proof, experience_certificate, relieving_letter, salary_slip,
+  uan_pf, esi), lettersAfterVerification (default offer_letter, salary_structure, appointment_letter, policy_handbook,
+  confidentiality_agreement), lettersAfterInsert (default welcome_letter), joiningReportOnJoin (true), requireOtp (true),
+  languages (["en", "ta"]; must include en), updatedBy, updatedAt, letterTemplates: [{key, name, requiresAck,
+  salaryRelated, isActive}], requirementChoices, languageChoices, sources: [{key, label}], limits: {key: {min, max}},
+  approvalRight: {kind: "onboarding_insert", label, managedIn}, canChange}`. PUT any subset; 400 `<key>` /
+  `documentRequirements` / `lettersAfterVerification` / `lettersAfterInsert` / `languages` / `invalid_email`; 403
+  `branch_scope`. A document added later applies to candidates registered from then on.
+
+**The emails** (catalog module `onboarding`, Gmail Control switch `onboarding_emails_enabled`, wording editable in Gmail
+Control / Recruitment Settings; all through the queue, values filled when the email goes): `onboarding_invitation` (now;
+event `onboarding:<id>:invitation:L<linkId>`, skipped when a newer link exists), `onboarding_reminder` (registration +
+`firstReminderHours`, only if before the deadline reminder), `onboarding_deadline_reminder` (deadline's end -
+`finalReminderHoursBefore`), `onboarding_overdue_hr` (deadline's end: marks `overdue`; also at a correction deadline),
+`onboarding_submitted` (candidate), `onboarding_review_hr`, `onboarding_correction` (+ `onboarding_correction_reminder` at
++`correctionReminderHours`), `onboarding_resubmitted_hr`, `onboarding_letters` (PDFs attached), `onboarding_ack_reminder`
+(+`ackReminderHours`), `onboarding_joining_reminder` (joining − `joiningReminderDaysBefore` days, 09:00 India),
+`onboarding_approval_hr`, `onboarding_welcome`. Job stages: invitation, submission, review, correction, letters, ack,
+joining, approval, welcome; each reminder is skipped once its stage is done. HR recipients: Settings -> Automation's
+`hrNotifyEmails`, else the onboarding HR contact email, else Settings -> HR Contact's email (none: not planned, activity
+`email_not_planned`). `enabled` off = nothing planned automatically (Resend still sends). Variables
+(`/api/hr-automation/variables?module=onboarding&refType=onboarding_candidate`): the employee set + onboarding letter set +
+candidate_name, onboarding_id, expected_joining_date, submission_deadline, portal_link, required_documents, pending_items,
+correction_items, correction_deadline, correction_message, reporting_time, reporting_location, hr_contact,
+candidate_link, letters_list, pending_acknowledgements, deadline.
+
+**Candidate portal** (public; `Cache-Control: no-store`, noindex, no referrer; budgets `data` / `upload`; header
+`X-Portal-Session` from `POST /api/portal/onboarding/<token>/verify` while `requireOtp` (401 `session_required` /
+`session_expired`); a closed / inserted candidate 410 `link_revoked`; link errors as the engine's). Prefix
+`/api/portal/onboarding/<token>`:
+
+- **GET `/state`** — counts the first visit (`portal_accessed`) -> **PortalState** = `{candidate: {name, firstName, refNo,
+  designation, department, unit, expectedJoiningDate, deadline, language, experienceType, status, statusLabel}, steps:
+  [{key (personal | contact | emergency | education | experience (experienced only) | bank | statutory | documents | review
+  | letters (after letters are issued)), label, section, status (not_started | in_progress | complete | submitted |
+  verified | correction | ready | pending), editable, remark}], personal, emergency, education, experience (the HR
+  shapes), bank: {..., accountNumber (in full while the step is editable, else masked), masked}, statutory:
+  {aadhaarNumber, panNumber (same rule), uanNumber, esiNumber, previousPf, masked}, sections: [{key, status, editable,
+  remark}], documents: [{key, label, helpText, requirement, status, remark, editable, requestedExtra, isPhoto, file: {name,
+  size, contentType, uploadedAt, version} | null}] (applicable ones), letters: [{id, title, refNo, requiresAck, ackStatus,
+  issuedAt, acknowledgedAt}], corrections: [{kind, key, label, reason}] (the open request), correctionDeadline,
+  correctionMessage, missing: [{step, field, label}], canSubmit, submitted, readOnly, progressPercent, hrContact: {name,
+  phone, email}, languages, otpRequired}`. Editable: before the first submit everything (not a verified section); during
+  corrections only the open request's items; otherwise nothing.
+- **PUT `/sections/<key>`** (key = a step: personal | contact (both write the personal section) | emergency | education |
+  experience | bank | statutory) — auto-save: PortalState + `{savedAt, errors: {field: message}}`. Valid fields are saved; a
+  badly formed one is not and is named in `errors` (formats: 10-digit mobiles, 6-digit pincode, email, DOB in the past,
+  12-digit Aadhaar, PAN `ABCDE1234F`, IFSC `ABCD0123456`, 6-20 digit account, 12-digit UAN, 10 / 17-digit ESI, choices for
+  gender / marital status / blood group / level). Bodies: personal / contact = the personal shape (any subset);
+  emergency `{name, relation, phone}`; bank `{accountHolder, bankName, branchName, accountNumber, ifsc}`; statutory
+  `{aadhaarNumber, panNumber, uanNumber, esiNumber, previousPf}`; education / experience `{items: [...]}` (replaces all, ≤
+  10). 423 `locked`, 404 `not_found` / `not_applicable`.
+- **POST `/documents/<key>`** multipart `file` — PortalState + `{savedAt, errors}`. pdf / jpg / jpeg / png (checked by the
+  bytes) / heic / heif (converted to JPG only when pillow-heif is installed, else 400 `file_type` with advice), ≤ 10 MB
+  (400 `file_too_large`); the photo must be a picture; images compressed on save (document profile). A replaced upload stays
+  as a superseded version. 423 `locked` (submitted / verified / not in the corrections), 404.
+- **DELETE `/documents/<key>`** — removes the candidate's own unverified upload (back to missing, or to correction during
+  corrections). 423 otherwise.
+- **GET `/documents/<key>/file`** — the candidate's current upload.
+- **POST `/submit`** — PortalState; `submitted` (first time) or `resubmitted` (during corrections; the request is resolved);
+  sections not verified -> submitted; emails: confirmation to the candidate + HR review / resubmission notice; the
+  submission (or correction) reminders stop. 400 `incomplete {missing}`, 409 `already_submitted`.
+- **GET `/letters/<id>/pdf[?download=1]`** — the candidate's issued letter (not revoked).
+- **POST `/letters/<id>/acknowledge`** `{accepted: bool, name*, remark?}` — PortalState (`letters.acknowledge`, the IP
+  recorded; the stage moves on). 400 `accepted` / `name`, 409 `already_acknowledged` / `revoked` / `superseded` /
+  `not_required`.
+- **PUT `/language`** `{language: en | ta}` — PortalState.
+
+**Tables** (all new): `onboarding_candidates` (ref_no UNIQUE, first_name, last_name, email, phone, proposed_employee_code
+(UNIQUE where status not in inserted / cancelled / did_not_join), branch_id, department_id, designation_id (SET_NULL),
+recruitment_source, source_detail, experience_type, expected_joining_date, submission_deadline, status (indexed),
+status_changed_at, stage_history JSON, overdue, invited_at, first_opened_at, submitted_at, verified_at, letters_issued_at,
+joined_at, ready_at, inserted_at, inserted_by, employee_id, cancelled_at, cancelled_by, cancel_reason, created_by,
+created_at, updated_at, notes, language, applicant_id, screening_candidate_id, former_employee_id (SET_NULL),
+former_employee_match, document_overrides JSON, portal_link_enc (Fernet), submission_count, automation_seq; index (status,
+branch)); `onboarding_personal` (candidate 1-1: personal / contact / both addresses / emergency fields, nationality,
+aadhaar_number + pan_number (Fernet ciphertext), uan_number, esi_number, previous_pf, updated_at); `onboarding_education`;
+`onboarding_experience`; `onboarding_bank` (account_number Fernet); `onboarding_sections` (UNIQUE candidate + key);
+`onboarding_documents` (doc_type, label, help_text, requirement, status, file → FileBlob storage `onboarding_docs/%Y/%m/`,
+original_filename, content_type, size, version, uploaded_at, remark, reviewed_by / at, requested_extra, superseded, sort,
+created_at; UNIQUE candidate + doc_type where not superseded); `onboarding_corrections` (items JSON, message,
+requested_by / at, deadline, resolved_at, email_log_id); `onboarding_employment` (1-1: employee_code, branch / department /
+designation, reporting_manager_id, salary_amount, salary_breakup JSON, salary_confirmed_by / at, shift_id, saturday_off,
+actual_joining_date, probation_months, pf_applicable, esi_applicable, notes, updated_by / at); `onboarding_tasks`;
+`onboarding_settings` (pk 1, the Settings fields above). Encryption: `onboarding/crypto.py` (Fernet, key = SHA-256 of a
+salt + `JWT_SECRET`, as gate_credentials.py; rotating the secret makes stored numbers unreadable).
+
+## Staff Offboarding (offboarding/; migration 0199)
+
+Phase 3 (owner 2026-11-28): a STAFF member's resignation from submission to the last exit document, on the HR Automation
+engine (queue, portal links + one-time codes, letters, activity, compose, variables). Code `api/offboarding/`
+(`constants.py`, `records.py`, `automation.py`, `services.py`, `settlement.py`, `portal_service.py`, `serializers.py`,
+`views.py`, `portal_views.py`, `urls.py`), `api/md_portal/routes/offboarding.py`; models `api/models/offboarding.py` +
+additive columns on `ResignationRequest`; tests `api/tests_offboarding.py`, `api/tests_offboarding_portal.py`. Engine
+identifiers: module `offboarding`, ref_type `resignation`; portal purposes `offboarding` (frontend `/offboarding/<token>`),
+`exit_clearance` (ref_type `exit_clearance_task`, frontend `/exit-clearance/<token>`), `settlement_review` (ref_type
+`final_settlement`, frontend `/settlement-review/<token>`).
+
+**Owner decision: the final resignation approval no longer deactivates the employee.** The employee stays `active`
+(attendance, payroll, apps) through the notice period; only **Confirm Employee Separation** sets `Employee.status =
+"inactive"`. The existing endpoints keep their calls and JSON (`POST/GET /api/my/resignation`, `GET/POST
+/api/recruitment/resignations`, `PATCH /api/recruitment/resignations/<id>/action`, `GET /api/manager/resignations`, `PATCH
+/api/manager/resignations/<id>/action`, the HOD / MD HOD approval screens, `/api/hr-requests`); their resignation JSON
+adds `refNo, source, offboardingStage, noticeDays, requestedLastWorkingDate, computedLastWorkingDate,
+confirmedLastWorkingDate, separatedAt`. `status` keeps pending / dept_approved / approved / rejected (approved = the HOD /
+HR workflow is done; with management's step on, `offboardingStage` is `md_review` until it decides). A withdrawal shows as
+`status: "rejected"`, `rejectedBy: "withdrawn"`; a management rejection `rejectedBy: "md"`. `lastWorkingDate` always holds
+the last working day in force (the notice period's when the employee gave none). On submission (app or HR) the offboarding
+starts: ref no `RES-<year>-0001` (`refs.next_ref("RES-<year>")`), the notice, the acknowledgement letter + email, the review
+request. Each hook is wrapped (`services.safe`): a failure is logged and noted on the timeline (`automation_failed`), never
+returned to the app.
+
+**Auth.** `/api/offboarding/...` is `@require_hr`; keys (permission_tree.py, all follow `recruitment.resignations` until a
+role sets them): `recruitment.resignations` (page, routes `/hr/resignation`, API prefix `offboarding`: overview, list,
+offline registration, detail and anything not below), `.requests` (route `/hr/resignation/requests`;
+`requests/<id>/decision|md-decision|withdrawal`), `.notice` (`/hr/resignation/notice-period`;
+`requests/<id>/lwd|early-release|notice-waiver|handover`), `.clearance` (`/hr/resignation/clearance`;
+`requests/<id>/clearance[/<taskId>[/resend|/file]]`), `.interview` (`/hr/resignation/exit-interview`;
+`requests/<id>/interview`, `offboarding/analytics`), `.settlement` (`/hr/resignation/settlement`;
+`requests/<id>/settlement[/prepare|items|advance|paid|bank-file]`), `.documents` (`/hr/resignation/documents`;
+`requests/<id>/letters[/<lid>/pdf]|portal-link|evidence`), `.approval` (`/hr/resignation/approvals`;
+`requests/<id>/separation[/validation]|complete|tasks/<taskId>`), `.email` (`/hr/resignation/email-automation`, screen
+only: `/api/hr-automation/*`), `.history` (`/hr/resignation/history`, `offboarding/history`). `offboarding/settings` is
+`recruitment.settings`. GET = View, the rest = Edit. **Approval rights** (hr_access.APPROVAL_KINDS, group Recruitment,
+all `needs_edit`: a role with explicit approvals that never set one keeps "Edit = may"; 403 `approval_not_permitted
+{kind}`): `resignation` (HR's decision, management's decision recorded by HR, approving a withdrawal; early release and
+waiver by Settings' `earlyReleaseRight` / `waiverRight`, default `resignation`), **`separation_confirm`** (Confirm Employee
+Separation), **`settlement_approve`** (a settlement chain step), **`exit_feedback_view`** (exit interview answers). The HR
+decision `POST requests/<id>/decision` is in `hr_access.DECISION_ROUTES` (an explicit-approvals account may decide on a
+view-only tab). **Salary rule:** settlement amounts, salary letters (the F&F statement) and the bank file only for
+accounts passing `hr_automation.variables.salary_visible` (403 `salary_hidden`; in lists / detail the amounts are null
+and `salaryHidden: true`); no amount is ever put in an activity line, a queued email's params or an email. A branch login
+sees / acts on its own unit's employees only (404 otherwise); settings are company-wide (403 `branch_scope`). Refusals:
+`{error, code, field?, ...}` with the status.
+
+**Stages** (`stage`, `stageLabel`, `stageOwner`; stored in `ResignationRequest.offboarding_stage` with `stage_history`
+`[{stage, at, by}]`): `submitted` -> `under_review` (HOD / HR, the existing workflow) -> `md_review` (only with
+`requireMdApproval`) -> `accepted` -> `notice_period` -> `clearance` (a clearance request went out or a department
+answered) -> `settlement` (every department answered) -> `ready_for_separation` (the last working day is reached, or an
+early release moved it) -> `separated` (employee inactive) -> `completed`; side: `rejected`, `withdrawn`,
+`withdrawal_requested`. After acceptance the stage follows the facts (`records.derive_stage`); list / overview calls and
+the queue handler move it when the last working day comes. Separation and completion are separate: settlement and
+documents continue after the separation.
+
+**RequestRow** = `{id, refNo, employee: {id, code, name, email, phone, status, employmentType, department: {id, name},
+designation: {id, title}, branch: {id, name, unit}, joinDate}, employeeId, employeeName, employeeCode, reason, source
+(employee | hr_offline), submittedOn, createdAt, status (legacy), stage, stageLabel, stageOwner, stageChangedAt,
+daysInStage, pendingAction, mdStatus ("" -> null | pending | approved | rejected), lastWorkingDate (in force), requestedLwd,
+computedLwd, confirmedLwd, lwdReached, notice: Notice, earlyRelease, noticeWaiver, withdrawalRequested, handover:
+{submitted, submittedAt, hodAcknowledged}, clearance: ClearanceSummary, interview: {submitted, submittedAt}, settlement:
+{exists, status, statusLabel, wagesDueDate, wagesOverdue, gratuityDueDate, net (null without salary access),
+salaryHidden}, documentsIssued, acceptedAt, separatedAt, completedAt, nextEmail: {id, emailType, label, dueAt} | null}`.
+**Notice** = `{days, basis (calendar | working), submittedOn, requested, computed, confirmed, effective, totalDays,
+daysServed, daysLeft, percent, lwdReached, short, shortByDays, earlyRelease, earlyReleaseReason, earlyReleaseApprovedBy,
+noticeWaiver, noticeWaiverReason, noticeWaiverApprovedBy, history: [{from, to, reason, kind (change | early_release |
+requested), by, at}]}`. Calendar: resignation date + N days (28 Nov + 30 = 28 Dec); working: the N-th day after it that is
+not a Sunday or a declared holiday (company-wide or the employee's unit). **ClearanceSummary** = `{total, cleared,
+notApplicable, issues, pending, decided, percent, requested, items: [{id, deptKey, label, status, statusLabel}]}`.
+
+- **GET `/api/offboarding/overview`** — `{counts: {<every stage>: n, total, open}, tiles: {total, approvalPending
+  (submitted, under_review, md_review, withdrawal_requested), noticePeriod (accepted, notice_period), clearancePending,
+  readyForSeparation, exited (separated, completed), settlementPending (settlement / ready / separated without a paid
+  settlement)}, pendingActions: [{resignationId, refNo, employeeName, employeeCode, stage, stageLabel, action, since,
+  daysInStage}] (≤ 20), leavingSoon: [{resignationId, refNo, employeeName, employeeCode, lastWorkingDate, stage}] (next 14
+  days), wagesOverdue: [{resignationId, refNo, employeeName, wagesDueDate}], recentActivity: [ActivityEntry + refNo,
+  employeeName, employeeCode] (≤ 15), upcomingEmails: [Job + refNo, employeeName, employeeCode] (≤ 10)}`.
+- **GET `/api/offboarding/requests?stage=&q=&department=&branch=&source=&from=&to=&interview=submitted|pending&
+  clearance=pending&settlement=pending|prepared&lwdReached=1&page=&pageSize=`** — `{items: RequestRow[], total, page,
+  pageSize (25, max 100), counts, tiles: {settlementPending}}`; `stage` (alias `status`) is a comma list and may use the
+  groups `open`, `review`, `notice`, `exited`; `from` / `to` filter the resignation date; `q` searches names, code, ref no,
+  reason.
+- **POST `/api/offboarding/requests`** (multipart) `{employeeId*, reason*, submittedOn? (the letter's date, default today,
+  not future), requestedLwd? | lastWorkingDate?, remarks?, evidence* (file: pdf / jpg / png ≤ 10 MB, checked by its
+  bytes)}` -> **201 Detail**: an offline resignation (`source: hr_offline`), same workflow and plan as the app's (the HOD
+  is notified when the first step is theirs). 400 `evidence` / `file_type` / `file_too_large` / `staff_only` / `not_active`
+  / `reason` / `submittedOn` / `requestedLwd`; 404 `not_found` (another unit); 409 `open_resignation`; 403
+  `workflow_disabled`.
+- **GET `/api/offboarding/requests/<id>`** — **Detail** = `{request: RequestRow + {hrRemarks, registeredBy, evidence:
+  {name, url} | null, surveyAnswers, personalEmail, personalPhone, personalEmailVerified, stageHistory, md: {status, by,
+  at, comment, required}, withdrawal: {requestedAt, reason, requestedBy, comment, withdrawnAt, withdrawnBy}, acceptedBy,
+  separatedBy, separationEffectiveDate, completedBy, hrComment, deptHeadComment}, employee: {...employee, hod: {employeeId,
+  name} | null, reportingManager, headOf: [{kind, id, name}]}, approval (approval_workflow.progress of "resignation"),
+  notice: Notice, handover: Handover | null, clearance: [Task], clearanceSummary, interview: Interview, settlement:
+  Settlement, letters: [the engine's letter JSON], documents: {issued, expected, expectedKeys}, tasks: [{id, key, label,
+  status (open | done), doneBy, doneAt, notes}], portal: {linkActive, linkExpiresAt, firstOpenedAt, lastOpenedAt,
+  openCount, verifiedAt, email}, timeline: [ActivityEntry], emails: [EmailRow] (last 30: the resignation's emails and the
+  portal / clearance codes), queue: [Job] (scheduled), nextEmail, daysInStage, stageDurations: [{stage, label, from, to, by,
+  days, current}], validation: [Check] (after acceptance), separationChecks, allowedActions: {compose, approve, reject,
+  mdDecision, changeLwd, earlyRelease, noticeWaiver, requestWithdrawal, decideWithdrawal, withdraw, handover, clearance,
+  resendClearance, prepareSettlement, editSettlement, submitSettlement, advanceSettlement, markPaid, closeSettlement,
+  issueLetters, sendPortalLink, confirmSeparation, canConfirmSeparation, complete, readInterview, salaryVisible}}`. An
+  older row (made by older code) gets its ref no / notice when opened.
+- **GET `.../<id>/evidence[?download=1]`** — the offline resignation's file (`private, no-store`).
+- **POST `.../<id>/decision`** `{decision: approve | reject, comment (required to reject, 3+ chars), lastWorkingDate?
+  (approve: the confirmed last working day)}` -> Detail. HR's step through `recruitment_views.resolve_resignation` (the
+  pipeline's turn rules; 400 `not_your_turn`, `remark_required`; 403 `approval_not_permitted`).
+- **POST `.../<id>/md-decision`** `{decision: approve | reject, comment (required to reject), lastWorkingDate?}` -> Detail.
+  Management's decision recorded by HR (needs `resignation`); 409 `not_md_review`. Approve -> accepted; reject -> rejected
+  (`rejectedBy: md`). The employee's WhatsApp / push decision notice goes now (not at HR's final approval).
+- **POST `.../<id>/lwd`** `{date*, reason*}` -> Detail. Before acceptance it changes the requested day; after it the
+  confirmed day: `lwd_history`, a new `lwd_confirmation` letter, `offboarding_lwd_changed` (employee; HR + HOD in Cc), every
+  notice-period email planned again. 400 `date` (before the resignation date), `unchanged`, `reason`; 409
+  `already_separated`, `closed`.
+- **POST `.../<id>/early-release`** `{date* (before the current last working day), reason*}` -> Detail (right:
+  `earlyReleaseRight`). Sets `earlyRelease` (no notice recovery) and changes the day as above. 409 `not_accepted`.
+- **POST `.../<id>/notice-waiver`** `{waive?: true, reason* (when waiving)}` -> Detail (right: `waiverRight`).
+- **POST `.../<id>/withdrawal`** `{action: request | approve | reject, reason (required for request / reject)}` -> Detail.
+  request -> `withdrawal_requested`; approve (right `resignation`) -> `withdrawn`: every waiting email cancelled, every link
+  closed, pending clearances not_applicable, the employee unchanged (never deactivated before separation), and a new
+  resignation is possible; reject -> back to the derived stage. 409 `already_separated`, `already_requested`,
+  `no_request`, `closed`.
+- **GET / PUT / POST `.../<id>/handover`** `{summary, items: [{item, handedTo, status: pending | handed_over |
+  not_applicable}] (≤ 50), handedToId?, acknowledge?: bool (records the HOD's acknowledgement; locks the employee's form),
+  acknowledgedBy?, submit?: true}` -> `{handover: Handover, validation}`. **Handover** = `{summary, items, handedTo: {id,
+  code, name} | null, submittedAt, submittedBy, submittedVia (portal | hr), hodAcknowledgedBy, hodAcknowledgedAt}`.
+- **GET / POST `.../<id>/clearance`** `{action: generate | regenerate | add | send, label*, email, assigneeName,
+  instructions, deptKey, sendNow?}` -> `{tasks: [Task], summary: ClearanceSummary, stage}`. generate: one task per Settings
+  department (made at acceptance anyway); regenerate also adds new departments and refreshes pending addresses; add: a
+  custom department (409 `duplicate`); send: every pending department's request now (409 `nothing_pending`). 409
+  `not_accepted`. **Task** = `{id, deptKey, label, instructions, assigneeName, assigneeEmail, required, custom, status
+  (pending | cleared | issue_found | not_applicable), statusLabel, remarks, file: {name, url} | null, decidedBy,
+  decidedVia (portal | hr), decidedAt, requestedAt, reminderCount}`.
+- **POST / PUT / PATCH `.../<id>/clearance/<taskId>`** (JSON or multipart) `{status*, remarks (required for issue_found),
+  file?}` -> Task. HR on the department's behalf; a decided task's waiting request / reminder are cancelled. Allowed after
+  the separation (a dispute never blocks it), not after completion.
+- **POST `.../<id>/clearance/<taskId>/resend`** `{email?}` -> Task: a new link (the old one closed) and the request now.
+  409 `already_decided`; 400 `no_email`, `invalid_email`.
+- **GET `.../<id>/clearance/<taskId>/file`** — the department's uploaded file.
+- **GET `.../<id>/interview[?answers=1]`** -> **Interview** = `{enabled, submitted, submittedAt, confidential: true,
+  canRead, answers: {ratings: {overall, environment, manager, salary, growth, balance, support: 1-5}, primaryReason,
+  primaryReasonLabel, reasons, suggestions, wouldRejoin, wouldRecommend, submittedVia} | null}`; answers only with
+  `exit_feedback_view` (with `answers=1` and no right: 403 `interview_hidden`). The timeline never shows answers.
+- **GET `.../<id>/settlement`** -> **Settlement** + `{allowedActions, notice}`. **Settlement** = `{exists, id, status
+  (draft | hr_prepared | accounts_verified | auditor_reviewed | management_approved | paid | closed), statusLabel,
+  pipeline: [{status, label}] (draft, hr_prepared, the enabled chain steps, paid, closed), nextStep: {key (accounts |
+  auditor | management), label, external} | null, approved (every enabled step done), lwd, wagesDueDate (LWD + Settings'
+  working days, 2: Code on Wages s.17(2)), wagesOverdue, gratuityEligible, gratuityDueDate (LWD + 30 days when eligible),
+  totals: {earnings, deductions, net} | null, items: [{id, kind (earning | deduction), code, label, amount, source (auto |
+  manual), basis, editable, confirmed, note, sort}], unconfirmedCount, paymentMode, paymentRef, paidAt, paidRecordedBy,
+  history: [{stage, by, at, comment}], preparedBy, preparedAt, notes, salaryHidden}` (no settlement yet: `{exists: false,
+  status: null, wagesDueDate, gratuityEligible, gratuityDueDate, salaryHidden}`). Item codes: earned_salary,
+  current_month, arrears, leave_encashment, overtime, incentives, reimbursement, gratuity, bonus (earnings);
+  advance_recovery, loan_recovery, pf, esi, professional_tax, tds, notice_recovery, asset_recovery (deductions); other
+  (either). Totals count confirmed items only.
+- **POST `.../<id>/settlement` | `.../settlement/prepare`** -> Settlement: a draft worked out WITHOUT writing payroll —
+  for the LWD's month and the month before, when the regular payroll has no staff row for it, the Missed Payroll engine's
+  rolled-back preview (`missed_payroll/engine.compute_staff`: gross incl. OT / Excess as the payroll prices it, plus its
+  PF / ESI / TDS / other deductions); Casual Leave balance x daily rate (`leaveEncashmentEnabled`); compensation balance x
+  daily rate (`compEncashmentEnabled`); Bonus rows calculated / approved; gratuity (service ≥ `gratuityMinYears`: 15 / 26
+  x last Basic + DA x years, a part year over six months counting unless `gratuityRounding: completed`); every approved
+  Advance with an outstanding balance as an UNCONFIRMED suggestion within half of the earnings (Code on Wages s.18; HR
+  confirms); notice recovery (short notice, neither waived nor early-released). The daily rate is
+  `payroll_views.staff_daily_rate`. HR's own items are kept, auto items worked out again. 409 `settlement_locked` (not a
+  draft), `not_accepted`, `no_lwd`.
+- **PUT `.../<id>/settlement` | `.../settlement/items`** `{items: [{id?, kind, code, label, amount, confirmed?, note?,
+  basis?, remove?: true}], note}` -> Settlement (draft only; an edited auto item becomes `manual`, its basis kept). 409
+  `settlement_locked`, `no_settlement`; 400 `items`, `code`, `kind`, `amount`.
+- **POST `.../<id>/settlement/advance`** `{decision: submit | approve | reject | close, comment}` -> Settlement. draft ->
+  hr_prepared (submit; 409 `no_items`, `unconfirmed_items`); each enabled chain step approve / reject (needs
+  `settlement_approve`; reject needs a comment and sends it back to draft); paid -> closed (close). When the next step has
+  an external email, that reviewer gets a 14-day `settlement_review` link + `offboarding_settlement_review`. 409
+  `not_waiting`, `not_paid`.
+- **POST `.../<id>/settlement/paid`** `{mode* (bank_transfer | cheque | cash | upi | other), ref?, date? (default today, not
+  future), comment?}` -> Settlement; `offboarding_payment_confirmation` to the employee (no amount). 409 `not_approved`,
+  `already_paid`.
+- **GET `.../<id>/settlement/bank-file`** — xlsx, the payroll bank template with one row (net, whole rupees). 409
+  `not_approved`, `bank_details`, `net_zero`.
+- **GET / POST `.../<id>/letters`** `{templateKeys* (offboarding templates), send?: false}` -> [the resignation's letters]
+  (201 on POST). `send` queues `offboarding_documents_ready` (PDFs attached). `fnf_statement` needs salary access (403
+  `salary_hidden`) and an approved settlement (409 `not_approved`); 409 `inactive`; 400 `template`, `templateKeys`.
+- **GET `.../<id>/letters/<letterId>/pdf[?download=1]`** — a letter's PDF (salary letters: salary access).
+- **GET `.../<id>/separation/validation[?clearanceNote=&reassignLater=1]`** -> `{checks: [Check], ok, stage, employee:
+  {status, newStatus: "inactive"}, effectiveDate, attendanceLink, separated, canConfirm}`; **POST** `{check:
+  attendance_reviewed, done: bool}` records HR's tick. **Check** = `{key, label, ok, detail, waivable, needsNote}`, keys in
+  order: `resignation_recorded`, `lwd_reached`, `handover_recorded`, `clearance_recorded` (pending departments allowed
+  with a recorded reason: `needsNote`), `attendance_reviewed`, `payroll_prepared` (settlement prepared or the LWD month's
+  payroll row exists), `personal_email_verified` (waivable with a reason), `documents_prepared` (Settings' letters on
+  separation exist and are on), `statutory_tasks` (always ok), `hod_responsibilities` (an active Department Head: lists the
+  departments; ok with `reassignLater`).
+- **POST `.../<id>/separation`** `{attendanceReviewed?, clearanceNote?, waivers?: {personal_email_verified: reason},
+  reassignLater?}` -> **201** Detail + `{alreadySeparated: false}`; again **200** with `alreadySeparated: true` (nothing
+  done twice). Needs `separation_confirm`. One transaction (resignation row locked): every check must pass (409
+  `validation_failed {checks: [failing]}`; 409 `withdrawal_pending`, `closed`); `Employee.status = "inactive"`,
+  `location_tracking_enabled = false`, the open shift assignment(s) ended at the last working day, open app sessions
+  revoked, push tokens removed, tasks biometric_removal / id_card / asset_return / pf_esi_exit / form16 (+ reassign_hod),
+  stage `separated`. After the commit: Settings' letters on separation issued, the exit portal link kept open for
+  `exitPortalDays`, `offboarding_relieved` (letters attached; to the verified personal email when there is one). The
+  employee is never deleted.
+- **POST `.../<id>/complete`** `{reason (required when the settlement is not paid)}` -> Detail: `completed`, the
+  settlement closed, the `farewell_letter` + `offboarding_farewell`, every waiting email stopped. 409 `not_separated`,
+  `settlement_pending`, `already_completed`.
+- **POST / PATCH `.../<id>/tasks/<taskId>`** `{status?: open | done, notes?}` -> Task (separation task).
+- **POST `.../<id>/portal-link`** `{email?}` -> Detail: a new exit portal link (old one closed) e-mailed (acknowledgement /
+  accepted / relieved wording by the stage).
+- **GET `/api/offboarding/history?stage=separated|completed|rejected|withdrawn&...`** — `{items: [RequestRow +
+  {closedAt}], total, page, pageSize, counts: {separated, completed, rejected, withdrawn}}`.
+- **GET `/api/offboarding/analytics?from=&to=&department=&branch=`** — aggregate only: `{total, byStage, exited, byMonth:
+  [{month, count}], byDepartment: [{departmentId, name, resignations, exits}], interviews: {responses, shown,
+  minimumResponses (3 without exit_feedback_view, else 0), ratings: {<key>: {label, average, responses}},
+  primaryReasons: [{reason, label, count}], wouldRejoin: {yes, no, unanswered} | null, wouldRecommend}, averageDaysToSeparation}`.
+- **GET / PUT `/api/offboarding/settings`** (`recruitment.settings`) — `{enabled (true: off = nothing planned or issued
+  automatically), staffOnly (always true), defaultNoticeDays (0-180, 30), noticeByDesignation: [{designationId, days,
+  designationTitle}], noticeBasis (calendar | working), requireMdApproval (false), earlyReleaseRight, waiverRight (approval
+  kinds, default resignation), clearanceDepartments: [{key, label, email (comma list), auto (the employee's HOD), required,
+  instructions, contactName}] (defaults hod, it, accounts, admin, hr, stores, security), exitInterviewEnabled (true),
+  reminderOffsets: {handover 15, clearance 7, exitInterview 5, pendingClearance 3, finalDay 1} (days before the LWD, 0-90),
+  approvalReminderHours (1-240, 24), settlementChain: [{key: accounts | auditor | management, label, enabled, email}]
+  (accounts on, auditor off, management on; an email = an external reviewer), leaveEncashmentEnabled (false),
+  compEncashmentEnabled (false), gratuityMinYears (0-40, 5), gratuityRounding (six_months | completed),
+  wagesDueWorkingDays (0-30, 2), gratuityDueDays (0-90, 30), exitPortalDays (7-365, 90), separationReminder (true),
+  lettersOnSubmit (resignation_acknowledgement), lettersOnAccept (resignation_acceptance), lettersOnSeparation
+  (relieving_letter, experience_certificate, service_certificate), updatedBy, updatedAt, letterTemplates: [{key, name,
+  salaryRelated, isActive}], approvalKinds: [{key, label}], noticeBases, reminderKeys, chainSteps, gratuityRoundings,
+  limits, approvalRights: [{kind, label, managedIn}], canChange}`. PUT any subset; 400 `<key>` / `invalid_email`; 403
+  `branch_scope`.
+
+**MD** (`@require_md`): **GET `/api/md/offboarding/waiting`** -> `{requireMdApproval, items: [{id, refNo, employee: {id,
+code, name, department, designation}, reason, submittedOn, noticeDays, requestedLwd, computedLwd, lastWorkingDate, stage,
+stageLabel, mdStatus, mdBy, mdAt, mdComment, approvalTrail}], tookMs}`; **POST `/api/md/offboarding/<id>/decide`**
+`{decision: approve | reject, comment (required to reject), lastWorkingDate?}` -> `{item, decision}` (409
+`not_md_review`; audit module `md_approvals`).
+
+**The emails** (catalog module `offboarding`, Gmail Control switch `offboarding_emails_enabled`, wording editable; all
+through the queue, values filled when the email goes, never a salary figure): `offboarding_acknowledgement` (employee, the
+acknowledgement letter attached), `offboarding_review_request` (the current approver: the HOD with HR in Cc, else HR;
+again at each step), `offboarding_approval_reminder` (+`approvalReminderHours`, skipped once the step moved),
+`offboarding_accepted` (acceptance letter attached, exit portal link), `offboarding_lwd_changed` (employee; HR + HOD Cc;
+the `lwd_confirmation` letter attached), `offboarding_handover_reminder` (LWD − 15, HOD Cc; skipped once recorded),
+`offboarding_clearance_request` (each department, LWD − 7 or now when that passed; the department's secure link),
+`offboarding_exit_interview` (LWD − 5 or now), `offboarding_clearance_reminder` (each pending department, LWD − 3),
+`offboarding_final_day` (LWD − 1, HR Cc), `offboarding_exit_checklist` (on the LWD: HR + Accounts + IT; with
+`separationReminder`), `offboarding_settlement_reminder` (LWD + 1: Accounts + HR, skipped once paid),
+`offboarding_settlement_review` (an external chain reviewer), `offboarding_relieved` (release letters attached),
+`offboarding_payment_confirmation`, `offboarding_documents_ready`, `offboarding_farewell`. Times are 09:00 India; a
+reminder whose date passed is not planned (short notice); a changed LWD cancels and re-plans them (new event keys); a
+withdrawal or rejection cancels everything; a separation cancels the pre-separation ones. Job stages: submission,
+approval, approval_reminder, acceptance, notice, clearance, settlement, settlement_review, lwd, separation, documents,
+payment, completion, portal. HR recipients: Settings -> Automation's `hrNotifyEmails`, else Settings -> HR Contact's email;
+Accounts / IT: the clearance departments' emails; no address: not planned (activity `email_not_planned`). Variables
+(`/api/hr-automation/variables?module=offboarding&refType=resignation`): the employee set + resignation_ref,
+resignation_date, last_working_date, relieving_date, notice_period, service_period, resignation_stage, exit_portal_link,
+hr_contact, pending_departments, documents_list, checklist_items, settlement_status, settlement_due_date, payment_date,
+payment_mode, payment_ref, resignation_link and (letters only, salary access) fnf_earnings, fnf_deductions, fnf_net,
+fnf_payment_date.
+
+**Exit portal** (public; `Cache-Control: no-store`, noindex, no referrer; header `X-Portal-Session` from `POST
+/api/portal/offboarding/<token>/verify` always required (401 `session_required` / `session_expired`); a rejected /
+withdrawn resignation 410 `link_revoked`; link errors as the engine's; it keeps working after the separation — the link
+lives `exitPortalDays` after the LWD (up to 730 days), renewable by HR). Prefix `/api/portal/offboarding/<token>`:
+
+- **GET `/state`** -> **ExitState** = `{employee: {name, firstName, code, designation, department, unit}, resignation:
+  {refNo, submittedOn, reason, status, stage, stageLabel, approvals: [{label, state, at}], accepted, acceptedAt,
+  requestedLwd, lastWorkingDate, lwdConfirmed, noticeDays, separated, separatedAt, withdrawalRequested,
+  canRequestWithdrawal}, handover: {summary, items, submittedAt, hodAcknowledged, hodAcknowledgedAt, editable,
+  itemStatuses}, clearance: {total, cleared, pending, percent, items: [{label, status, statusLabel}]} (statuses only),
+  interview: {enabled, available, submitted, submittedAt, ratings: [{key, label}], reasons: [{key, label}],
+  confidentialNote}, contact: {personalEmail, personalPhone, verified, verifiedAt, pendingEmail (masked)}, settlement:
+  {status, statusLabel, visible, wagesDueDate, paidAt, paymentMode, paymentRef, items?: [{kind, label, amount}], totals?:
+  {earnings, deductions, net}} (the employee's own figures once management approved / paid), documents: [{id, title,
+  refNo, issuedAt}], queries: [{subject, sentAt}], hrContact}`.
+- **PUT|POST `/handover`** `{summary, items}` -> ExitState (after acceptance; 423 `locked` once the HOD acknowledged or
+  after the separation).
+- **POST `/interview`** `{ratings: {overall, environment, manager, salary, growth, balance, support: 1-5}*,
+  primaryReason* (career_growth | higher_salary | relocation | higher_studies | health | family | work_environment |
+  manager | work_life_balance | retirement | other), reasons?: [...], suggestions?, wouldRejoin?, wouldRecommend? (yes /
+  no)}` -> ExitState. Once (409 `already_submitted`); 400 `ratings {errors}`, `primaryReason`; 409 `disabled`,
+  `not_accepted`.
+- **PUT|POST `/contact`** `{personalPhone?, personalEmail?}` -> ExitState + `{contactResult: {phoneSaved?, codeSent?,
+  email?, expiresInMinutes?, verified?}}`: a new email gets a 6-digit code (`portal_otp`, masked in the log, 15 minutes, 60
+  s resend wait: 429 `otp_wait`); `{code}` verifies it (400 `otp_wrong {attemptsLeft}`, `otp_expired`, `otp_required`; 423
+  `otp_locked` after 5). The verified personal email then receives the employee's emails.
+- **POST `/query`** `{subject* (≤ 150), message* (≤ 3000)}` -> ExitState + `{queryResult: {sent}}`: an email to HR's
+  addresses (`hr_manual_email`, ref_type resignation, logged); 502 `query_not_sent`, 409 `no_hr_email`.
+- **POST `/withdrawal`** `{reason*}` -> ExitState (`withdrawal_requested`; HR decides).
+- **GET `/documents/<letterId>/pdf[?download=1]`** — the employee's issued letter (not revoked).
+
+**Department clearance portal** (`/api/portal/exit-clearance/<token>/...`, also `exit_clearance`; the engine's
+`/api/portal/exit-clearance/<token>[/otp|/verify|/logout]` accept the hyphen too; one link per task, e-mailed to the
+department): **GET `/state`** -> `{employee: {name, firstName, code, designation, department, unit, lastWorkingDate, refNo,
+separated}, department: {key, label, contact}, tasks: [{id, deptKey, label, instructions, status, statusLabel, remarks,
+decidedBy, decidedAt, file: {name} | null}], statuses: [{key, label}], canDecide}`; **POST `/decide`** (JSON or
+multipart) `{taskId?, status* (pending | cleared | issue_found | not_applicable), remarks (required for issue_found),
+name?, file? (pdf / jpg / png ≤ 10 MB)}` -> the same state; a decision cancels the department's waiting emails. 410
+`link_revoked` once withdrawn / rejected.
+
+**Settlement review portal** (`/api/portal/settlement-review/<token>/...`, also `settlement_review`; e-mailed to the
+first address of the chain step's email; 14 days): **GET `/state`** -> `{employee: {... lastWorkingDate, refNo},
+settlement: Settlement (with the amounts), step: {key, label} | null, canDecide}`; **POST `/decide`** `{decision: approve |
+reject, comment (required to reject)}` -> the same (403 `not_your_step`, 409 `not_waiting`). No frontend page exists for
+it yet (route `/settlement-review/<token>`): the chain works without it (HR with `settlement_approve` decides every step).
+
+**Tables.** `resignation_requests` gains (all additive; NOT NULL ones with a database default): `ref_no` (UNIQUE, null),
+`source` (employee), `submitted_on`, `evidence` (FileBlob storage `resignation_evidence/%Y/%m/`), `evidence_name`,
+`registered_by`, `hr_remarks`, `requested_lwd`, `notice_days`, `notice_basis` (calendar), `computed_lwd`, `confirmed_lwd`,
+`lwd_history` JSON, `offboarding_stage` (submitted, indexed), `stage_changed_at`, `stage_history` JSON, `md_status`,
+`md_by`, `md_at`, `md_comment`, `early_release`, `early_release_reason`, `early_release_approved_by`, `early_release_at`,
+`notice_waiver`, `notice_waiver_reason`, `notice_waiver_approved_by`, `notice_waiver_at`, `withdrawal_requested_at`,
+`withdrawal_reason`, `withdrawal_requested_by`, `withdrawal_comment`, `withdrawn_at`, `withdrawn_by`, `accepted_at`,
+`accepted_by`, `separated_at`, `separated_by`, `separation_effective_date`, `separation_checks` JSON, `completed_at`,
+`completed_by`, `personal_email`, `personal_phone`, `personal_email_verified_at`, `contact_verification` JSON (the pending
+code's HMAC), `portal_link_enc` (Fernet, the exit portal address), `automation_seq`, `updated_at`. New: `exit_handovers`
+(1-1: summary, items JSON, handed_to_id, submitted_at / by / via, hod_acknowledged_by / at); `exit_clearance_tasks`
+(resignation_id, dept_key, label, instructions, assignee_name, assignee_email, required, status, remarks, file
+(`exit_clearance/%Y/%m/`), file_name, decided_by_name, decided_via, decided_at, requested_at, reminder_count, link_enc,
+custom, sort; index (resignation, status)); `exit_interviews` (1-1: ratings JSON, primary_reason, reasons JSON,
+suggestions, would_rejoin, would_recommend, submitted_at, submitted_via); `final_settlements` (1-1: status, lwd,
+wages_due_date, gratuity_eligible, gratuity_due_date, total_earnings, total_deductions, net_amount, payment_mode,
+payment_ref, paid_at, paid_recorded_by, history JSON, prepared_by / at, notes, review_link_enc); `final_settlement_items`
+(settlement_id, kind, code, label, amount, source, basis, editable, confirmed, note, sort); `offboarding_tasks`;
+`offboarding_settings` (pk 1, the Settings fields above). **Migration data step:** existing rows get a ref no (by creation
+order per year, counter `RES-<year>`), `submitted_on`, and the stage of their status: approved -> separated (the old final
+approval had already deactivated the employee; accepted / separated stamps = approved_at, confirmed LWD = last working
+date), pending / dept_approved -> under_review (requested LWD = last working date), rejected -> rejected. Nothing is
+emailed or planned.
+
+## Recruitment & Workforce (recruitment_plus/; migration 0202)
+
+Phase 4 (owner 2026-11-28/30): department headcount planning, hiring requirements raised from short departments and
+accepted resignations, job openings published to a public careers page, applicants with a board / stages / interviews,
+smarter resume screening (Gemini on PII-redacted text blended with the local scorer), all joined to Staff Onboarding
+(phase 2) and Staff Offboarding (phase 3), on the HR Automation engine (compose / log / queue / activity). Code
+`api/recruitment_plus/` (`constants.py`, `common.py`, `config.py`, `headcount.py`, `requisitions.py`, `openings.py`,
+`applicants.py`, `interviews.py`, `screening_ai.py`, `careers.py`, `integration.py`, `automation.py`, `background.py`,
+`views.py`, `urls.py`); models `api/models/recruitment_plus.py` + additive columns on `Job`, `Applicant`,
+`ScreeningCandidate` (models/recruitment.py) and `OnboardingCandidate.requisition`; tests
+`api/tests_recruitment_workforce.py`. Engine identifiers: module `recruitment`; ref types `applicant`, `requisition`,
+`job_opening`, `interview` (Compose / EmailLogPanel / activity use them; Compose's branch check knows all four).
+
+**Auth.** Everything under `/api/recruitment/...` below is `@require_hr`. Keys (permission_tree.py; all follow `recruitment`
+until a role sets them, so every existing role keeps its access): `recruitment.headcount` (feature, API
+`recruitment/workforce`), `recruitment.requisitions` (page, route `/hr/recruitment/requirements`, API
+`recruitment/requisitions`), `recruitment.openings` (page, route `/hr/recruitment/openings`, API `recruitment/openings`),
+`recruitment.applicants` (page, route `/hr/recruitment/applicants`, API `recruitment/applicants`: incl. scheduling a
+round), `recruitment/interviews` (the schedule list, PATCH, send-invite) = the existing Interviews page key
+`recruitment.interviews` (so the Interviews -> Schedule tab needs no Applicants access; tests_permission_tree compares these
+paths through `NEW_UNDER_OLD_PREFIX`), `recruitment/settings` = `recruitment.settings`, `recruitment/resume-screening/*` (incl. the new
+rescreen / ai-status) = `recruitment.resume_screening`; the Required Roles page stays `recruitment.required_roles`
+(`/hr/recruitment/required-roles`, old API `recruitment/department-headcount`). GET = View, everything else = Edit.
+Approval rights (hr_access.APPROVAL_KINDS, group Recruitment, `needs_edit`: a role with Edit keeps "edit = may" until it
+sets them): **`requisition_approve`** "Approve hiring requirements" (new; approval kinds now 34) for HR's
+`/decision`; the existing **`interview_result`** for moving an applicant to selected / rejected (as the old Interviews
+page). Start onboarding also needs Edit on `recruitment.onboarding.candidates` (403 `onboarding_not_permitted`). A branch
+login sees and acts on its own unit only (requirements by `branch`; openings by `branch`, else the department's unit;
+applicants / interviews by their opening): 404 outside it, 400 `departmentId` / `branchId` when creating for another
+unit. Settings are company-wide (PUT 403 `branch_scope` for a branch login). Refusals: `{error, code, field?, errors?:
+{field: sentence}, ...}` with the status (`errors` is set whenever `field` is).
+
+**Salary rule.** Requirement / opening salary ranges and an applicant's current / expected CTC reach only a login with
+`variables.salary_visible` (the employee profile's salary switch AND Salary or Payroll access): otherwise the keys are
+`null` and `salaryHidden: true` (lists and details also carry `salaryVisible`), and salary keys that login sends are
+ignored (never stored, never refused). The public careers page shows an opening's range only when `showSalary`.
+
+### Tables (migration 0202_recruitment_workforce, additive only)
+
+- **HeadcountPosition** (`headcount_positions`): `department` (CASCADE), `designation` (null = the department's own total,
+  CASCADE), `branch` (null), `employment_type` (staff | production, must be the department's category), `sanctioned`,
+  `notes`, `effective_from`, `updated_by`, `updated_at`, `created_at`. Unique (department, designation, branch,
+  employment_type) with a null designation / branch counted as one value (expression constraint
+  `headcount_position_uniq`).
+- **HeadcountChange** (`headcount_changes`): `position` (SET_NULL), department / designation / branch FKs + their names
+  copied, `employment_type`, `old_value` (null = created), `new_value`, `removed`, `notes`, `source` (headcount |
+  required_roles), `changed_by`, `changed_at`.
+- **HiringRequisition** (`hiring_requisitions`): `ref_no` "REQ-2026-0001" (`refs.next_ref("REQ-<year>")`), department /
+  designation / branch FKs (SET_NULL), `employment_type`, `title` (blank = the designation's title), `count`, `reason`
+  (new_position | replacement | expansion | temporary), `replacement_for` (ResignationRequest, SET_NULL), `priority` (low |
+  normal | high | urgent), `required_by`, `salary_min/max`, `experience_min/max` (years, 0.1), `qualification`, `skills`
+  (JSON list), `job_description`, `notes`, `status` (below), `status_changed_at`, `status_before_hold`, `filled_count`,
+  `approval_trail` (JSON [{step, role, decision, by, at, comment}]), `raised_by`, `raised_role` (hr | hod | md | system),
+  `submitted_at`, `approved_at/by`, `md_status` ("" | pending | approved | rejected), `md_by/at/comment`, `hold_reason`,
+  `cancel_reason`, `reject_reason`, `filled_at`, `auto_created`, `created_by`, `created_at`, `updated_at`.
+- **Interview** (`recruitment_interviews`): `applicant` (CASCADE; related name `interview_rounds`), `round`, `title`,
+  `scheduled_at`, `duration_min`, `mode` (in_person | phone | video), `location_or_link`, `interviewers` (JSON [{name,
+  employeeId?, email?}]), `status` (scheduled | completed | cancelled | no_show), `feedback`, `rating` 1-5,
+  `recommendation` (strong_yes | yes | maybe | no), `decided_by/at`, `cancel_reason`, `invite_sent_at`, `invite_log`
+  (EmailMessageLog), `reminder_seq`, `created_by`, timestamps.
+- **RecruitmentSettings** (`recruitment_settings`, pk 1): `require_md_requisition` (F), `careers_enabled` (T),
+  `careers_intro`, `company_blurb`, `ack_email_enabled` (T), `auto_screen_on_apply` (T), `ai_enabled` (T), `ai_model`
+  ("" = the MD assistant's model + its fallbacks), `ai_weight` (0.60), `daily_ai_limit` (200), `summary_language` (en | ta),
+  `auto_replacement_draft` (F), `default_interview_minutes` (30), `interview_reminder_hours` (0 = no reminder),
+  `duplicate_window_days` (90), `applicant_retention_days` (180), `updated_by/at`. Redaction is not a column: always on.
+- **Job** (`jobs`, additive; every new NOT NULL column has a database default): `requisition` (SET_NULL, related name
+  `openings`), `ref_no` "JOB-2026-0001" (unique), `branch`, `designation`, `employment_type`, `openings` (1), `location`,
+  `experience_min/max`, `salary_min/max`, `show_salary`, `skills`, `qualification`, `employment_terms`, `closing_date`,
+  `published_at`, `closed_at`, `slug` (unique; the careers address part "<title>-job-2026-0001"), `channels` (careers |
+  naukri | indeed | linkedin | referral | walk_in, tracking only), `rule_set` (HiringRuleSet, SET_NULL: auto-screens its
+  applicants), `views`, `created_by`, `updated_at`. **`status`**: draft | open | paused | closed | filled - a PUBLISHED
+  opening is stored as the old `"open"` (the HR dashboard, the MD portal, the Report Center and the old apply form keep
+  counting it) and the new API answers `"published"`.
+- **Applicant** (`applicants`, additive): `ref_no` "APP-2026-0001", `resume` (FileField `applicant_resumes/%Y/%m/`, served
+  only by the HR view below), `resume_name`, `resume_text` (extracted), `resume_purged_at`, `source` (careers | naukri |
+  indeed | linkedin | referral | walk_in | consultant | other; old rows "other"), `referred_by`, `city`,
+  `current_company`, `current_designation`, `experience_years`, `current_ctc`, `expected_ctc`, `notice_days`, `stage`
+  (applied | screening | shortlisted | interview | selected | offered | hired | rejected | withdrawn | on_hold),
+  `stage_changed_at`, `stage_history` [{stage, at, by, reason}], `rating` 1-5, `tags`, `owner`, `rejected_reason`,
+  `consent_at`, `duplicate_of` (self, SET_NULL), `onboarding_candidate` (SET_NULL), `filled_counted_at`, screening:
+  `match_score` (THE score), `local_score`, `score_breakdown`, `extracted`, `ai_score` (Gemini's own), `ai_summary`,
+  `ai_strengths`, `ai_gaps`, `ai_recommendation`, `engine` (gemini | local), `ai_model`, `ai_note` (why local),
+  `ai_redacted`, `screened_at`, `screened_with_ai_at`, `updated_at`. The old **`status`** (applied | attended | selected |
+  rejected) is kept in step with the stage: applied / screening / shortlisted -> applied, interview -> attended, selected /
+  offered / hired -> selected, rejected / withdrawn -> rejected; and the old page's `PATCH /api/applicants/<id>/status`
+  moves the stage (applied, attended -> interview, selected, rejected).
+- **ScreeningCandidate** (additive): `local_score`, `ai_score`, `ai_summary`, `ai_strengths`, `ai_gaps`,
+  `ai_recommendation`, `engine`, `ai_model`, `ai_note`, `ai_redacted`, `screened_with_ai_at`. `match_score` stays THE score
+  (now the blend when Gemini answered).
+- **OnboardingCandidate.requisition** (SET_NULL, related name `onboarding_candidates`).
+
+### Headcount (Required Roles)
+
+Per department row and per designation row: `sanctioned` (a department's own figure = its department-level position when
+there is one, else the sum of its designation positions, else the old `DepartmentHeadcount.required_count`), `active`
+(employees status active of that department (+ designation) and of the department's kind), `joining` (onboarding
+candidates not inserted / cancelled / did-not-join), `leaving` (resignations in accepted / notice_period / clearance /
+settlement / ready_for_separation, not withdrawn / separated, last working day today or later), `open` (approved / open
+requirements: count - filled), **`gap` = sanctioned - active + leaving - joining - open**, `status` short (> 0) |
+balanced (0) | over (< 0), `planned` (false = no figure at all: listed, left out of the totals). Positions changing ->
+`DepartmentHeadcount.required_count` = the department's sanctioned figure; the old `POST /api/recruitment/department-
+headcount` and `PATCH .../<id>` on a department that has positions update its department-level position (history source
+`required_roles`), so both stay one number.
+
+**HeadcountRow** = `{key "dept:desig", positionId|null, departmentId, departmentName, designationId|null,
+designationTitle|null, branchId, branchName, employmentType, sanctioned, active, joining, leaving, open, gap, status,
+planned, notes, effectiveFrom, updatedBy, updatedAt}`; a department row adds `allocated` (sum of its designation
+positions) and `designations: HeadcountRow[]`.
+
+- **GET `/api/recruitment/workforce/headcount?branch=&employmentType=staff|production&department=`** -> `{rows:
+  HeadcountRow[] (every designation row), departments: HeadcountRow[] (department rows, each with designations), totals:
+  {sanctioned, active, joining, leaving, open, gap (planned departments only), status, departmentsShort,
+  departmentsBalanced, departmentsOver, departmentsNotSet, activeAll}, departmentOptions: [{id, name, branchId,
+  category}], canEdit}`. Designation rows are listed for designations with a position or with active / joining / leaving
+  / open people.
+- **PUT `/api/recruitment/workforce/headcount`** `{positions: [{departmentId*, designationId?, branchId? (default the
+  department's unit), employmentType? (default the department's category), sanctioned* 0-100000, notes?, effectiveFrom?,
+  remove?: true}], reason?}` (<= 500, all or nothing) -> the GET body + `saved` (rows changed). One HeadcountChange per
+  changed figure (notes = the row's notes, else `reason`). 400 `positions` / `departmentId` / `designationId` (not the
+  department's) / `branchId` / `employmentType` (not the department's kind) / `sanctioned`, each with `index`.
+- **GET `/api/recruitment/workforce/headcount/history?department=&designation=&page=&pageSize=`** -> `{items: [{id,
+  positionId, departmentId, departmentName, designationId, designationTitle, branchId, branchName, employmentType, before,
+  after, removed, notes, source, changedBy, changedAt}], total, page, pageSize}` newest first.
+
+### Hiring requirements
+
+Statuses (`status`, `statusLabel`): `draft` -> `submitted` (Waiting for HR) -> HR approves -> `approved` (no MD step) or
+`md_review` (Settings `require_md_requisition`; `mdStatus` pending) -> the MD approves -> `approved` | rejects ->
+`rejected`; HR rejects -> `rejected` (remark required); `approved` -> `open` when an opening of it is published -> `filled`
+(filled_count reaches count: onboarding inserts / hired applicants; or Mark filled; its draft / published / paused
+openings become filled). `on_hold` (from submitted / md_review / approved / open; reopen returns to the status it had),
+`cancelled` (from any open status; its draft / published / paused openings are closed). Reopen: on_hold -> previous,
+filled -> open (a published opening) or approved, cancelled / rejected -> draft. `hr_approved` is in the vocabulary but
+the engine never leaves a requirement in it (an HR approval goes straight to approved or md_review). Tabs (`tab=`):
+`open` = approved, open, on_hold; `waiting` = draft, submitted, hr_approved, md_review; `filled`; `closed` = cancelled,
+rejected.
+
+**RequisitionRow** = `{id, ref, refNo, title, department {id, name}|null, designation {id, title}|null, branch {id,
+name}|null, employmentType, count, filledCount, remaining, reason, reasonLabel, replacementFor {id, refNo, employeeName,
+employeeCode, lastWorkingDate, stage}|null, priority, requiredBy, salaryMin, salaryMax, salaryHidden, experienceMin,
+experienceMax, qualification, skills[], jobDescription, notes, status, statusLabel, statusChangedAt, mdStatus, raisedBy,
+raisedRole, submittedAt, approvedAt, approvedBy, holdReason, cancelReason, rejectReason, filledAt, autoCreated,
+createdBy, createdAt, updatedAt, openingsCount, applicantsCount}`.
+**RequisitionDetail** = `{requisition: RequisitionRow, trail: [{step (raised | submitted | hr | md | hold | cancel |
+reopen | opened | filled), label, decision, by, role, comment, at}], openings: OpeningRow[], pipeline: {<stage>: n}
+(applicants of its openings), activity: [ActivityEntry], allowed: {edit, submit, decide, hold, cancel, reopen,
+markFilled, createOpening}, salaryVisible, requireMd}`.
+
+- **GET `/api/recruitment/requisitions?status=a,b&tab=&department=&branch=&priority=&employmentType=&reason=&q=&page=&
+  pageSize=`** -> `{items: RequisitionRow[], total, page, pageSize (25, max 200), counts: {<every status>, open,
+  waiting, filled, closed, all} (of the filtered set before the status / tab filter), salaryVisible, requireMd}` newest
+  first; `q` = ref, title, department, designation, notes.
+- **POST `/api/recruitment/requisitions`** `{departmentId*, designationId?, branchId?, employmentType?, count (1-500, 1),
+  reason (new_position), replacementForId?, priority (normal), requiredBy?, title?, salaryMin?, salaryMax?, experienceMin?,
+  experienceMax?, qualification?, skills[]?, jobDescription?, notes?, submit?: bool}` -> **201 RequisitionDetail** (draft,
+  or submitted with `submit`). A `replacementForId` makes the reason replacement; 409 `replacement_exists` {requisitionId,
+  refNo} when another non-cancelled / non-rejected requirement replaces that resignation.
+- **GET `/api/recruitment/requisitions/<id>`** -> RequisitionDetail. **PATCH** (same fields) while draft / submitted (409
+  `not_editable`) -> RequisitionDetail.
+- **POST `.../<id>/submit`** (draft only, 409 `not_draft`) - **`.../<id>/decision`** `{decision: approve | reject, comment
+  (required to reject, >= 3)}` (submitted only, 409 `not_waiting`; approval right `requisition_approve`, 403
+  `approval_not_permitted`) - **`.../<id>/hold`** `{reason*}` - **`.../<id>/cancel`** `{reason*}` - **`.../<id>/reopen`**
+  `{reason?}` - **`.../<id>/mark-filled`** `{comment?}` (approved / open / on_hold, 409 `not_open`) -> RequisitionDetail.
+  A missing reason / comment is 400 `remark_required`.
+- **GET `/api/recruitment/requisitions/suggestions`** -> `{items: [{key, kind: gap | resignation, title, detail,
+  departmentId, departmentName, designationId, designationTitle, branchId, branchName, employmentType, count, resignation
+  (as replacementFor)|null, prefill: {the POST body}}]}`: planned designation rows with gap > 0 (else the department row),
+  and accepted resignations (notice stages, or separated within 60 days) no requirement replaces yet.
+- **MD (require_md):** **GET `/api/md/recruitment/requisitions`** -> `{requireMdRequisition, items: [RequisitionRow with
+  department / designation / branch as NAMES, replacementFor {id, name, code}|null, approvalTrail [{step, role, decision,
+  by, at, comment}], salary shown, headcount {sanctioned, active, gap}|null]}` (md_review + pending, oldest first;
+  read-only); **POST `/api/md/recruitment/requisitions/<id>/decide`** `{decision, comment}` -> `{item, decision}` (409
+  `not_md_review`; reject needs the comment). Audited (`md_approvals`).
+
+### Job openings
+
+**OpeningRow** = `{id, ref, refNo, title, slug, status (draft | published | paused | closed | filled), statusLabel,
+requisition {id, ref, status}|null, department, designation, branch, employmentType, openings, location, experienceMin,
+experienceMax, salaryMin, salaryMax, salaryRange (the old text), showSalary, salaryHidden, skills[], qualification,
+employmentTerms, closingDate, publishedAt, closedAt, channels[], ruleSet {id, name}|null, views, applicantsCount,
+stageCounts {<stage>: n}, hiredCount, careersUrl (full address while published and the careers page is on, else null),
+acceptingApplications (published and not past the closing date), description, requirements, createdBy, createdAt,
+updatedAt}`. Detail = OpeningRow + `{salaryVisible, careersEnabled, allowed: {edit, publish, pause, close, duplicate},
+activity}` (flat).
+
+- **GET `/api/recruitment/openings?status=a,b&tab=published|drafts|closed&department=&branch=&requisition=&
+  employmentType=&q=&page=&pageSize=`** -> `{items, total, page, pageSize, counts: {draft, published, paused, closed,
+  filled, published|drafts|closed (tabs: drafts = draft + paused, closed = closed + filled), total, all}, salaryVisible,
+  careersEnabled}`.
+- **POST `/api/recruitment/openings`** `{requisitionId? (approved / open only: 409 requisition_not_approved), title*,
+  departmentId*, designationId?, branchId?, employmentType?, openings (1-500), location, experienceMin/Max, salaryMin/Max,
+  showSalary, salaryRange?, skills[], qualification, employmentTerms, description (may be simple HTML / markdown-lite),
+  requirements?, closingDate?, channels[] (default [careers]), ruleSetId?, publish?: bool}` -> **201** Detail (draft or
+  published). From a requirement, every field the body leaves out is taken from it (title = its title / designation,
+  openings = remaining, experience, salary, qualification, skills, description = job description).
+- **GET / PATCH `/api/recruitment/openings/<id>`** (PATCH: the same fields; 409 `closed` once closed / filled).
+- **POST `.../<id>/publish`** (draft / paused; 400 `incomplete` without title + department, 400 `closingDate` when past,
+  409 `requisition_not_open` when its requirement is no longer approved / open; the requirement approved -> open) -
+  **`.../pause`** (published) - **`.../close`** `{reason?}` - **`.../duplicate`** (-> 201, a draft copy "… (copy)") ->
+  Detail. The old `POST/PATCH /api/jobs` now also give a ref + slug (`job_json` gains `refNo`, `slug`).
+
+### Public careers page (no login)
+
+Throttled per address (`DEFAULT_THROTTLE_RATES`: `careers` 120/min for the GETs, `careers_apply` 10/min; 429
+`{error, retryAfterSeconds}`). Settings `careers_enabled` off: the list answers `enabled: false` with no openings; one
+opening / apply answer 404 `careers_disabled`. The four public paths are on `tests_permission_tree.API_ALLOWLIST`.
+
+**CareerCard** = `{slug, ref, title, department (name), location (the opening's, else its unit's location / name),
+employmentType, employmentTypeLabel, experienceMin, experienceMax, showSalary, salaryMin, salaryMax (null unless
+showSalary), closingDate, publishedAt, summary (plain text, <= 220 chars), openings}`.
+
+- **GET `/api/careers?q=&department=<name>&location=&type=staff|production`** -> `{enabled, company: {name, logoUrl
+  ("/api/careers/logo?v=<settings version>" when Settings -> Company has a logo, else null), tagline: null}, intro, blurb,
+  openings: CareerCard[], items (same list), filters: {departments[], locations[], types[]}}`: published openings with a
+  slug, not past the closing date, newest first.
+- **GET `/api/careers/logo`** -> the logo's bytes (PayrollSettings.company_logo data URL decoded; png / jpeg / webp / gif /
+  svg), `Cache-Control: public, max-age=86400`, `ETag` (304 on `If-None-Match`); 404 `not_found` when there is none.
+- **GET `/api/careers/<slug>`** -> CareerCard + `{description, requirements, qualification, skills[], employmentTerms,
+  acceptingApplications, status, company}`; drafts are 404; paused / closed / filled / past closing date are shown with
+  `acceptingApplications: false`. Each read of a published opening counts a view.
+- **POST `/api/careers/<slug>/apply`** multipart: `name*` (<= 120), `email*`, `phone*` (10-digit Indian mobile; +91 /
+  spaces accepted, stored as 10 digits), `city`, `experience_years` (0-60), `current_company`, `expected_ctc`,
+  `notice_days` (0-365), `cover_letter` (<= 5000), `resume*` (.pdf / .docx by extension AND content, <= 5 MB), `consent*`
+  ("true"), `website` (the honeypot: must stay empty). camelCase keys are accepted too. -> **201 `{ref, message}`**.
+  400 with `errors` keyed by the form's names (`consent`, `resume`, `email`, `phone` ...); 409 `closed` (not taking
+  applications); 409 `already_applied` `{ref}` (this email already has an open application to this opening). A filled
+  honeypot answers 201 with a dummy ref and stores nothing. The same email / phone on another open application (within
+  Settings' duplicate window) only sets `duplicateOf`. After the commit: the acknowledgement (catalog type
+  `recruitment_application_received`, queue job `recruitment:applicant:<id>:ack`, Settings `ack_email_enabled`) and, when
+  the opening has a rule set and `auto_screen_on_apply` is on, the screening runs off the request (a daemon thread;
+  inline under tests / settings `RECRUITMENT_SYNC`). The old `POST /api/applicants` keeps working (any opening stored as
+  "open" and not past its closing date) and now gives the applicant a ref, source careers, stage history and the
+  duplicate flag.
+
+### Applicants
+
+**ApplicantRow** = `{id, ref, refNo, name, email, phone, city, opening {id, title, ref, employmentType, status,
+departmentName}, source, sourceLabel, referredBy, currentCompany, currentDesignation, experienceYears, currentCtc,
+expectedCtc, salaryHidden, noticeDays, stage, stageLabel, stageChangedAt, status (the old one), rating, tags[], score (the
+final screening score), aiScore (= score: the screening score the pages show and filter), geminiScore (Gemini's own),
+aiRecommendation, engine, duplicateOf {id, name, ref, openingTitle}|null, owner, hasResume, resumeUrl,
+onboardingCandidateId, onboarding {id, refNo, status}|null, rejectedReason, interviewsCount, createdAt, updatedAt}`.
+**ApplicantDetail** = `{applicant: ApplicantRow + {coverLetter, experience (old text), notes, consentAt, resumeText,
+interviewDate (old field)}, resume: {filename, contentType, size, url}|null, resumePurgedAt, screening: {score,
+localScore, geminiScore, breakdown, summary, strengths[], gaps[], recommendation, engine, model, redacted, screenedAt,
+screenedWithAiAt, note, extracted}|null, interviews: InterviewRow[], stageHistory: [{stage, at, by, reason}], activity,
+duplicates: [{id, ref, name, stage, openingTitle, createdAt}] (same email / phone, any time), allowed: {edit, move, reject,
+schedule, screen, startOnboarding, decide}, salaryVisible, onboarding}`.
+
+- **GET `/api/recruitment/applicants?opening=&requisition=&stage=a,b&source=a,b&scoreMin=&scoreMax=&from=&to=&tag=&q=&
+  sort=score|oldest&page=&pageSize=`** -> `{items: ApplicantRow[], total, page, pageSize (max 200), counts: {<stage>: n,
+  total} (the board's columns: the filtered set before the stage filter), salaryVisible}`; `from` / `to` = applied dates;
+  `q` = name, email, phone, ref, city, company.
+- **POST `/api/recruitment/applicants`** multipart (or JSON without a resume): `openingId*` (or `jobId`), `name*`,
+  `email*`, `phone*`, `source` (default other), `referredBy`, `city`, `currentCompany`, `currentDesignation`,
+  `experienceYears`, `currentCtc`, `expectedCtc`, `noticeDays`, `coverLetter`, `notes`, `tags` (list or comma text),
+  `rating`, `owner` (default HR's name), `resume` (pdf / docx <= 5 MB), `screen` (default true) -> **201
+  ApplicantDetail**; with a resume it is screened at once (against the opening's rule set, else the opening's own
+  requirements). 409 `closed` for a closed / filled opening.
+- **GET / PATCH `/api/recruitment/applicants/<id>`** (PATCH: the profile fields above + `openingId`; a new email / phone
+  re-checks duplicates) -> ApplicantDetail.
+- **POST `.../<id>/stage`** `{stage*, reason, sendEmail?}` -> ApplicantDetail (+ `email: {status, logId, error}` when an
+  email was sent). Rejected needs the reason (400 `remark_required`); `sendEmail` sends `recruitment_application_rejected`
+  (logged, ref applicant). Selected / rejected need `interview_result` (403). Hired is final (409 `hired_final`); an
+  applicant with an onboarding still running becomes hired only through Insert into HRMS (409 `onboarding_pending`). A
+  hire (stage hired, any path) counts once into the requirement (the onboarding candidate's, else the opening's) and
+  fills the opening when every opening is hired.
+- **POST `.../<id>/screen`** `{ruleSetId?}` -> ApplicantDetail (Re-screen with AI; 409 `no_resume_text`).
+- **GET `.../<id>/resume[?download=1]`** -> the file (`Cache-Control: private, no-store`, `X-Content-Type-Options:
+  nosniff`); HR only, branch-scoped.
+- **POST `.../<id>/start-onboarding`** `{proposedEmployeeCode*, expectedJoiningDate?, notes?, firstName?, lastName?,
+  email?, phone?, branchId?, departmentId?, designationId?, experienceType?, sourceDetail?, submissionDays?, language?,
+  documents?}` -> **201 `{onboardingCandidateId, refNo, status, applicant: ApplicantDetail}`**. Staff openings only (400
+  `not_staff`); 409 `already_started` {candidateId, refNo}; 409 `closed` (hired / rejected / withdrawn); every refusal of
+  Staff Onboarding's registration is passed on (409 `code_taken`, 409 `duplicate`, 400 `designationId` ...). It calls
+  `onboarding.services.register` with the name split (first word / the rest), email, phone, the opening's unit /
+  department / designation, the source (careers -> other "Careers page", referral -> "Referred by …"), `applicantId` and
+  the opening's `requisitionId`; the applicant moves to `offered`.
+- **POST `/api/recruitment/applicants/bulk`** `{ids[] (<= 200), action: stage | reject | screen, stage?, reason?,
+  sendEmail?}` -> `{done, skipped: [{id, reason}], emails: {sent, failed}}` (a rule that holds for every row, e.g. the
+  missing reason or the approval right, refuses the whole request).
+
+### Interviews
+
+**InterviewRow** = `{id, applicantId, round, title, scheduledAt, endsAt, durationMin, mode, modeLabel, locationOrLink,
+interviewers [{name, employeeId?, email?}], status, feedback, rating, recommendation, decidedBy, decidedAt, cancelReason,
+inviteSentAt, inviteLogId, createdBy, createdAt, updatedAt}`; on the schedule list also `applicant {id, name, email, ref,
+stage}` and `opening {id, title}`.
+
+- **POST `/api/recruitment/applicants/<id>/interviews`** `{scheduledAt* ("2026-12-05T10:30" = India time, or with an
+  offset), round? (next), title?, durationMin? (Settings' default), mode (in_person), locationOrLink, interviewers? (<= 10;
+  an `employeeId` fills name / email), sendInvite (default true)}` -> **201 InterviewRow + `invite: {status, logId,
+  error}|null`**. The invitation is catalog type `recruitment_interview_invite` with `interview.ics` (text/calendar,
+  METHOD:REQUEST) attached; the applicant moves to `interview` when before it; `Applicant.interview_date` is kept for the
+  old page. 400 `scheduledAt` when it has passed; 409 `closed` for a hired / rejected / withdrawn applicant.
+- **GET `/api/recruitment/interviews?range=today|week|upcoming|past|all&from=&to=&status=&applicantId=&opening=`** ->
+  `{items (<= 500; past newest first, else soonest first), total, range}` (week = Monday-Sunday, India).
+- **GET / PATCH `/api/recruitment/interviews/<id>`** `{scheduledAt, durationMin, mode, locationOrLink, interviewers, title,
+  round, feedback, rating, recommendation, status (completed | cancelled | no_show | scheduled), reason (required to
+  cancel), sendInvite?}` -> InterviewRow + `invite`. Completing / no-show / feedback stamps `decidedBy/At`.
+- **POST `/api/recruitment/interviews/<id>/send-invite`** -> the same (scheduled only, 409 `not_scheduled`).
+- Reminder: Settings `interview_reminder_hours` > 0 queues `recruitment_interview_reminder` to the candidate and every
+  interviewer with an email that many hours before (only when still ahead); re-planned on reschedule, cancelled with the
+  interview; the queue handler skips it when the interview was cancelled / completed / moved.
+
+### Smarter screening (screening_ai.py)
+
+`screen(text, rule_set= | opening=)` -> `{score, localScore, aiScore, breakdown, summary, strengths[], gaps[],
+recommendation shortlist | consider | reject, engine gemini | local, model, redacted, note, extracted {name, email, phone,
+city, skills, softSkills, experience_years, education, current_company, current_designation}}`.
+1. The local engine (`resume_screening_ml.screen_text`, the old pipeline: WEIGHTS skills 35 / soft 5 / TF-IDF 25 /
+   experience 20 / education 10 / location 5) always runs and alone supplies name, email, phone and city. Without Gemini
+   its own summary / strengths / gaps are written from the breakdown, recommendation >= 70 shortlist, >= 45 consider.
+2. Gemini (only when Settings `ai_enabled`, `GEMINI_API_KEY` set, today's count < `daily_ai_limit`): the text is
+   REDACTED first - email addresses, phone numbers (+91 / 0 / 10 digits / landlines), Aadhaar (12 digits), PAN, web links,
+   address lines (an "Address:" line + the next 3 lines, any line with a pincode that is not a salary line), personal
+   lines (date of birth, father's name, marital status, religion, mobile / email labels ...), a "Personal details" section,
+   and the locally found name (never words of the requirement's skills) - then sent with the requirements (title,
+   department, skills, experience, education, city, other requirements / description) as one prompt that treats the
+   resume as data, JSON mode (`generationConfig.responseMimeType`), read timeout 30 s, the MD assistant's per-minute limit,
+   Settings' model else the MD assistant's (at most 2 models). The reply is validated (score 0-100, lists <= 6 items).
+   Each attempt counts against `RefCounter "AI-SCREEN-<date>"` and the MD assistant's usage table.
+3. **final = ai_weight x Gemini + (1 - ai_weight) x local**; `breakdown.ai = {score, model, recommendation, redactions
+   {email, phone, ...}}`, `breakdown.blend = {aiWeight, local, ai, final}`; skills / company / designation / education /
+   experience from Gemini fill what the local parser missed. Any problem (off, no key, limit, quota, timeout, overloaded,
+   invalid JSON, out-of-range score, blocked) -> engine local, `note` says why.
+Resume Screening: `upload-single` screens with it; `upload-bulk` scores every file locally, then Gemini screens the best
+min(max(topN x 2, 5), 20) by local score within 150 s (the rest keep the local score with a note), then ranks and
+shortlists top-N as before; the progress endpoint adds `phase` (idle | local | ai | done), `aiTotal`, `aiCompleted`. Every
+candidate JSON adds `aiScore, aiSummary, aiStrengths, aiGaps, aiRecommendation, engine, model, screenedWithAiAt,
+aiFallbackReason, redacted, localScore`.
+- **POST `/api/recruitment/resume-screening/candidates/<id>/rescreen`** -> the candidate JSON (its stored resume, else the
+  kept text excerpt; 409 `no_resume_text`).
+- **GET `/api/recruitment/resume-screening/ai-status`** -> `{enabled, configured, model, weight, dailyLimit, usedToday,
+  redactPii: true, summaryLanguage}`.
+
+### Settings
+
+- **GET / PUT `/api/recruitment/settings`** -> `{requireMdRequisition, careersEnabled, careersIntro, companyBlurb,
+  ackEmailEnabled, autoScreenOnApply, aiEnabled, aiModel ("" = the MD assistant's), aiModelInUse, aiWeight (0-1),
+  dailyAiLimit (0-5000), redactPii (always true; sending false is 400), summaryLanguage (en | ta),
+  autoReplacementDraft, defaultInterviewMinutes (10-480), interviewReminderHours (0-168; 0 = off),
+  duplicateWindowDays (1-730), applicantRetentionDays (7-3650), updatedBy, updatedAt, aiConfigured, aiUsedToday,
+  aiModels [{value, label}], summaryLanguages [{value, label}], careersUrl, limits {key: {min, max}}, canChange}`. PUT takes
+  any subset (400 `<field>`), audited.
+
+### Integration
+
+- **Accepted resignation** (`offboarding.services.accept`, once): Settings `auto_replacement_draft` on -> a DRAFT
+  replacement requirement (department / designation / unit / kind of the employee, count 1, required by the last working
+  day, raised_role system, `autoCreated`), and an activity line `replacement_drafted` on the resignation. Off (default):
+  the resignation is a suggestion until a requirement replaces it.
+- **Onboarding inserted** (`onboarding.insert`, after the commit, once): the linked applicant -> `hired` (stage history
+  "Inserted into the HRMS as <code>"), the requirement's `filled_count` + 1 (-> filled at the count), the opening filled
+  when every opening is hired; a candidate with a requirement but no applicant counts it once. Never undoes the insert
+  (`integration.safe`). Staff Onboarding's register takes an additive `requisitionId` (approved / open / on hold, else 400)
+  and its CandidateRow gains `applicantId`, `requisitionId`.
+- **New Joinees** (`GET /api/recruitment/new-joinees`): every row gains `source: {onboardingId, onboardingRef,
+  recruitmentSource, applicantId, applicantRef, openingId, openingTitle, requisitionId, requisitionRef}|null`.
+- **Recruitment dashboard** (`GET /api/recruitment/dashboard`) gains `workforce {sanctioned, active, joining, leaving,
+  open, gap, departmentsShort, departmentsNotSet}`, `requisitionsByStatus`, `requisitionsWaiting`, `openingsPublished`,
+  `pipeline {<stage>: n}`, `applicantsBySource` (this month), `applicantsThisMonth`, `timeToHireDays` (median days
+  applied -> hired, null without hires), `interviewsThisWeek`, `upcomingJoiners [{id, refNo, name, department,
+  designation, expectedJoiningDate, status}]` (open onboarding candidates, <= 10), `suggestions {departmentsShort,
+  resignationsWithoutReplacement}`; every old key unchanged.
+- **Retention**: the daily screening-retention job (01:00 India) also removes the resume file AND text of rejected /
+  withdrawn applicants `applicant_retention_days` after the decision (`resume_purged_at`; the row and its screening stay).
+- **Email catalog** (module `recruitment`): `recruitment_application_received`, `recruitment_interview_invite` (.ics),
+  `recruitment_interview_reminder`, `recruitment_application_rejected`. Queue handler of module `recruitment` (skips an
+  acknowledgement switched off meanwhile / of a deleted applicant, a reminder of a moved / cancelled interview; fills fresh
+  values). `{{variables}}` providers: `applicant` (the old keys + application_ref, application_stage, department,
+  opening_ref, interview_location, interview_mode; interview_date = the next scheduled round), `requisition`,
+  `job_opening`, `interview`.
+
+## Company Vehicle (vehicles/; migration 0200)
+
+Owner brief 2026-11-28: an independent module, "Company Vehicle" in the sidebar's Recruitment section (a sibling of
+Recruitment), to see at once which company vehicles are available, which are in use, who has them and whether for a trip
+(temporary) or for good (permanent). It reads the HRMS employees and branches and changes nothing else. Code
+`api/vehicles/` (`constants.py`, `records.py` (refusals, parsing, branch scope, time rules, availability, alerts),
+`files.py`, `services.py` (every write), `serializers.py`, `dashboard.py`, `reports.py`, `exports.py`,
+`notifications.py`, `scheduler.py`, `views.py`, `urls.py`); models `api/models/vehicles.py`; tests `api/tests_vehicles.py`.
+
+**Auth.** Every endpoint is `@require_hr_or_vehicle_portal`: an HR token is exactly `@require_hr` (the photo endpoints
+also take a signed link with no token, below); a Company Vehicle portal token is the next section's. Keys
+(permission_tree.py `VEHICLES`, group Recruitment): `vehicles` "Company Vehicle" (page, route `/hr/vehicles`, API prefix
+`vehicles`: lookups, people, activity) with tabs `vehicles.dashboard` (`/hr/vehicles/dashboard`, API
+`vehicles/dashboard`), `vehicles.fleet` (`/hr/vehicles/fleet`, incl. the profile `/hr/vehicles/fleet/<id>`; API
+`vehicles`, `vehicles/<id>`, `vehicles/<id>/status|photo`), `vehicles.assignments` (`/hr/vehicles/assignments`; API
+`vehicles/trips`, `vehicles/availability`, `vehicles/permanent`, `vehicles/<id>/permanent(/end)`), `vehicles.service`
+(`/hr/vehicles/service`; API `vehicles/service`), `vehicles.drivers` (`/hr/vehicles/drivers`; API `vehicles/drivers`),
+`vehicles.reports` (`/hr/vehicles/reports`; API `vehicles/reports`), `vehicles.settings` (`/hr/vehicles/settings`; API
+`vehicles/settings`, `vehicles/categories`). GET = View, every other method = Edit. **`vehicles` follows `recruitment`
+until a role sets it** (`inherits`), so every existing role keeps exactly the access it had (tests_permission_tree
+`NEW_SINCE_SNAPSHOT`); a role can then hide the module or a tab, or make it view-only. No approval rights. **Branch scope:**
+a login for one unit sees and acts on its unit's vehicles (and their trips, service records, activity) and drivers only;
+anything else is a 404. A new vehicle / driver of a unit login is filed under its unit whatever it sends; employees it
+books for must be of its unit. Categories and settings are company-wide: a unit login's change is 403
+`{code: "branch_scope"}`.
+
+**Refusals** are `{error, code, ...extra}` with the status: 400 `invalid` (validation, message says which field),
+`reason_required`, `purpose_required`, `invalid_window`, `too_long`, `too_far_ahead`, `invalid_file`; 404 `not_found`,
+`employee_not_found`, `driver_not_found` (also for a record of another unit); 409 `duplicate_registration` (+ `conflict
+{id|null, registrationNo}`), `retired` (a retired vehicle is read-only), `unchanged`, `overlap` (+ `conflict`: the trip
+JSON), `vehicle_unavailable` (+ `reason`: `retired | inactive | under_service | under_maintenance | permanent |
+permanent_release_required`, + `permanent` brief for the last two), `employee_busy` (+ `conflict`), `vehicle_in_use`,
+`has_bookings` (+ `conflicts [{id, startAt}]`), `permanent_assigned`, `open_service`, `no_permanent`, `not_started`,
+`already_returned`, `already_cancelled`, `trip_cancelled`, `trip_closed`, `started`, `service_closed`,
+`duplicate_category`, `duplicate_driver`, `duplicate_licence` (+ `conflict {id}`), `conflict`; 403 `branch_scope`; 400
+`employee_inactive`, `driver_inactive`, `category_inactive`.
+
+**Conventions.** Date-times are ISO 8601 with the India offset (`2026-11-28T10:00:00+05:30`); an input without an offset is
+India time. Dates `YYYY-MM-DD`. Money in JSON is a number with 2 decimals (stored as Decimal). Lists that page take
+`page` (1-based) and `pageSize` (default 50, max 500) and answer `{items, total, page, pageSize, ...}`.
+
+### The rules
+
+- **Availability** (computed, never stored) of a vehicle, in this order: `retired`, `inactive` (its status), `service`
+  (status under_service / under_maintenance), `overdue` / `in_use` (a trip that has started and is not returned: overdue
+  once now > expected return + Settings' grace minutes), `permanent` (a current permanent assignment), else `available`.
+  Colours (the owner's): available `green`, in_use `blue`, permanent `purple`, service `orange`, overdue `red`, inactive /
+  retired `grey`.
+- **Operational status** (stored, `vehicles.status`): `active | under_service | under_maintenance | inactive | retired`.
+  POST status needs a reason except for `active`. Retired is permanent (everything about the vehicle 409 `retired`).
+  inactive / retired: refused while a trip is out (`vehicle_in_use`), while trips are open or booked (`has_bookings`) or
+  while a permanent assignment is current (`permanent_assigned`). under_service / under_maintenance by hand: refused while a
+  trip is out. Back to active: refused while a service record is open (`open_service`).
+- **Trips (temporary assignments).** Computed status: `scheduled` (start in the future), `active` (out), `overdue` (out
+  and past expected return + grace), `returned`, `cancelled`; stored `vehicle_trips.status` is scheduled | active |
+  returned | cancelled (scheduled / active as when last written; answers always compute it). **No overlaps:** a booking
+  (POST trips, PATCH trips/<id> moving it) locks the vehicle row (SELECT ... FOR UPDATE) and refuses (409 `overlap`) when
+  another trip's busy window overlaps `[start, expected return)`: a cancelled trip blocks nothing; a returned one frees the
+  vehicle from its actual return; an open one blocks until its expected return - and one that is out PAST its expected
+  return blocks every later booking until it is marked returned. Behind it, the database's own exclusion constraint
+  `vehicle_trips_no_overlap` (btree_gist): `EXCLUDE USING gist (vehicle_id WITH =, tstzrange(start_at, LEAST(actual_return_at,
+  expected_return_at), '[)') WITH &&) WHERE (status <> 'cancelled')`; a violation is answered as the same 409. Also
+  refused: a vehicle whose status is not active (`vehicle_unavailable`); a permanently assigned one unless Settings'
+  `allowTempOnPermanent` and the booking says `holderReleased: true` (the permanent holder's own booking needs neither);
+  with Settings' `oneActivePerEmployee` an employee's overlapping trips on any vehicle (`employee_busy`, serialised by a
+  transaction advisory lock on the employee); longer than `maxTripHours` (0 = no limit); a start date more than
+  `bookingDaysAhead` days ahead; no purpose when `requirePurpose`. A start in the past is allowed (recording a trip that
+  already began). Return: only a started, open trip; actual return between the start and now (+5 min); end odometer >=
+  start odometer. Odometer readings raise `vehicles.current_odometer`.
+- **Permanent assignments.** An employee and / or a driver, `fromDate` today or earlier. Assigning ends the current one
+  (to_date = the day before the new fromDate, or the same day when it started that day; ended_by / end_reason kept) -
+  history is never lost; at most one current per vehicle (partial unique constraint `vehicle_one_current_permanent`).
+  Refused while the vehicle has open or booked trips (unless `allowTempOnPermanent`), or is inactive / retired.
+- **Service & maintenance.** An open record makes the vehicle `under_service` (types service, inspection) or
+  `under_maintenance` (maintenance, repair, accident; wins when both are open) until completed / cancelled, then `active`
+  again (an inactive vehicle stays inactive). `costTotal` = parts + labour when either is given, else the total sent.
+  Completing a `service` sets the vehicle's last service date / odometer (service due = last + the category's interval
+  days / km). Start date and completion date are today or earlier.
+- **Alerts.** Documents (insurance, FC, PUC, permit, road tax) expired or due within `documentAlertDays`; driving licences
+  of active drivers within `licenceAlertDays`; service due by date within `serviceAlertDays` or by km within
+  `serviceAlertKm` (not while a record is open; inactive / retired vehicles have none). Alert JSON: `{kind, label,
+  dueDate, daysLeft, severity: "expired" | "due"}` (+ `documentLabel` for documents; service: kind `service_date |
+  service_km`, `dueKm`, `kmLeft`).
+- **Overdue email** (Settings `notifyOverdueEmail`, OFF by default): every 5 minutes (`vehicles/scheduler.py`, started in
+  `apps.py`, never under the test runner) each overdue trip not yet emailed gets ONE email (catalog type
+  `vehicle_overdue`, module `vehicles` "Company Vehicle") to `notifyEmails`, via `email_service.send_email(automatic=True)`
+  (the Gmail Control switches, history and limit apply; switched off there = tried again later). Extending a trip past now
+  allows a new email.
+- **History.** Every change writes a `vehicle_activity` line (who, when, what; `data.changes = {field: [old, new]}`) and an
+  `audit_logs` row (module `vehicles`; exports as action `export`).
+
+### JSON shapes
+
+- **person** (an HRMS employee): `{id, name, employeeCode, department, phone, photoUrl}` (photoUrl = the employee's signed
+  photo link or null; a deleted employee: id null, the stored name).
+- **driver mini**: `{id, name, phone, employeeId, licenceNo, licenceExpiry, photoUrl}`.
+- **category**: `{id, name, group: "two_wheeler" | "four_wheeler_other", groupLabel, icon (a lucide name: Bike,
+  CarTaxiFront, Car, Truck, Bus ...), isActive, sort, serviceIntervalDays, serviceIntervalKm, vehicleCount?}`. Category
+  mini `{id, name, group, icon}`. Seeded: Two-Wheeler, Auto, Car, Lorry, Other.
+- **vehicle mini**: `{id, registrationNo, name, category (mini), status, branchId}`.
+- **branch**: `{id, name, code, unit}` (unit = "HO", "U-1" ...).
+- **vehicle**: `{id, registrationNo, name, make, model, category, photoUrl, year, fuelType, fuelTypeLabel, colour (paint),
+  seatingCapacity, loadCapacity (text), chassisNo, engineNo, branch, notes, insuranceExpiry, fitnessExpiry,
+  pollutionExpiry, permitExpiry, roadTaxExpiry, currentOdometer, lastServiceOn, lastServiceOdometer, serviceDue {byDate
+  {dueOn, daysLeft} | null, byKm {dueAtKm, kmLeft} | null}, status (operational), statusLabel, statusReason,
+  statusChangedAt, statusChangedBy, isReadOnly (retired), availability {status, statusLabel, colour}, permanent
+  (brief | null), currentTrip (brief | null), nextTrip (brief | null), openService {id, type, typeLabel, reason,
+  startDate, expectedCompletion} | null, alerts [], createdBy, createdAt, updatedBy, updatedAt}`.
+  - permanent brief `{id, employee (person | null), driver (mini | null), since, reason}`;
+  - trip brief `{id, employee, driver, startAt, expectedReturnAt, purpose, destination, status, overdueMinutes}`.
+- **trip**: `{id, vehicleId, vehicle (mini), employee, driver, startAt, expectedReturnAt, actualReturnAt, end (actual or
+  expected), status, statusLabel, colour (scheduled slate, active blue, overdue red, returned green, cancelled grey),
+  overdueMinutes (minutes past the expected return when overdue, else 0), durationMinutes, purpose, destination,
+  startOdometer, endOdometer, distanceKm, notes, returnRemarks, holderReleased, createdBy, createdAt, updatedBy, updatedAt,
+  returnedBy, returnedAt, cancelledBy, cancelledAt, cancelReason}`.
+- **permanent assignment**: `{id, vehicleId, vehicle? (mini), employee, driver, fromDate, toDate, isCurrent, reason,
+  assignedBy, assignedAt, endedBy, endedAt, endReason}`.
+- **service record**: `{id, vehicleId, vehicle (mini), type, typeLabel, reason, providerName, providerPhone, startDate,
+  expectedCompletion, actualCompletion, odometer, costParts, costLabour, costTotal, invoiceUrl
+  ("/api/vehicles/service/<id>/invoice" | null, fetch with the token), invoiceName, notes, status: open | completed |
+  cancelled, statusLabel, isOverdue (open past its expected completion), createdBy, createdAt, updatedBy, updatedAt,
+  completedBy, completedAt, cancelledBy, cancelledAt, cancelReason}`.
+- **driver**: `{id, employee (person | null), isExternal, name, phone, licenceNo, licenceClass, licenceExpiry,
+  licenceDaysLeft, licenceStatus: none | valid | expiring | expired, photoUrl, branch, isActive, notes, createdBy,
+  createdAt, updatedBy, updatedAt}`.
+- **activity**: `{id, vehicleId, registrationNo, event, title, detail, actor, data, refType, refId, createdAt}`. Events:
+  vehicle_created, vehicle_updated, status_changed, permanent_assigned, permanent_ended, trip_booked, trip_updated,
+  trip_returned, trip_cancelled, service_opened, service_updated, service_completed, service_cancelled, driver_created,
+  driver_updated, category_created, category_updated, settings_updated, overdue_notified.
+- **Photos.** `photoUrl` of a vehicle / driver is a signed link an `<img>` loads with no token:
+  `<api origin>/api/vehicles/<id>/photo?v=<digest>&s=<signature>` (drivers: `/api/vehicles/drivers/<id>/photo?...`), like
+  employee photos; a new photo is a new link (cached for a year), the old one 404s. Without v / s the endpoint needs an
+  HR (or portal: its tab rules) token in the vehicle's unit. Uploads: `photo` (jpg / jpeg / png / webp, 10 MB, compressed to 800 px JPEG),
+  `invoice` (pdf / jpg / jpeg / png / webp, 10 MB); stored in Postgres (HybridFileStorage), never MEDIA_URL.
+
+### Endpoints (`/api/vehicles/...`)
+
+| Method + path | Key | Body / query -> answer |
+|---|---|---|
+| GET `vehicles/lookups` | vehicles | `{categories [category], vehicles [vehicle mini], drivers [driver mini + isActive], branches [branch], availabilityStatuses [{key, label, colour}], vehicleStatuses, tripStatuses [{key, label, colour}], serviceTypes, serviceStatuses, categoryGroups, fuelTypes [{key, label}], documentKinds [{key, field, label}], reports [catalog], rules {maxTripHours, overdueGraceMinutes, requirePurpose, allowTempOnPermanent, oneActivePerEmployee, bookingDaysAhead}, unitScoped}` - every picker / filter of every tab, under the page key. |
+| GET `vehicles/people?q=&ids=1,2&limit=20` | vehicles | Active employees of the login's unit: `[person + designation, branch]` (max 50). The employee picker without the Employees page. |
+| GET `vehicles/dashboard?date=&categoryId=&branchId=&status=a,b&q=` | vehicles.dashboard | `{date, generatedAt, graceMinutes, counts {total, available, inUse (in use + overdue), permanent, temporaryToday, service, retired (retired + inactive), inactive, overdue}, vehicles [card], today [{vehicleId, registrationNo, name, category, status, trips [{id, startAt, end, expectedReturnAt, actualReturnAt, employee, driver, purpose, status, colour}]}], charts {byStatus [{status, label, colour, count}], tripsPerDay [{date, label (Mon), trips, hours}] (7 days ending date)}, alerts {documents [{vehicleId, registrationNo, vehicleName, ...alert}], licences [{driverId, driverName, licenceNo, ...alert}], serviceDue [{vehicleId, registrationNo, vehicleName, ...alert}]}}`. Card: `{id, registrationNo, name, make, model, vehicleColour, category (mini), branch, photoUrl, status (availability), statusLabel, colour, operationalStatus, permanent (brief), currentTrip (brief), nextTrip (brief), openService, alerts}`; cards come overdue, in use, available, permanent, service, inactive, retired, then by registration. Counts use the category / branch / q filters but not `status` (which filters the cards). `temporaryToday` = vehicles with a trip out or still to come on `date` (any non-cancelled trip on another date). `today` (the timeline) = trips touching the date (an overdue trip still out is on today's board; its `end` is now). |
+| GET `vehicles?q=&categoryId=&branchId=&status=&operationalStatus=&includeRetired=&page=&pageSize=` | vehicles.fleet | `{items [vehicle], total, page, pageSize, counts {availability: n}}` (`status` = availability keys, `q` searches registration ignoring spaces, name, make, model). |
+| POST `vehicles` (JSON or multipart with `photo`) | vehicles.fleet | `{registrationNo*, categoryId*, name, make, model, year, fuelType, colour, seatingCapacity, loadCapacity, chassisNo, engineNo, branchId, notes, insuranceExpiry, fitnessExpiry, pollutionExpiry, permitExpiry, roadTaxExpiry, currentOdometer, lastServiceOn, lastServiceOdometer}` -> 201 vehicle. Registration is shown upper-case with single spaces and must be unique ignoring spaces / punctuation. Name defaults to make + model. |
+| GET `vehicles/<id>` | vehicles.fleet | vehicle + `permanentHistory [permanent]`, `trips [trip]` (latest 100), `service [record]`, `activity [activity]` (latest 100), `stats {trips, serviceRecords, serviceCostTotal}`. |
+| PATCH `vehicles/<id>` (JSON or multipart) | vehicles.fleet | any create field, `photo` (file), `removePhoto: true` -> vehicle. |
+| POST `vehicles/<id>/status` | vehicles.fleet | `{status, reason}` -> vehicle. |
+| GET `vehicles/<id>/photo[?v=&s=]` | vehicles.fleet | the picture (signed link: no token). |
+| GET `vehicles/<id>/permanent` | vehicles.assignments | `[permanent]` of the vehicle, newest first. |
+| POST `vehicles/<id>/permanent` | vehicles.assignments | `{employeeId?, driverId? (one at least), fromDate (default today), reason}` -> 201 permanent (with vehicle). |
+| POST `vehicles/<id>/permanent/end` | vehicles.assignments | `{toDate (default today), reason}` -> permanent. |
+| GET `vehicles/permanent?current=1&vehicleId=&employeeId=&driverId=&page=` | vehicles.assignments | `{items [permanent with vehicle], total, page, pageSize}`. |
+| GET `vehicles/availability?start=*&end=*&categoryId=&branchId=&employeeId=&excludeTripId=` | vehicles.assignments | The window is checked like a booking (400 when it is not allowed). `{start, end, vehicles [vehicle mini + photoUrl, branch, available, needsHolderRelease, reason (retired / inactive / under_service / under_maintenance / permanent / overlap) | null, reasonLabel, conflict (trip) | null, permanent (brief) | null], availableCount, employeeConflict (trip) | null (only with employeeId and oneActivePerEmployee)}` - free vehicles first; retired ones left out. |
+| GET `vehicles/trips?status=a,b&vehicleId=&employeeId=&driverId=&categoryId=&branchId=&from=&to=&q=&order=asc&page=&pageSize=` | vehicles.assignments | `{items [trip], total, page, pageSize, counts {scheduled, active, overdue, returned, cancelled}}`. status also takes `open` (scheduled + active + overdue). from / to = trips touching those days. |
+| POST `vehicles/trips` | vehicles.assignments | `{vehicleId*, employeeId*, driverId, startAt*, expectedReturnAt*, purpose, destination, startOdometer, notes, holderReleased}` -> 201 trip + `warnings []` (a driver's licence expiring before the return). |
+| GET / PATCH `vehicles/trips/<id>` | vehicles.assignments | PATCH `{expectedReturnAt, startAt (only before it starts), purpose, destination, notes, driverId, startOdometer}` -> trip (overlaps and max hours re-checked). |
+| POST `vehicles/trips/<id>/return` | vehicles.assignments | `{actualReturnAt (default now), endOdometer, remarks}` -> trip. |
+| POST `vehicles/trips/<id>/cancel` | vehicles.assignments | `{reason*}` -> trip. |
+| GET `vehicles/service?vehicleId=&status=a,b&type=a,b&categoryId=&branchId=&from=&to=&q=&page=&pageSize=` | vehicles.service | `{items [record], total, page, pageSize, counts {open, completed, cancelled}, totals {costParts, costLabour, costTotal} (not cancelled), upcomingDue [{vehicle (mini), serviceDue, alerts}]}`. |
+| POST `vehicles/service` (JSON or multipart with `invoice`) | vehicles.service | `{vehicleId*, type (service / maintenance / repair / accident / inspection), reason*, providerName, providerPhone, startDate (default today), expectedCompletion, odometer, costParts, costLabour, costTotal, notes}` -> 201 record + `conflictingTrips [trip]` (open / booked trips up to the expected completion: a warning). |
+| GET / PATCH `vehicles/service/<id>` (multipart for a new `invoice`) | vehicles.service | PATCH the create fields (type only while open), `removeInvoice: true` -> record. A cancelled record is read-only. |
+| POST `vehicles/service/<id>/complete` | vehicles.service | `{completedOn (default today), costParts, costLabour, costTotal` or `costs {parts, labour, total}, odometer, notes}` -> record. |
+| POST `vehicles/service/<id>/cancel` | vehicles.service | `{reason*}` -> record. |
+| GET `vehicles/service/<id>/invoice[?download=1]` | vehicles.service | the file (HR token). |
+| GET `vehicles/drivers?q=&active=true|false&branchId=&employeeId=` | vehicles.drivers | `{items [driver], total}`. |
+| POST `vehicles/drivers` (JSON or multipart with `photo`) | vehicles.drivers | `{employeeId (link to an employee: name / phone default from it), name, phone, licenceNo, licenceClass, licenceExpiry, isActive, notes, branchId}` -> 201 driver. One driver per employee; a licence number once. |
+| GET / PATCH `vehicles/drivers/<id>` | vehicles.drivers | PATCH the create fields, `photo`, `removePhoto` -> driver. |
+| GET `vehicles/drivers/<id>/photo[?v=&s=]` | vehicles.drivers | the picture. |
+| GET `vehicles/reports` | vehicles.reports | `[{kind, title, description, filters [param names]}]`. |
+| GET `vehicles/reports/<kind>?...` | vehicles.reports | `{kind, title, description, columns [{key, label, type, total}], rows, totals {key: sum} | null, summary [{label, value, format}], notes [], filters [{label, value}], rowCount, generatedAt}`. Column types and values as the Report Center (`text, integer, currency, date, datetime ("YYYY-MM-DD HH:MM" IST), badge, hours`). |
+| GET `vehicles/reports/<kind>/export?fmt=xlsx|pdf&...` | vehicles.reports | the file (Report Center writers: letterhead, filters line, totals row; 413 `too_many_rows` above 30,000 / 5,000 rows; 400 `invalid_format`). |
+| GET / POST `vehicles/categories?active=1` | vehicles.settings | `[category + vehicleCount]`; POST `{name*, group, icon, sort, serviceIntervalDays, serviceIntervalKm}` -> 201. |
+| GET / PATCH `vehicles/categories/<id>` | vehicles.settings | PATCH the fields + `isActive` (an inactive category cannot be picked for a new vehicle; its vehicles keep it). |
+| GET / PUT `vehicles/settings` | vehicles.settings | `{maxTripHours (72), overdueGraceMinutes (30), requirePurpose (true), allowTempOnPermanent (false), oneActivePerEmployee (false), bookingDaysAhead (30), documentAlertDays (30), licenceAlertDays (30), serviceAlertDays (15), serviceAlertKm (500), notifyOverdueEmail (false), notifyEmails [], serviceIntervals [{categoryId, categoryName, isActive, days, km}], updatedBy, updatedAt}`; PUT any of them (partial; `serviceIntervals [{categoryId, days, km}]` writes the categories; `notifyEmails` a list or a comma string, max 20; turning the email on needs an address). |
+| GET `vehicles/activity?vehicleId=&event=&refType=&refId=&page=&pageSize=` | vehicles | `{items [activity], total, page, pageSize}` (a unit login: its vehicles' lines only). |
+
+**Reports** (kinds; all branch-scoped; filters `categoryId, branchId, vehicleId, employeeId`, `from` / `to` (default: the
+1st of this month to today; daily usage today; service history and expenses the 1st of January; at most 366 days, daily
+usage 93), `status` (availability keys), `assignmentType` (temporary | permanent | all), `maintenanceStatus` (open |
+completed | cancelled), `serviceType`, `groupBy` (vehicle | category | month), `at` (a date-time)):
+`availability` (each vehicle's availability at `at`, default now; rows also carry `statusKey`; summary counts),
+`daily_usage` (per day and vehicle: trips, hours used inside the day, km of trips started that day, who; started trips
+only), `employee_usage` (per employee: trips, hours inside the period, km, late returns, vehicles), `assignment_history`
+(temporary trips incl. cancelled + permanent assignments touching the period, newest first), `service_history` (records
+started in the period with costs; totals), `maintenance_expenses` (not-cancelled records by completion month (an open
+one: its start month), grouped; totals).
+
+**Tables.** `vehicle_categories` (name unique ignoring case, group, icon, is_active, sort, service_interval_days,
+service_interval_km, created_at, updated_at); `vehicles` (registration_no, registration_key UNIQUE, name, make, model,
+category_id PROTECT, photo (`vehicles/photos/%Y/%m/`), photo_name, year, fuel_type, colour, seating_capacity,
+load_capacity, chassis_no, engine_no, branch_id SET NULL, notes, insurance_expiry, fitness_expiry, pollution_expiry,
+permit_expiry, road_tax_expiry, current_odometer, last_service_on, last_service_odometer, status, status_reason,
+status_changed_at / by, created_by / at, updated_by / at; index status); `vehicle_drivers` (employee_id SET NULL, name,
+phone, licence_no, licence_class, licence_expiry, photo (`vehicles/drivers/%Y/%m/`), photo_name, branch_id, is_active,
+notes, created / updated by / at); `vehicle_permanent_assignments` (vehicle_id, employee_id, driver_id, employee_name,
+driver_name, from_date, to_date (NULL = current; unique per vehicle where NULL), reason, assigned_by / at, ended_by / at,
+end_reason); `vehicle_trips` (vehicle_id, employee_id SET NULL + employee_name, driver_id, start_at, expected_return_at
+(CHECK > start_at), actual_return_at, status, purpose, destination, start_odometer, end_odometer, notes, return_remarks,
+holder_released, created / updated / returned / cancelled by + at, cancel_reason, overdue_notified_at; indexes (vehicle,
+start_at), (employee, start_at), (status, expected_return_at); the exclusion constraint above);
+`vehicle_service_records` (vehicle_id, service_type, reason, provider_name, provider_phone, start_date,
+expected_completion, actual_completion, odometer, cost_parts / cost_labour / cost_total numeric(12,2), invoice
+(`vehicles/invoices/%Y/%m/`), invoice_name, invoice_content_type, notes, status, created / updated / completed / cancelled
+by + at, cancel_reason; index (vehicle, status)); `vehicle_activity` (vehicle_id NULL for category / driver / settings
+lines, event, title, detail, actor, data JSON, ref_type, ref_id, created_at); `vehicle_settings` (pk 1). **Migration
+0200** is additive: the tables, then `CREATE EXTENSION IF NOT EXISTS btree_gist` + the exclusion constraint inside a
+guarded `DO` block (where the extension cannot be installed it only raises a NOTICE: the locked check alone guards it, the
+migration never fails), then the settings row and the five categories.
+
+## Company Vehicle — dedicated portal (vehicle_portal; migration 0201)
+
+Owner brief 2026-11-28: a SEPARATE sign-in (`/vehicle-login`, portal `/vehicle-portal/<tab>`) for someone who manages the
+company vehicles without an HR login and without any other HRMS module. Built exactly like the gate / reception logins
+(gate_credentials.py, gate_monitor_views.py, gate_admin_views.py). The portal's pages use the SAME API as the HR pages:
+every `/api/vehicles/...` call above, with the portal token, so data, rules, workflows and the overdue email are shared,
+never copied. Code `api/vehicle_portal/` (`credentials.py`, `access.py`, `views.py`, `admin_views.py`, `urls.py`); the
+decorators `auth.require_vehicle_portal` and `auth.require_hr_or_vehicle_portal`; models `api/models/vehicle_portal.py`;
+tests `api/tests_vehicle_portal.py`.
+
+**The token.** A 30-day JWT `{"role": "vehicle_portal", "accountId", "accountName", "vsid"}` (`vsid` = the `sid` of one
+`vehicle_portal_sessions` row; never `jti`, never role `hr`, no `hrUserId`). It is accepted ONLY by:
+
+- `/api/vehicles/...` (every view is `@require_hr_or_vehicle_portal`): an HR token there is exactly `@require_hr` as
+  before (HrPermissionMiddleware + the `vehicles.*` keys + the HR user's branch: nothing changed for HR); a portal token
+  goes through `require_vehicle_portal` and then the login's OWN permissions for the tab of the path;
+- `/api/vehicle-portal/me` and `/logout` (`@require_vehicle_portal`).
+
+Every other endpoint refuses it: `require_auth` takes only `hr` / `employee`, `require_hr` only `hr`, the gate / desk /
+MD / Super Admin decorators their own (403 `{"error": "This token cannot be used here"}` from `auth._authenticate`, or 403
+"HR access required"), and the HR permission middleware ignores any role but `hr`. tests_vehicle_portal proves it on a
+representative set (employees, payroll, production payroll, HR requests, employee / leave requests, payroll settings,
+attendance, Manage Gates, the gate monitor, Manage Reception and the desk console, auth/me, the employee apps' my/... and
+employee/..., notifications, the MD portal, roles, hr-users, vehicle-portal-accounts, audit logs, login sessions, theme,
+approval summary, dashboards) and by a sweep of EVERY GET path Django serves: the portal token never gets a 2xx where a
+caller with no token does not.
+
+**What a portal login may do on /api/vehicles** (`vehicle_portal/access.py`). The tab of a path is its HR key
+(`permission_registry.resolve_module`, the same URL -> key map): `vehicles.dashboard` -> `dashboard`, `vehicles.fleet` ->
+`fleet` (incl. `vehicles/<id>/photo`), `vehicles.assignments` -> `assignments`, `vehicles.service` -> `service` (incl.
+the invoice), `vehicles.drivers` -> `drivers` (incl. the photo), `vehicles.reports` -> `reports` (incl. exports),
+`vehicles.settings` -> `settings` (settings + categories). The module's own paths (key `vehicles`: `lookups`, `people`,
+`activity`) need any tab that is not hidden. A path that maps to nothing of the module is refused (fail closed).
+Levels: `hidden` -> 403 `{error, code: "permission_denied", tab, level}`; `view` -> GET / HEAD / OPTIONS (and a POST
+listed in `permission_registry.READ_ONLY_POST_*`) only, anything else 403 `{code: "view_only", tab, level}`; `edit` ->
+everything. A stored level that is not hidden / view / edit, or a missing tab, counts as hidden. Permissions and branch
+are read from the database on every request: a change in Account Management applies on the next request without signing
+out. **Branch:** `request.hr_branch_id` = the login's branch (null = every branch), so the module's own branch scope
+applies exactly as for a branch HR login (another branch's records 404; a new vehicle / driver is filed under the login's
+branch whatever it sends; categories and settings are company-wide: a change from a one-branch login is 403
+`branch_scope`, even with Settings on edit). **Names:** every created_by / updated_by / returned_by ..., activity line,
+report "generated by" and audit row of a portal request names `"<account name> (vehicle portal)"` (the account's current
+name); its `audit_logs` row has `user_type "vehicle_portal"`, no `hr_user_id`, `branch_id` = the login's branch.
+
+### The portal's own endpoints (`/api/vehicle-portal/...`; not in the permission tree: API_ALLOWLIST)
+
+- **POST /api/vehicle-portal/login** — public, throttle scope `login`. `{username, password}` (letter case and spaces
+  around the username do not matter). 200 `{token, expiresAt (ISO, UTC), account}`. `account` = `{id, name, username,
+  branch ({id, name, code, unit} | null = every branch), permissions {dashboard, fleet, assignments, service, drivers,
+  reports, settings: "hidden" | "view" | "edit"}}`. 400 `{code: "missing"}` (an empty field; not counted); 401
+  `{error: "Wrong username or password.", code: "wrong"}`; 403 `{error: "This login is switched off. Ask HR to switch it
+  on.", code: "switched_off"}` (the right password of a switched-off login; counted as a failed try); 429 `{error: "Too
+  many wrong tries. Wait 15 minutes or ask HR to reset the password.", code: "locked", retryAfter: <seconds>}` + header
+  `Retry-After`. Every try is a `vehicle_portal_login_attempts` row (written as a failure BEFORE the bcrypt check, marked
+  a success after; an unknown username still costs one bcrypt check). The lock: the last 5 tries of a username within 15
+  minutes all wrong; only tries after the login's `updated_at` count, and every Account Management change stamps it, so
+  a password reset unlocks at once. A success opens a session (`expires_at` = now + 30 days), stamps `last_login_at` and
+  prunes tries older than 30 days.
+- **GET /api/vehicle-portal/me** — `{account, session {id, deviceLabel, createdAt, lastSeenAt}, expiresAt}` plus `token`
+  (a fresh 30-day token for the SAME session; the session's `expires_at` moves with it) when fewer than 15 days are left.
+  Call it on load, every few minutes and when the tab comes back into view.
+- **POST /api/vehicle-portal/logout** — ends THIS session only (other browsers of the login stay signed in) -> 204.
+
+Refusals of a portal token (from `auth.require_vehicle_portal`, on every portal call incl. `/api/vehicles/...`): 401
+`{code: "account_revoked"}` (the login was switched off or deleted), 401 `{code: "session_ended"}` (logout, password
+reset, username change, switch-off, "Sign out everywhere", or a token naming no open session of that login). On either,
+the portal forgets its token and shows `/vehicle-login`. A 403 (`permission_denied`, `view_only`, `branch_scope`) is a
+refusal of that one request, not a sign-out.
+
+### Account Management -> Vehicle portal logins (`/api/vehicle-portal-accounts/...`)
+
+Super Admin only (`auth.require_super_admin`, like `roles` / `hr-users`; tree node `account_management.vehicle_logins`
+"Vehicle portal logins", locked "Super Admin only"; API_ALLOWLIST). Refusals `{error, code}`.
+
+| Method + path | Body / query -> answer |
+|---|---|
+| GET `vehicle-portal-accounts?q=&status=active\|inactive&branchId=<id>\|all` | `[account]` by name (`q` searches name, username, phone, email, employee code / first name; `branchId=all` = the every-branch logins). |
+| POST `vehicle-portal-accounts` | `{name*, username*, password*, phone, email, employeeId, branchId (null = every branch), isActive (true), permissions (partial; the rest default: every tab edit, settings view)}` -> 201 account. |
+| GET `vehicle-portal-accounts/<id>` | account + `sessions [session]` (the signed-in browsers). |
+| PATCH `vehicle-portal-accounts/<id>` | any POST key (`permissions` may name only some tabs: merged onto the current ones; `employeeId` / `branchId` null to clear; `password` optional) -> account. A new username, a new password or switching it off ends every session (`username_changed` / `password_changed` / `deactivated`). |
+| DELETE `vehicle-portal-accounts/<id>` | never signed in: deleted -> `{deleted: true, deactivated: false}`. Signed in before: switched off instead (sessions end, history kept) -> `{deleted: false, deactivated: true, signedOut, account}`. |
+| POST `vehicle-portal-accounts/<id>/password` | `{password*}` -> `{account, signedOut}`; every session ends; ends a lock. |
+| POST `vehicle-portal-accounts/<id>/reveal-password` | `{password}` (`Cache-Control: no-store`; audit `view_password`, the value never logged) or **409 `not_stored`** when no readable copy is kept (none, or the server secret changed): fails closed, nothing shown, nothing logged. |
+| POST `vehicle-portal-accounts/<id>/sign-out-everywhere` | `{signedOut}` (`hr_signed_out`). |
+| GET `vehicle-portal-accounts/<id>/sessions?open=1` | `{items [session], openCount}` (newest first, at most 100; `open=1`: only the signed-in ones). |
+| GET `vehicle-portal-accounts/<id>/login-history?page=&pageSize=` | `{items [{id, at, success, ipAddress}], total, page, pageSize}` (the tries of its current username, newest first; kept 30 days; pageSize default 50, max 200). |
+
+- **account**: `{id, name, username, phone, email, employee ({id, name, employeeCode} | null), branch ({id, name, code,
+  unit} | null), isActive, permissions {7 tabs}, permissionsSummary ("Full access" | "View only" | e.g. "6 edit, 1 view"),
+  passwordViewable (a copy is kept), openSessions, lastSeenAt, lastLoginAt, createdBy, createdAt, updatedBy, updatedAt,
+  canDelete (never signed in)}`. Never the password, its hash or the encrypted copy.
+- **session**: `{id, deviceLabel, userAgent, ipAddress, createdAt, lastSeenAt, expiresAt, revokedAt, revokedReason
+  (logout | password_changed | hr_signed_out | deactivated | username_changed | null), isOpen}`.
+- **Rules.** `name` 1-120 characters; `username` 3-40 characters `[a-z0-9._-]`, stored lower case, unique among the
+  portal logins (409 `username_taken`) and not an HR login's username, ignoring case (409 `username_hr`); `password` 8-128
+  characters with at least one letter and one digit; `phone` digits, spaces, `+ - ( )`, at most 30; `email` a valid
+  address; `employeeId` / `branchId` must exist (404 `employee_not_found` / `branch_not_found`); `permissions` an object
+  over the 7 tabs with hidden / view / edit (400 `invalid`), at least one tab open (400 `no_access`: switch the login off
+  instead). Other 400s `invalid` with the message.
+- **Audit.** Module `user_management`, descriptions `"Vehicle portal login: created / changed / switched on / switched off
+  / reset the password of / signed out every browser of / viewed the password of / deleted <username> (<name>) ..."`; the
+  MD's activity page flags them (`vehicle-login-password-viewed`, `vehicle-login-changed`; a delete is
+  `account-deleted`).
+
+**Tables (migration 0201, additive: three new tables).** `vehicle_portal_accounts` (name, username UNIQUE (lower case),
+password_hash (bcrypt), password_encrypted (Fernet, key from JWT_SECRET; NULL = cannot be shown), phone, email,
+employee_id SET NULL, branch_id PROTECT (NULL = every branch; a branch can never be removed from under a login, which
+would widen it), is_active, permissions JSON (default every tab edit, settings view), created_by / at, updated_by / at
+(every change; ends a lock), last_login_at); `vehicle_portal_sessions` (account_id CASCADE, sid UNIQUE (the token's
+`vsid`), device_label, user_agent, ip_address, created_at, expires_at, last_seen_at (touched at most once a minute),
+revoked_at, revoked_reason; index (account, revoked_at)); `vehicle_portal_login_attempts` (username (lower case),
+ip_address, success, created_at; index (username, created_at)).
 
 ## Endpoint Sharing (shared_endpoint_views.py, shared_endpoint_admin_views.py, shared_datasets.py)
 
@@ -2943,6 +4405,116 @@ Kinds = the Requests hub's (`hr_requests_views.KINDS`: model, waiting statuses, 
 |---|---|---|
 | GET | `tracking/live/alerts?status=open\|all&days=1-31&kind=&employee=&page=&pageSize=` (key `geo_attendance.live_map`, branch-scoped) | `{results: [{id, kind, kindLabel, summary, trackId, sessionId, destination, employeeId, employeeName, employeeCode, department, detectedAt, lastSeenAt, resolvedAt, resolution, resolutionLabel, open, waiting, escalates, hodDueAt, stages: [{stage: employee\|hod, recipientName, sentAt, push: {outcome, label, status, error}, whatsapp: {...}}]}], total, page, pageSize, open, openByKind, kinds, settings}` |
 
+## Employee apps — approval transparency, CL summary, slip CL split (2026-11-28)
+
+Owner request 2026-11-28 for the mobile app and the Employee Web App. **Additive JSON only** (every older key unchanged, no migration), **read-only** (nothing written; payroll is never run), the signed-in employee's OWN figures. Code: `api/employee_transparency.py` (amount_story, cl_summary, slip_casual_leave / slips_casual_leave_short), hooked into `mobile_settlement_views.my_advance_json`, `casual_leave_views.my_casual_leave_eligibility` + `casual_leave_history`, `mobile_pay.breakdown_for`, `salary_slip_views.employee_salary_slips`. Tests: `api/tests_employee_app_transparency.py`. Money = JSON numbers to 2 places; day counts = numbers (a whole count stays whole, a half is 0.5); `at` = ISO datetime or null.
+
+### 1. Loan & Advance — `amountStory` (GET `/api/my/advances`, GET `/api/my/advances/<id>`, POST `/api/my/advances` reply)
+
+Every application (Salary Advance and Term Loan, raised by the employee or by HR) gets:
+
+```
+amountStory: {
+  type: "general"|"term", status: "pending"|"approved"|"rejected"|"closed",
+  method: "normal"|"automation",        // automation = decided (or waiting) in the Loan & Advance review (SettlementBatchItem)
+  isFinal: bool,                        // a decision was made; false = what is known so far
+  raisedBy: "employee"|"hr",
+  requested: number,                    // what was asked (requested_amount; amount on an old HR record)
+  eligibleLimit: number|null,           // Salary Advance: the limit the rounding used (item.rounding_limit) else earned_limit; Term Loan: term_limit
+  limitBasis: string|null,              // "50% of the ₹24,000 salary you earned from 1 to 20 October 2026 (24 paid days)." | "100% of your fixed monthly salary of ₹30,000."
+  limitBasisCode: "earned_salary"|"monthly_salary"|null,
+  roundingApplies: bool,                // true only for a Salary Advance in the automation method
+  roundingIsFinal: bool|null,           // false while still at HR Review / not in a batch yet (a preview); null when no rounding
+  beforeRounding: number|null,          // the amount rounding works on = min(requested, limit)
+  afterRounding: number|null,           // nearest ₹500, ₹250+ up, never above the limit (service.rounded_for)
+  rounded: bool,                        // afterRounding != beforeRounding
+  cappedAtLimit: bool,                  // requested > limit (brought down to the limit first)
+  roundsToZero: bool,
+  roundingNote: string|null,            // the policy sentence + what happened; Term Loan: "Term Loans are not rounded: ..."; normal method: "This Salary Advance was not rounded: HR approved the amount directly."
+  finalApproved: number|null,           // the approved amount (null while waiting / rejected)
+  difference: number|null,              // finalApproved - requested (negative = less, positive = rounded up)
+  reductionReason: string|null,         // when finalApproved < requested: each step that lowered it, e.g. "Management: Pending canteen dues. Auditor: Leave in the 1st-20th."
+  rejectionReason: string|null,         // when rejected: "<role>: <remark>" of the step that rejected it, else the decision remark
+  steps: [{
+    stage: "requested"|"rounding"|"hr_review"|"md_review"|"hr_final"|"auditor_review"|"final",
+    role: "employee"|"hr"|"md"|"auditor"|"policy",
+    by: "You"|"HR"|"Management"|"Auditor"|"Company policy",   // a ROLE label
+    name: string|null,                  // only HR's own decision in the normal method (= approvedBy, already shown); null everywhere else
+    action: "requested"|"rounded_up"|"rounded_down"|"unchanged"|"capped"|"approved"|"reduced"|"increased"|"rejected"|"remark",
+    from: number|null, to: number|null, // the amount before / after the step (to null = rejected)
+    reason: string|null,                // system wording (requested / rounding / final)
+    remark: string|null,                // the reviewer's remark (requested: the purpose); a remark copied to the next reviewer is shown once, where it was written
+    at: string|null,
+    round: int|null                     // the review round (rework cycles), null outside the review
+  }],
+  remarks: [{stage, role, by, text, at}] // the review remarks in order, each text once
+}
+```
+
+Steps by case: normal method → `requested`, `hr_review` (HR's decision), `final`; automation → `requested`, `rounding` (Salary Advance), then each review decision oldest first — the earlier rework rounds from `SettlementBatchItem.trail`, then HR's proposal (`hr_review`), the management's decision (`md_review`), HR's final settlement (`hr_final`, only when it changed the management's decision or carries a remark), the auditor (`auditor_review`, only when the auditor approved / rejected / reduced / remarked) — and `final`. A decision kept in the trail AND still current (same moment) is listed once. **While waiting** only `requested` (+ `rounding`) is given: the review steps stay private until a decision (owner: "Under review" only). An older batch without rounding stored says so in `roundingNote`. Existing keys (`approvedBy` null and `history[].by` null for workflow decisions, `timeline`, …) are unchanged.
+
+### 2. Casual Leave — `summary` (GET `/api/casual-leaves/my-eligibility`, GET `/api/casual-leaves/history`)
+
+Read off the same `cl_balance.YearLedger` as `balance` (no second calculation), for the month the balance is shown for (`balance.asOf`: this month in the running year, December for a past year):
+
+```
+summary: {
+  applicable: bool,                 // staff (Casual Leave is staff-only)
+  year, tracked: bool, asOf: "YYYY-MM", monthLabel: "November 2026",
+  startsOn: "YYYY-MM-DD"|null,      // the day the balance starts (cut-over / service complete)
+  cutOver: "YYYY-MM-DD",
+  mode: "monthly_carry"|"monthly"|"yearly", allocation: "monthly"|"yearly",
+  perMonth: number|null, perYear: number|null, carryForward: bool, yearEnd: "carry"|"lapse", yearEndCap: number|null,
+  halfDayAllowed: bool,
+  policyText: string,               // the policy in one paragraph (same text as policy.rule)
+  totalEligible,                    // the year's days: carried in + every month's days from the start (= yearlyEntitlement)
+  allocatedSoFar,                   // given through the month shown (= balance.total)
+  carriedFromLastYear,              // days moved in from last year (year-end carry)
+  carriedForward,                   // unused days brought INTO the month shown from earlier months (0 without carry)
+  allocatedThisMonth, usedThisMonth, pendingThisMonth,
+  utilized,                         // approved days of the year that count (= balance.used)
+  pending,                          // days held by waiting requests (= balance.pending)
+  available,                        // days in hand in the month shown after approved + waiting (carry: carriedForward + allocatedThisMonth - used - pending of the month)
+  maxUsableThisMonth,               // what may still be asked for with a date this month (= balance.remaining = remainingThisYear)
+  remainingAfterApproved,           // the same were every waiting request rejected
+  remainingAfterPending,            // = maxUsableThisMonth
+  remainingForYear,                 // unused days of the whole year incl. months not given yet (carry: totalEligible - utilized - pending)
+  lapsed,                           // days of past months that ended unused (no-carry policy only)
+  leftAtYearEnd,                    // = balance.leftAtYearEnd
+  personalText: string,             // "For 2026 you get 12 days of Casual Leave (1 day a month). You have used 3.5, 1 is waiting for approval. You can use up to 7.5 days in November."
+  monthRows: [{month: "YYYY-MM", label, carriedIn, allocated, used, pending, balance, lapsed}]  // the start month to the month shown; balance = left at the month's end (with carry it moves on: next carriedIn = this balance)
+}
+```
+
+Not tracked (before the policy / before the service): every number 0, `monthRows` [].
+
+### 3. Salary slip — `casualLeave` (GET `/api/my/salary-slips/<id>/breakdown`; short form on every row of GET `/api/my/salary-slips`)
+
+From the STORED slip only (`SalarySlip.breakdown_details`: `days`, `summary.effectivePaidDays / totalWorkingDays / holidayDays / paidLeaveDays`, `earnings.monthlySalary / dailyRate`, `gross_salary`) and the approved `CasualLeaveRequest`s of the slip's month (1 a full day, 0.5 a half, two halves on a date = 1). A Casual Leave date is paid on a stored present / half-shift day: min(shiftsCompleted, the portion) — the Salary Statement's rule. **Casual Leave pay is part of the earned salary, never added to it.**
+
+```
+casualLeave: {
+  applicable: bool,            // false on a production / per-shift slip (then everything below is 0 / null)
+  used: bool, daysUsed,        // approved Casual Leave days dated in the month
+  paidDays,                    // of them, paid on this slip
+  unpaidDays,                  // daysUsed - paidDays (approved after the slip was made, or not a working day)
+  amountPaid,                  // paidDays x dailyRate (to the paisa)
+  dailyRate,                   // the stored daily rate
+  workedDays, workedPay,       // paid days actually worked; workedPay = earnedPay - amountPaid - holidayPay
+  holidayDays, holidayPay,     // paid holidays + days HR marked as holiday
+  earnedPay,                   // the stored earned salary (= earnedGross)
+  paidDaysTotal,               // the stored paid days: workedDays + paidDays + holidayDays
+  companyDays,                 // the days the salary is divided by
+  lopDays, lopDeduction,       // companyDays - paidDaysTotal; monthlySalary - earnedPay (= absentLoss)
+  monthlySalary,
+  fromStoredSlip: bool,        // false: the slip does not store its days (older) - money / paid fields null
+  dates: [{date, portion: "full"|"half", days, paidDays|null}],
+  note: string
+}
+```
+
+Invariants: `workedPay + amountPaid + holidayPay = earnedPay`; `earnedPay + lopDeduction = monthlySalary`; `workedDays + paidDays + holidayDays = paidDaysTotal`. A slip whose stored figures do not satisfy `monthlySalary / companyDays x paidDaysTotal = earnedPay` (to the paisa) gives the day counts with null money and a note. List rows: `casualLeave: {applicable, used, daysUsed, paidDays, amountPaid, fromStoredSlip}` (one query for the whole page).
+
 ## Settings & Configuration
 
 ### PayrollSettings
@@ -2961,6 +4533,7 @@ Singleton (pk=1) holding essentially all org-wide configurable business rules: c
 - `attendance_mode` — TextField, default `"strict"` (strict | simple)
 - `cl_balance_since` — DateField, default 2026-11-02 (migration `0139_cl_balance_since`): the day the Casual Leave policy (`casual_leave_policy`, Settings -> Casual Leave since 2026-11-21) starts counting; CL dated earlier keeps the one-per-month rule (`api/cl_balance.py`; `GET|PUT /api/casual-leaves/policy`). Since 2026-11-19 a CL dated on a new-rule birthday uses no balance (`cl_balance.new_rule_birthdays`, `Part.birthday`)
 - `staff_next_morning_enabled` — BooleanField, default and `db_default` True; `staff_next_morning_cutoff` — TimeField, default and `db_default` 06:00; `staff_next_morning_from` — DateField, nullable (migration 0166; the data step sets it to the IST day 0166 ran on every existing row; NULL = every day). The staff next-morning cut-off (`shift_engine.staff_next_morning_applies`, `staff_next_morning_applies_on(day)`): a punch on D+1 before the cut-off (or before D+1's shift start − `first_punch_pre_shift_buffer_hours`, whichever is earlier, on a working day) belongs to an open day D; days before the from-date keep `last_punch_post_shift_grace_hours`. Company-wide (`user_settings.COMPANY_WIDE_FIELDS`); API keys `staffNextMorningEnabled`, `staffNextMorningCutoff`, `staffNextMorningFrom`
+- `early_out_half_day_before` — TimeField, nullable, default and `db_default` 16:30 (migration `0203_early_out_half_day`, 2026-11-30): staff, company-wide; a last punch before it (and before the shift end) makes an otherwise Full Day a Half Day instead of a Penalty Early Out; NULL = off
 - `late_deduction_slabs`, `without_permission_deduction_slabs`, `prod_late_deduction_slabs` — JSONField (threshold tables)
 - `permission_pricing_enabled`: BooleanField, default `False`, `db_default=False` (migration 0128). Staff only, company-wide. OFF: an excess permission (approved beyond `permission_monthly_cap`) is one mark in the late pool. ON: excess permissions leave the pool and are priced by the two fields below
 - `permission_free_allowance`: IntegerField, default 0, `db_default=0`: excess permissions a month that cost nothing (0-999)

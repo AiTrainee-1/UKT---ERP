@@ -11,6 +11,7 @@ import { hrCanAct } from '@/lib/approval-workflow';
 import { COMPENSATION_BASE, COMPENSATION_PAGES, pagePath } from '@/pages/hr/compensation/routes';
 import { GEO_BASE, GEO_SECTIONS, GEO_SECTION_LABEL, geoPath } from '@/pages/hr/geo-tracking/routes';
 import { LOAN_ADVANCE_BASE, LOAN_ADVANCE_PAGES, LOAN_ADVANCE_TITLE } from '@/pages/hr/settlement/routes';
+import { VEHICLES_BASE, VEHICLES_TITLE, VEHICLE_TABS, VEHICLE_TAB_LABEL, vehicleTabPath } from '@/pages/hr/vehicles/routes';
 import { useQuery } from '@tanstack/react-query';
 import { useListLeaveRequests, useListPermissions, useListResignations, useListAdvances } from '@/lib/api-client';
 import { customFetch } from '@/lib/api-client/custom-fetch';
@@ -24,6 +25,7 @@ import {
   CalendarCheck, Bell, Award, TrendingUp, Gift, CreditCard,
   CalendarHeart, MessageCircle, UserCog, FolderOpen, MonitorSmartphone,
   Smartphone, Landmark, DoorOpen, Mail, Crown, Fingerprint, MessageSquareText, MapPinned, ClipboardList, Briefcase, BellRing, ReceiptText, CalendarX2,
+  Car,
 } from 'lucide-react';
 
 // ── Types ─────────────────────────────────────────────────────────────────
@@ -182,12 +184,34 @@ export const navGroups: NavGroupData[] = [
         icon: UserMinus,
         children: [
           { path: '/hr/recruitment/dashboard', label: 'Dashboard' },
-          { path: '/hr/recruitment/new-joinees', label: 'New Joinees' },
-          { path: '/hr/recruitment/resignations', label: 'Resignations' },
+          // a selected staff candidate from registration to "Insert into HRMS" (Phase 2, 2026-11-28)
+          { path: '/hr/recruitment/onboarding', label: 'Staff Onboarding' },
+          // Recruitment & Workforce (Phase 4, 2026-11-30): headcount planning, then requirement -> opening -> applicant ->
+          // interview (each page's tabs and records under its path)
           { path: '/hr/recruitment/required-roles', label: 'Required Roles' },
-          { path: '/hr/interviews', label: 'Interviews' },
+          { path: '/hr/recruitment/requirements', label: 'Hiring Requirements', matchSubpaths: true },
+          { path: '/hr/recruitment/openings', label: 'Job Openings', matchSubpaths: true },
+          { path: '/hr/recruitment/applicants', label: 'Applicants', matchSubpaths: true },
+          { path: '/hr/interviews', label: 'Interviews', matchSubpaths: true },
           { path: '/hr/recruitment/resume-screening', label: 'Resume Screening' },
+          { path: '/hr/recruitment/new-joinees', label: 'New Joinees' },
+          // Staff Offboarding (Phase 3, 2026-11-28): resignation to separation, tabs and one resignation's page under it
+          { path: '/hr/resignation', label: 'Resignations', matchSubpaths: true },
+          // letter / email templates, the automation settings and the email log (2026-11-28)
+          { path: '/hr/recruitment/settings', label: 'Settings' },
         ],
+      },
+      {
+        // Company Vehicle (2026-11-28): a module of its own beside Recruitment, one address per tab (as Geo Attendance);
+        // a vehicle's profile (/hr/vehicles/fleet/12/...) keeps Vehicles lit
+        path: VEHICLES_BASE,
+        label: VEHICLES_TITLE,
+        icon: Car,
+        children: VEHICLE_TABS.map((tab) => ({
+          path: vehicleTabPath(tab),
+          label: VEHICLE_TAB_LABEL[tab],
+          matchSubpaths: tab === 'fleet',
+        })),
       },
     ],
   },
@@ -832,7 +856,7 @@ function HrSidebarView({
       ? {
           ...item,
           children: item.children?.map((c) =>
-            c.path === '/hr/recruitment/resignations'
+            c.path === '/hr/resignation'
               ? { ...c, badge: activeResignationsCount || undefined }
               : c
           ),

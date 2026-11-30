@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { CalendarClock, Banknote, Loader2 } from "lucide-react";
+import { CalendarClock, CalendarDays, Banknote, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -34,6 +34,7 @@ import {
   remainingAfter,
   type AssignRow,
 } from "./ot-logic";
+import { RelaxationDatePicker, type RelaxationPickTarget } from "./RelaxationDatePicker";
 
 // "Assign": HR gives Type 2 (shift-based) compensation to the selected records. The dialog asks how (Relaxation or Payment,
 // only those switched on in Settings), how many shifts for each record (starting at the rules' suggestion), the date it is
@@ -86,6 +87,8 @@ function AssignForm({
   const [rows, setRows] = useState<AssignRow[]>(() => initialAssignRows(selected));
   const [allDate, setAllDate] = useState("");
   const [error, setError] = useState<string | null>(null);
+  // "Choose date" (2026-11-28): the employee's attendance of the OT month as a calendar, for the granted date
+  const [picking, setPicking] = useState<(RelaxationPickTarget & { key: string }) | null>(null);
 
   const check = useMemo(() => checkAssign(mode, modes, rows), [mode, modes, rows]);
   const shared = useMemo(() => commonBounds(rows), [rows]);
@@ -246,6 +249,36 @@ function AssignForm({
                         className="w-40"
                         data-testid={`assign-claim-${id}`}
                       />
+                      {mode === "relaxation" && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="mt-1.5 h-8 w-40 gap-1.5 text-xs"
+                          disabled={row.shifts === null}
+                          title={
+                            row.shifts === null
+                              ? "Choose the shifts first"
+                              : `See ${row.employeeName}'s attendance for the month and pick an absent or leave day`
+                          }
+                          onClick={() =>
+                            row.shifts !== null &&
+                            setPicking({
+                              key: row.key,
+                              recordId: row.recordId,
+                              employeeId: row.employeeId,
+                              employeeName: row.employeeName,
+                              otDate: row.date,
+                              shifts: row.shifts,
+                              current: row.claimDate,
+                            })
+                          }
+                          data-testid={`assign-choose-${id}`}
+                        >
+                          <CalendarDays size={14} aria-hidden />
+                          Choose date
+                        </Button>
+                      )}
                     </td>
                     <td className="px-3 py-3 text-xs leading-snug text-gray-600">
                       {mode ? effectText(mode, row) : "—"}
@@ -270,6 +303,12 @@ function AssignForm({
         {error && <ErrorNotice testId="assign-error">{error}</ErrorNotice>}
         {check.general && <p className="text-xs text-red-600">{check.general}</p>}
       </div>
+
+      <RelaxationDatePicker
+        target={picking}
+        onPick={(date) => picking && change(picking.key, { claimDate: date })}
+        onClose={() => setPicking(null)}
+      />
 
       <DialogFooter className="gap-2">
         <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>

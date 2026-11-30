@@ -382,6 +382,16 @@ def _log(
     ref_id=None,
     sent_by_id=None,
     http_status: int = 200,
+    html: str = "",
+    to_list=(),
+    cc_list=(),
+    bcc_list=(),
+    manual: bool = False,
+    automatic: bool = False,
+    ref_type: str = "",
+    job=None,
+    resend_of=None,
+    kept_files=(),
 ):
     from .models import EmailMessageLog
 
@@ -398,10 +408,52 @@ def _log(
         status=status,
         error_message=error,
         sent_by_id=sent_by_id,
+        # the HR Automation engine's columns (2026-11-28): every address, the HTML, who decided to send it, what it is about
+        to_emails=", ".join(to_list) or to_email,
+        cc_emails=", ".join(cc_list),
+        bcc_emails=", ".join(bcc_list),
+        message_html=html,
+        is_manual=manual,
+        automatic=automatic,
+        ref_type=ref_type or "",
+        job=job if getattr(job, "pk", None) else None,
+        resend_of=resend_of if getattr(resend_of, "pk", None) else None,
     )
+    if kept_files:
+        _keep_attachments(log, kept_files)
     # What an endpoint should answer with when this is not "sent" (not stored).
     log.http_status = http_status
     return log
+
+
+def _keep_attachments(log, files) -> None:
+    """One EmailAttachment per (filename, bytes, mime) file, so HR can download it from the log and resend it. A file that
+    can't be stored never undoes the email: the log row stays and the miss is logged."""
+    from django.core.files.base import ContentFile
+
+    from .models import EmailAttachment
+
+    for filename, content, mime_type in files:
+        try:
+            row = EmailAttachment(
+                log=log,
+                filename=str(filename or "attachment")[:200],
+                content_type=mime_type or "application/octet-stream",
+                size=len(content or b""),
+            )
+            row.file.save(_storage_name(filename), ContentFile(content or b""), save=False)
+            row.save()
+        except Exception:
+            logger.exception("Could not keep attachment %s of email %s", filename, log.pk)
+
+
+def _storage_name(filename) -> str:
+    """A short, safe name for the stored copy (the real name is kept on the row)."""
+    base = re.sub(r"[^A-Za-z0-9._-]+", "_", str(filename or "attachment")).strip("._") or "attachment"
+    if len(base) > 80:
+        stem, dot, ext = base.rpartition(".")
+        base = (stem[:70] + dot + ext[:8]) if dot else base[:80]
+    return base
 
 
 def send_email(
@@ -424,6 +476,13 @@ def send_email(
     inline_images=None,
     subject: str | None = None,
     extra_to=None,
+    body: str | None = None,
+    keep_attachments: bool = False,
+    manual: bool = False,
+    ref_type: str = "",
+    job=None,
+    resend_of=None,
+    prepared=None,
 ):
     """
     THE entry point for every email. Returns the EmailMessageLog row -status "sent", "failed" or
@@ -445,6 +504,14 @@ def send_email(
     `report_text` are its report, placed where {{details}} is (else after the wording); `inline_images` are
     (cid, bytes, mime) pictures the report shows as <img src="cid:…">; `subject` overrides the subject wording. One
     message reaches them all (one log row).
+
+    The HR Automation engine (2026-11-28, api/hr_automation/; every one optional, so every older caller behaves exactly as
+    before): `body` overrides the wording like render_email's (an HR-written email); `keep_attachments` stores each file
+    as an EmailAttachment (hr-automation and hand-written emails only: other modules keep just the names); `manual` marks
+    an email HR wrote by hand, and keeps what HR wrote (subject, wording, files) on the row even when it is refused, so it
+    can be resent once the reason is gone; `ref_type` says what `ref_id` is; `job` is the queue job sending it;
+    `resend_of` the row this one resends; `prepared` = (subject, text, html) already rendered (a resend sends the stored
+    email again, as it was). Every row now also stores every To / Cc / Bcc address, `automatic` and the HTML sent.
     """
     spec = catalog.get(email_type)
     if spec is None:
@@ -452,6 +519,9 @@ def send_email(
 
     to_email = (to_email or "").strip()
     company = company_name(ps)
+    to_list = ([to_email] if to_email else []) + [a.strip() for a in (extra_to or []) if a and a.strip()]
+    cc_list = [a.strip() for a in (cc or []) if a and a.strip()]
+    bcc_list = [a.strip() for a in (bcc or []) if a and a.strip()]
     common = dict(
         to_email=to_email,
         recipient_name=recipient_name,
@@ -459,16 +529,52 @@ def send_email(
         related_module=related_module,
         ref_id=ref_id,
         sent_by_id=sent_by_id,
+        to_list=to_list,
+        cc_list=cc_list,
+        bcc_list=bcc_list,
+        manual=manual,
+        automatic=automatic,
+        ref_type=ref_type,
+        job=job,
+        resend_of=resend_of,
     )
+
+    def render():
+        if prepared is not None:
+            return tuple(prepared)
+        return render_email(
+            email_type,
+            params,
+            company=company,
+            extra_html=report_html,
+            extra_text=report_text,
+            subject=subject,
+            body=body,
+        )
+
+    def written_by_hr() -> dict:
+        """What an HR-written email said, kept on a refused row too (see the docstring)."""
+        if not manual:
+            return {}
+        try:
+            r_subject, r_text, r_html = render()
+            files = list(attachments() if callable(attachments) else attachments or [])
+        except Exception:
+            logger.exception("Email %s could not be prepared for its log row", email_type)
+            return {}
+        return dict(
+            subject=r_subject,
+            text=r_text,
+            html=r_html,
+            attachment_name=", ".join(name for name, _content, _mime in files),
+            kept_files=files if keep_attachments else (),
+        )
 
     def refuse(status: str, reason: str, http_status: int = 400):
         if automatic:
             return None
-        return _log(email_type, status=status, error=reason, http_status=http_status, **common)
+        return _log(email_type, status=status, error=reason, http_status=http_status, **common, **written_by_hr())
 
-    to_list = ([to_email] if to_email else []) + [a.strip() for a in (extra_to or []) if a and a.strip()]
-    cc_list = [a.strip() for a in (cc or []) if a and a.strip()]
-    bcc_list = [a.strip() for a in (bcc or []) if a and a.strip()]
     try:
         if not to_list:
             return refuse(EMAIL_FAILED, "No email address on file for this recipient.")
@@ -485,19 +591,23 @@ def send_email(
         if limit:
             return refuse(EMAIL_BLOCKED, limit)
 
-        subject, text, html = render_email(
-            email_type, params, company=company, extra_html=report_html, extra_text=report_text, subject=subject
-        )
+        sent_subject, text, html = render()
         files = list(attachments() if callable(attachments) else attachments or [])
     except Exception as exc:
         logger.exception("Email %s could not be prepared", email_type)
         return refuse(EMAIL_FAILED, f"Could not prepare the email: {exc}", 500)
 
     attachment_name = ", ".join(name for name, _content, _mime in files)
-    detail = dict(subject=subject, text=text, attachment_name=attachment_name)
+    detail = dict(
+        subject=sent_subject,
+        text=text,
+        attachment_name=attachment_name,
+        html=html,
+        kept_files=files if keep_attachments else (),
+    )
     try:
         msg = _build_message(
-            subject=subject,
+            subject=sent_subject,
             text=text,
             html=html,
             from_addr=ps.smtp_from_email or ps.smtp_username,

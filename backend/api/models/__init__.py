@@ -26,6 +26,10 @@ Modules (each only imports from ones listed before it):
   missed_payroll HR -> Payroll -> Missed Payroll: payroll for employees the regular payroll missed (Done writes Payroll).
   investigation Employees -> Investigation: continuous absence lists, Keep active / inactive decisions, Auto Trigger.
   birthday_compensation Birthday Compensation: the dates a worked birthday's 1.00 day is placed on (HOD then HR).
+  hr_automation The shared HR Automation engine: email attachments, the email queue, portal links, letters, activity.
+  onboarding   Staff Onboarding: candidates, their portal data and documents, corrections, employment, tasks, settings.
+  offboarding  Staff Offboarding: handover, department clearance, exit interview, full & final settlement, tasks, settings.
+  recruitment_plus Recruitment & Workforce: headcount positions + history, hiring requirements, interviews, settings.
 """
 
 from .core import (
@@ -237,4 +241,56 @@ from .settlement_automation import (
     SettlementBatchFile,
     SettlementBatchItem,
     SettlementSettings,
+)
+from .hr_automation import (
+    ActivityEntry,
+    AutomationJob,
+    EmailAttachment,
+    HrAutomationSettings,
+    IssuedLetter,
+    LetterTemplate,
+    LetterTemplateVersion,
+    PortalLink,
+    PortalSession,
+    RefCounter,
+)
+from .onboarding import (
+    OnboardingBank,
+    OnboardingCandidate,
+    OnboardingCorrection,
+    OnboardingDocument,
+    OnboardingEducation,
+    OnboardingEmployment,
+    OnboardingExperience,
+    OnboardingPersonal,
+    OnboardingSection,
+    OnboardingSettings,
+    OnboardingTask,
+)
+from .offboarding import (
+    ExitClearanceTask,
+    ExitHandover,
+    ExitInterview,
+    FinalSettlement,
+    FinalSettlementItem,
+    OffboardingSettings,
+    OffboardingTask,
+)
+from .vehicles import (
+    Vehicle,
+    VehicleActivity,
+    VehicleCategory,
+    VehicleDriver,
+    VehiclePermanentAssignment,
+    VehicleServiceRecord,
+    VehicleSettings,
+    VehicleTrip,
+)
+from .vehicle_portal import VehicleAccount, VehicleLoginAttempt, VehicleSession
+from .recruitment_plus import (
+    HeadcountChange,
+    HeadcountPosition,
+    HiringRequisition,
+    Interview,
+    RecruitmentSettings,
 )

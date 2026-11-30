@@ -21,6 +21,18 @@ import { OrgSelectItems } from "@/lib/org-select";
 import { ViewOnlyTabNote, pickVisible, useLevel, useViewOnlyLock, visibleItems } from "@/lib/tab-access";
 import ResumeScreeningPipeline from "@/components/ResumeScreeningPipeline";
 import { CircleLoader } from "@/components/ui/CircleLoader";
+import { ComposeEmailDialog } from "@/components/hr-automation/ComposeEmailDialog";
+import { EmailHistoryDialog } from "@/components/hr-automation/EmailHistoryDialog";
+import { COMMUNICATION_KEY } from "@/components/hr-automation/EmailLogPanel";
+import { RowAction } from "@/pages/hr/settlement/table-kit";
+import {
+  AiInsights,
+  AiPageNote,
+  AiSummaryLine,
+  EngineBadge,
+  RescreenButton,
+  useAiStatus,
+} from "./screening/AiScreening";
 import {
   useListDepartments,
   useListHiringRuleSets,
@@ -39,6 +51,7 @@ import {
   getListScreeningCandidatesQueryKey,
   EDUCATION_LEVEL_OPTIONS,
   type HiringRuleSetItem,
+  type ScreeningAiStatus,
   type ScreeningCandidateItem,
   type ScreeningCandidateStatus,
 } from "@/lib/api-client";
@@ -66,6 +79,8 @@ import {
   ArrowUpRight,
   Info,
   HeartHandshake,
+  MailPlus,
+  History,
 } from "lucide-react";
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -264,6 +279,7 @@ function buildReasonNarrative(candidate: ScreeningCandidateItem): string[] {
 
 function CandidateReasonDialog({ candidate, onClose }: { candidate: ScreeningCandidateItem; onClose: () => void }) {
   const lines = buildReasonNarrative(candidate);
+  const aiStatus = useAiStatus();
   const statusLabel = candidate.status.replace("_", " ");
   return (
     <Dialog open onOpenChange={onClose}>
@@ -282,6 +298,7 @@ function CandidateReasonDialog({ candidate, onClose }: { candidate: ScreeningCan
             </Badge>
           </div>
           <ScoreBreakdownBars breakdown={candidate.scoreBreakdown} />
+          <AiInsights candidate={candidate} status={aiStatus} testId="reason-ai-insights" />
           <div className="rounded-lg bg-gray-50 border p-3 space-y-1.5">
             {lines.map((line, i) => (
               <p key={i} className="text-xs text-gray-600 leading-relaxed">
@@ -654,6 +671,7 @@ function UploadResumeTab() {
   const [ruleSetId, setRuleSetId] = useState("");
   const [result, setResult] = useState<ScreeningCandidateItem | null>(null);
   const [showReason, setShowReason] = useState(false);
+  const aiStatus = useAiStatus();
 
   const handleScreen = async () => {
     if (!file || !ruleSetId) {
@@ -729,7 +747,10 @@ function UploadResumeTab() {
         <Card>
           <CardHeader className="flex flex-row items-center justify-between">
             <CardTitle className="text-base">{result.candidateName ?? result.originalFilename}</CardTitle>
-            <ScoreBadge score={result.matchScore} />
+            <div className="flex items-center gap-1.5">
+              <EngineBadge candidate={result} />
+              <ScoreBadge score={result.matchScore} />
+            </div>
           </CardHeader>
           <CardContent className="space-y-4">
             <div className="text-xs text-muted-foreground space-y-1">
@@ -750,6 +771,7 @@ function UploadResumeTab() {
               )}
             </div>
             <ScoreBreakdownBars breakdown={result.scoreBreakdown} />
+            <AiInsights candidate={result} status={aiStatus} testId="upload-ai-insights" />
             <div className="flex gap-2 flex-wrap">
               <Button
                 variant="outline"
@@ -766,6 +788,7 @@ function UploadResumeTab() {
               <Button variant="outline" size="sm" className="gap-1.5" onClick={() => setShowReason(true)}>
                 <Info size={13} /> Reason
               </Button>
+              <RescreenButton candidate={result} variant="button" onDone={(updated) => setResult(updated)} />
               <Button
                 size="sm"
                 className="gap-1.5 ml-auto"
@@ -795,7 +818,7 @@ function HowItWorksCard() {
     {
       title: "2. The system reads and scores it",
       description:
-        "Name, email, phone, city, skills, education and experience are extracted automatically, then compared against the rule set's requirements -matched skills, education level, experience years, and location are each scored and combined into one overall match score.",
+        "Name, email, phone, city, skills, education and experience are extracted automatically, then compared against the rule set's requirements -matched skills, education level, experience years, and location are each scored and combined into one overall match score. When AI screening is on, Google's Gemini also reads the resume (with phone, email, Aadhaar, PAN and address removed first) and adds a short summary, strengths and gaps; its score is blended with the local one.",
       icon: <UserSearch size={16} />,
     },
     {
@@ -1057,7 +1080,31 @@ function InterviewInviteDialog({
 //  Candidate card + Pipeline panel
 // ─────────────────────────────────────────────────────────────────────────────
 
-function CandidateCard({ candidate, actions }: { candidate: ScreeningCandidateItem; actions: React.ReactNode }) {
+/** What "Write an email" starts with for a screened candidate (HR changes any of it). */
+const candidateEmailDefaults = (c: ScreeningCandidateItem) => ({
+  defaultTo: c.email ? [c.email] : [],
+  defaultSubject: `Your application${c.departmentName ? ` for ${c.departmentName}` : ""}`,
+  defaultBody: `Dear ${c.candidateName ?? "candidate"},\n\n\n\nRegards,\nHR team, {{company_name}}`,
+});
+
+function CandidateCard({
+  candidate,
+  actions,
+  onCompose,
+  onHistory,
+  aiStatus,
+  rescreenDisabled,
+}: {
+  candidate: ScreeningCandidateItem;
+  actions: React.ReactNode;
+  /** Write an email to the candidate / the candidate's emails (absent when the role may not see emails). */
+  onCompose?: () => void;
+  onHistory?: () => void;
+  /** AI screening's settings (undefined for a login that may not read them): explains a local-only score. */
+  aiStatus?: ScreeningAiStatus;
+  /** "Re-screen with AI" is a change: off while the list is View only. */
+  rescreenDisabled?: boolean;
+}) {
   const { toast } = useToast();
   const [showReason, setShowReason] = useState(false);
   return (
@@ -1070,7 +1117,10 @@ function CandidateCard({ candidate, actions }: { candidate: ScreeningCandidateIt
               {candidate.ruleSetName} -{candidate.departmentName}
             </p>
           </div>
-          <ScoreBadge score={candidate.matchScore} />
+          <div className="flex shrink-0 flex-col items-end gap-1">
+            <ScoreBadge score={candidate.matchScore} />
+            <EngineBadge candidate={candidate} />
+          </div>
         </div>
         <div className="text-xs text-muted-foreground flex flex-wrap gap-x-3 gap-y-0.5">
           {candidate.email && (
@@ -1089,6 +1139,7 @@ function CandidateCard({ candidate, actions }: { candidate: ScreeningCandidateIt
             </span>
           )}
         </div>
+        <AiSummaryLine candidate={candidate} status={aiStatus} />
         <div className="flex flex-wrap items-center gap-2 pt-1">
           {candidate.hasResume ? (
             <Button
@@ -1115,6 +1166,29 @@ function CandidateCard({ candidate, actions }: { candidate: ScreeningCandidateIt
             <Info size={12} /> Reason
           </Button>
           {actions}
+          <span className="ml-auto inline-flex items-center">
+            <RescreenButton candidate={candidate} disabled={rescreenDisabled} />
+            {onCompose && (
+              <RowAction
+                label="Write an email"
+                icon={<MailPlus size={14} />}
+                color="blue"
+                onClick={onCompose}
+                testId={`candidate-compose-${candidate.id}`}
+                aria={`Write an email to ${candidate.candidateName ?? "the candidate"}`}
+              />
+            )}
+            {onHistory && (
+              <RowAction
+                label="Email history"
+                icon={<History size={14} />}
+                color="violet"
+                onClick={onHistory}
+                testId={`candidate-history-${candidate.id}`}
+                aria={`Emails to ${candidate.candidateName ?? "the candidate"}`}
+              />
+            )}
+          </span>
         </div>
       </CardContent>
       {showReason && <CandidateReasonDialog candidate={candidate} onClose={() => setShowReason(false)} />}
@@ -1160,6 +1234,11 @@ function CandidatePipelinePanel({ pageOrTabViewOnly }: { pageOrTabViewOnly: bool
   const [inviteFor, setInviteFor] = useState<
     { type: "single"; candidate: ScreeningCandidateItem } | { type: "bulk" } | null
   >(null);
+  // Writing an email and the email history are "Emails & letters" (recruitment.communication): View reads, Edit sends.
+  const commLevel = level(COMMUNICATION_KEY);
+  const aiStatus = useAiStatus();
+  const [composeFor, setComposeFor] = useState<ScreeningCandidateItem | null>(null);
+  const [historyFor, setHistoryFor] = useState<ScreeningCandidateItem | null>(null);
 
   const invalidateAll = () =>
     queryClient.invalidateQueries({
@@ -1253,6 +1332,10 @@ function CandidatePipelinePanel({ pageOrTabViewOnly }: { pageOrTabViewOnly: bool
             <CandidateCard
               key={c.id}
               candidate={c}
+              onCompose={commLevel !== "hidden" ? () => setComposeFor(c) : undefined}
+              onHistory={commLevel !== "hidden" ? () => setHistoryFor(c) : undefined}
+              aiStatus={aiStatus}
+              rescreenDisabled={readOnly}
               actions={
                 tab === "shortlisted" ? (
                   canDecide ? (
@@ -1336,6 +1419,34 @@ function CandidatePipelinePanel({ pageOrTabViewOnly }: { pageOrTabViewOnly: bool
       {inviteFor && (
         <InterviewInviteDialog mode={inviteFor} onClose={() => setInviteFor(null)} onSent={invalidateAll} />
       )}
+      {composeFor && (
+        <ComposeEmailDialog
+          onClose={() => setComposeFor(null)}
+          module="recruitment"
+          refType="screening_candidate"
+          refId={composeFor.id}
+          context={`${composeFor.candidateName ?? composeFor.originalFilename}${composeFor.ruleSetName ? ` · ${composeFor.ruleSetName}` : ""}`}
+          readOnly={commLevel !== "edit" || readOnly}
+          {...candidateEmailDefaults(composeFor)}
+        />
+      )}
+      {historyFor && (
+        <EmailHistoryDialog
+          module="all"
+          refType="screening_candidate"
+          refId={historyFor.id}
+          name={historyFor.candidateName ?? historyFor.originalFilename}
+          onClose={() => setHistoryFor(null)}
+          onCompose={
+            commLevel === "edit" && !readOnly
+              ? () => {
+                  setComposeFor(historyFor);
+                  setHistoryFor(null);
+                }
+              : undefined
+          }
+        />
+      )}
     </Card>
   );
 }
@@ -1358,6 +1469,8 @@ export default function ResumeScreening() {
   const { user } = useAuth();
   const [location] = useLocation();
   const level = useLevel();
+  // AI screening's state (Recruitment settings -> Recruitment): a note when it is off, cannot run or is used up today.
+  const aiStatus = useAiStatus();
   // Only the tabs this role may see: a hidden tab is never shown (or mounted).
   const visibleTabs = visibleItems(SCREENING_TABS, (t) => SCREENING_TAB_KEY[t], level);
   const [askedTab, setTab] = useState<ScreeningTab>("upload");
@@ -1378,6 +1491,8 @@ export default function ResumeScreening() {
             Screen and shortlist candidates against department hiring rules.
           </p>
         </div>
+
+        {visibleTabs.length > 0 && <AiPageNote status={aiStatus} />}
 
         {visibleTabs.length === 0 ? (
           <p

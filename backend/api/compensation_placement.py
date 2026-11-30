@@ -59,7 +59,11 @@ SOURCE_OVERTIME = "overtime"
 SOURCE_HOLIDAY_WORK = "holiday_work"
 SOURCE_CLAIM = "claim"
 SOURCE_BALANCE = "balance"
-SOURCES = (SOURCE_OVERTIME, SOURCE_HOLIDAY_WORK, SOURCE_CLAIM, SOURCE_BALANCE)
+# A Type 2 record HR still assigns directly (Assign -> Relaxation: a day before claims_from, or the quarters rule off):
+# the calendar only helps HR pick the granted date in the OT month (owner 2026-11-28); the write stays Assign's own
+# (compensation_views.overtime_assign), so POST placements refuses this source.
+SOURCE_RELAXATION = "relaxation"
+SOURCES = (SOURCE_OVERTIME, SOURCE_HOLIDAY_WORK, SOURCE_CLAIM, SOURCE_BALANCE, SOURCE_RELAXATION)
 
 # What the owner calls each compensation (the dialog's title, the Claims list's chip)
 TYPE_SHIFT = "shift"
@@ -246,7 +250,7 @@ class Source:
     def key(self) -> dict:
         if self.type == SOURCE_CLAIM:
             return {"type": self.type, "id": getattr(self.claim, "pk", None)}
-        if self.type == SOURCE_OVERTIME:
+        if self.type in (SOURCE_OVERTIME, SOURCE_RELAXATION):
             return {"type": self.type, "id": getattr(self.record, "pk", None)}
         if self.type == SOURCE_HOLIDAY_WORK:
             return {"type": self.type, "date": self.work_date.isoformat() if self.work_date else None}
@@ -266,6 +270,8 @@ class Source:
             "left": number(self.left),
             "creditFixed": self.credit_fixed,
             "placesAtOnce": self.type in (SOURCE_OVERTIME, SOURCE_HOLIDAY_WORK),
+            # True: the calendar only picks a date for Type 2 Assign -> Relaxation (nothing is sent from it)
+            "assignOnly": self.type == SOURCE_RELAXATION,
             "canPlace": self.refusal is None and self.left > 0,
             "refusal": self.refusal,
             "refusalCode": self.refusal_code,
@@ -282,16 +288,16 @@ def parse_source(raw) -> dict:
     if isinstance(raw, str):
         kind, _, value = raw.partition(":")
         raw = {"type": kind}
-        if kind in (SOURCE_CLAIM, SOURCE_OVERTIME):
+        if kind in (SOURCE_CLAIM, SOURCE_OVERTIME, SOURCE_RELAXATION):
             raw["id"] = value
         elif kind == SOURCE_HOLIDAY_WORK:
             raw["date"] = value
     if raw is None:
         raw = {"type": SOURCE_BALANCE}
     if not isinstance(raw, dict) or raw.get("type") not in SOURCES:
-        raise PlacementError("invalid", "source must be overtime, holiday_work, claim or balance.")
+        raise PlacementError("invalid", "source must be overtime, holiday_work, claim, balance or relaxation.")
     out = {"type": raw["type"]}
-    if raw["type"] in (SOURCE_CLAIM, SOURCE_OVERTIME):
+    if raw["type"] in (SOURCE_CLAIM, SOURCE_OVERTIME, SOURCE_RELAXATION):
         try:
             out["id"] = int(raw.get("id"))
         except (TypeError, ValueError):
@@ -368,6 +374,9 @@ def resolve_source(emp, raw: dict, *, ctx=None, figures: dict | None = None) -> 
             src.refusal_code = "nothing_left"
         return src
 
+    if kind == SOURCE_RELAXATION:
+        return _relaxation_source(emp, raw["id"], ctx)
+
     if kind == SOURCE_OVERTIME:
         record = OvertimeRecord.objects.filter(pk=raw["id"], employee=emp).first()
         if record is None:
@@ -404,6 +413,45 @@ def resolve_source(emp, raw: dict, *, ctx=None, figures: dict | None = None) -> 
         return src
     src.total = src.left = ONE
     return src
+
+
+def _relaxation_source(emp, record_id: int, ctx) -> Source:
+    """A Type 2 record HR assigns directly (before claims_from / quarters rule off): its suggested shifts, granted on a
+    day of the OT month (compensation_views._assign_one's own rules)."""
+    from . import compensation_views
+    from .models import OvertimeRecord
+
+    record = OvertimeRecord.objects.filter(pk=record_id, employee=emp).first()
+    if record is None:
+        raise PlacementError("not_found", "That overtime record was not found for this employee.", 404)
+    src = Source(
+        SOURCE_RELAXATION,
+        TYPE_SHIFT,
+        f"Overtime of {_day_title(record.date)}",
+        work_date=record.date,
+        record=record,
+        claim_kind="",
+    )
+    shifts = record.suggested_shifts
+    quarter = compensation_views._quarter_credit(record, ctx.cfg)
+    if quarter is not None:
+        shifts = quarter
+    src.total = src.left = Decimal(shifts or 0)
+    if record.ot_type != OvertimeRecord.OT_TYPE_SHIFT:
+        src.refusal, src.refusal_code = "This overtime is not Type 2 (shift compensation).", "not_eligible"
+    elif record.status != OvertimeRecord.STATUS_DETECTED:
+        src.refusal, src.refusal_code = "HR already decided this overtime (assigned or rejected).", "not_eligible"
+    elif ctx.cfg.claims_apply_on(record.date):
+        src.refusal = (
+            "From the claim date this overtime is credited through a claim: use Choose date beside Claim instead."
+        )
+        src.refusal_code = "use_claim"
+    return src
+
+
+def relaxation_window(source: Source) -> tuple[dt.date, dt.date]:
+    """The days a Type 2 relaxation may be granted on: the month of its OT day (compensation_views._assign_one)."""
+    return month_bounds(source.work_date)
 
 
 # ─────────────────────────── the calendar ───────────────────────────
@@ -503,6 +551,7 @@ def day_options(
     *,
     left: Decimal | None = None,
     exclude_claim_id: int | None = None,
+    window_range: tuple[dt.date, dt.date] | None = None,
 ) -> list[DayOption]:
     """Every day of [first, last] (one month) with the amounts it can take (see the module docstring). `left` limits the
     amounts to what is still to place (None: judge the day only). `exclude_claim_id` leaves one claim out of what is
@@ -523,7 +572,7 @@ def day_options(
     )
     from .shift_engine import _get_assignment_for_date
 
-    low, high = window(today)
+    low, high = window_range or window(today)
     you = full_name(emp)
     assignments = list(
         EmployeeShiftAssignment.objects.filter(employee=emp, effective_from__lte=last).select_related("shift")

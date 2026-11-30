@@ -196,6 +196,12 @@ RULES: tuple[Rule, ...] = (
     # Manage Gates -> View on a gate's login password (2026-11-18): the password itself is never in the entry
     Rule("gate-password-viewed", "access", "high", "Gate login password viewed",
          actions=("view_password",), modules=("outpass_visitors",)),
+    # Account Management -> Vehicle portal logins (2026-11-28): View on a login's password, and every other change of a
+    # Company Vehicle portal login (a delete is "account-deleted" above)
+    Rule("vehicle-login-password-viewed", "access", "high", "Vehicle portal login password viewed",
+         actions=("view_password",), modules=("user_management",)),
+    Rule("vehicle-login-changed", "access", "high", "Vehicle portal login created or changed",
+         modules=("user_management",), starts=("Vehicle portal login:",)),
     # backup and restore: the whole database leaving or being replaced
     Rule("restore-started", "backup", "critical", "Database restore started", actions=("restore",)),
     Rule("restore-uploaded", "backup", "high", "Restore file uploaded",

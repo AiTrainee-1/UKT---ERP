@@ -224,6 +224,31 @@ CORPUS = [
         "desk-password-viewed",
     ),
     ("update", "outpass_visitors", "Updated gate Gate 1", None),
+    # Account Management -> Vehicle portal logins (vehicle_portal/admin_views.py)
+    (
+        "view_password",
+        "user_management",
+        "Vehicle portal login: viewed the password of fleet.mgr (Fleet Manager)",
+        "vehicle-login-password-viewed",
+    ),
+    (
+        "create",
+        "user_management",
+        "Vehicle portal login: created fleet.mgr (Fleet Manager) - every branch, Full access",
+        "vehicle-login-changed",
+    ),
+    (
+        "update",
+        "user_management",
+        "Vehicle portal login: reset the password of fleet.mgr (Fleet Manager) (1 signed out)",
+        "vehicle-login-changed",
+    ),
+    (
+        "delete",
+        "user_management",
+        "Vehicle portal login: deleted fleet.mgr (Fleet Manager) (never signed in)",
+        "account-deleted",
+    ),
     # backup and restore
     ("restore", "settings", "Automated restore started from /tmp/x.zip", "restore-started"),
     ("upload", "settings", "Restore backup uploaded + validated: x.zip", "restore-uploaded"),

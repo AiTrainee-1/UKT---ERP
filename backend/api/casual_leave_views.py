@@ -41,7 +41,7 @@ from rest_framework.decorators import api_view
 from rest_framework.request import Request
 from rest_framework.response import Response
 
-from . import approval_workflow as approval, cl_balance, hr_access, whatsapp_approvals
+from . import approval_workflow as approval, cl_balance, employee_transparency, hr_access, whatsapp_approvals
 from .audit_utils import log_action
 from .auth import require_hr, require_auth, get_token_employee_id, get_hr_display_name, is_hr
 from .branch_scope import scope_to_branch
@@ -763,6 +763,13 @@ def my_casual_leave_eligibility(request: Request) -> Response:
         # added 2026-11-21: the policy (Settings -> Casual Leave) and whether half days may be asked for
         "policy": _policy_json(pol, cut_over),
         "halfDayAllowed": pol.half_day,
+        # added 2026-11-28 (owner: the balance in detail): total, utilized, carried forward, this month's days, the most
+        # usable this month, what remains after approved / waiting requests, the policy in words, the months so far -
+        # every figure off the same ledger as `balance` (employee_transparency.cl_summary)
+        "summary": employee_transparency.cl_summary(
+            led, balance, today=today, policy_text=_rule_text(pol, cut_over),
+            applicable=emp.employment_type == "staff",
+        ),
     })
 
 
@@ -795,11 +802,20 @@ def casual_leave_history(request: Request) -> Response:
     emp, refused = _employee_for_cl_read(request)
     if refused:
         return refused
+    today = ist_today()
     try:
-        year = int(request.query_params.get("year") or ist_today().year)
+        year = int(request.query_params.get("year") or today.year)
     except (TypeError, ValueError):
         return Response({"error": "year must be a number"}, status=400)
-    return Response(cl_balance.history(emp, year, today=ist_today()))
+    body = cl_balance.history(emp, year, today=today)
+    # added 2026-11-28: the same `summary` as /casual-leaves/my-eligibility (employee_transparency.cl_summary)
+    cut_over, pol = cl_balance.since(), cl_balance.policy()
+    led = cl_balance.ledger(emp, year, cut_over=cut_over, pol=pol)
+    body["summary"] = employee_transparency.cl_summary(
+        led, cl_balance.balance_json(led, cut_over, today), today=today, policy_text=_rule_text(pol, cut_over),
+        applicable=emp.employment_type == "staff",
+    )
+    return Response(body)
 
 
 def _rule_text(pol: cl_balance.Policy, cut_over: date_type) -> str:

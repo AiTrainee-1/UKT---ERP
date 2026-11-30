@@ -612,5 +612,13 @@ def insights_for(emp, year: int) -> dict:
 
 def breakdown_for(slip: SalarySlip) -> dict:
     """GET /my/salary-slips/<id>/breakdown: one slip, explained."""
+    from .employee_transparency import slip_casual_leave_for
+
     payrolls = payrolls_by_key(slip.employee_id, [slip])
-    return period_json(slip, payrolls.get(_key(slip)))
+    out = period_json(slip, payrolls.get(_key(slip)))
+    # additive (2026-11-28, owner): the month's Casual Leave - days used, paid on this slip, what they were paid, and the
+    # earned salary split into worked days + paid Casual Leave + paid holidays, with the loss of pay; from the STORED
+    # slip only (employee_transparency.slip_casual_leave)
+    bd = breakdown_of(slip)
+    out["casualLeave"] = slip_casual_leave_for(slip, bd, kind_of_slip(slip, bd))
+    return out

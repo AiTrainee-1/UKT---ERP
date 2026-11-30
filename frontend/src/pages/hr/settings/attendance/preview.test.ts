@@ -3,6 +3,7 @@ import { DEFAULT_ARRIVAL, clock, minutesOf } from "@/lib/arrival-rules";
 import { DEFAULT_EXAMPLE, EXAMPLE_DAY_PAY, describeShift, exampleShift, payFor, rupees, shiftText } from "./example";
 import {
   claimedByDayBefore,
+  earlyOutHalfDay,
   effectiveNightLateWindow,
   forgottenExitRule,
   halfDayStatus,
@@ -285,5 +286,44 @@ describe("Penalty Early Out (shift end 18:00, grace 10; attendance_final.penalty
       penalty: false,
     });
     expect(day(["10:40", "16:30"], { penalty: on })).toMatchObject({ zone: "quarter", shifts: 0.5, penalty: true });
+  });
+});
+
+describe("Half Day when leaving before 16:30 (attendance_final.early_out_half_day_check, 2026-11-30)", () => {
+  const on: PenaltySettings = { enabled: true, minutes: 75, deduction: 0.25, from: "shift_end", inLatePool: false };
+  const at = m("16:30");
+
+  it("a last punch before 16:30 is a Half Day instead of the penalty; 16:30 itself keeps the penalty", () => {
+    expect(earlyOutHalfDay(m("16:29"), DEFAULT_EXAMPLE, at)).toEqual({ halfDay: true, minutesEarly: 91 });
+    expect(earlyOutHalfDay(m("16:30"), DEFAULT_EXAMPLE, at)).toEqual({ halfDay: false, minutesEarly: 0 });
+    expect(day(["09:00", "14:30"], { penalty: on, halfDayBefore: at })).toMatchObject({
+      status: "half_shift",
+      shifts: 0.5,
+      penalty: false,
+      halfDayForLeaving: true,
+      earlyOut: false,
+    });
+    expect(day(["09:00", "16:30"], { penalty: on, halfDayBefore: at })).toMatchObject({
+      status: "present",
+      shifts: 0.75,
+      penalty: true,
+      halfDayForLeaving: false,
+    });
+  });
+
+  it("works with the penalty off, is off without a time, replaces a quarter cut and leaves a morning-only day alone", () => {
+    expect(day(["09:00", "15:00"], { halfDayBefore: at })).toMatchObject({ status: "half_shift", shifts: 0.5 });
+    expect(day(["09:00", "15:00"], { penalty: on, halfDayBefore: null })).toMatchObject({
+      shifts: 0.75,
+      penalty: true,
+    });
+    expect(day(["10:40", "15:00"], { penalty: on, halfDayBefore: at })).toMatchObject({ zone: "quarter", shifts: 0.5 });
+    expect(day(["09:00", "13:00"], { penalty: on, halfDayBefore: at })).toMatchObject({
+      status: "half_shift",
+      halfDayForLeaving: false,
+    });
+    // never at or after the (permission-moved) end
+    expect(earlyOutHalfDay(m("16:00"), { ...DEFAULT_EXAMPLE, end: m("16:00") }, at).halfDay).toBe(false);
+    expect(earlyOutHalfDay(m("15:30"), DEFAULT_EXAMPLE, at, true)).toEqual({ halfDay: true, minutesEarly: 90 });
   });
 });

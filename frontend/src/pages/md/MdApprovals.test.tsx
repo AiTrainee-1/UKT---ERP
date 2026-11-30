@@ -394,11 +394,14 @@ describe("HOD Approvals", () => {
     );
   });
 
-  it("warns before approving a resignation that may deactivate the employee", async () => {
+  // Changed by the owner's decision of 2026-11-28 (Staff Offboarding): the final approval of a resignation no longer
+  // deactivates the employee (they serve the notice; HR confirms the separation later), so the warning says that now.
+  it("says what approving a resignation does: accepted, the employee stays active until the separation", async () => {
     page = await renderMdPage(MdApprovals, data(), { path: "/md/approvals/5" });
     const card = '[data-testid="md-approval-resignation-3"]';
     await page.click(`${card} [data-testid="md-approval-approve"]`);
-    expect(byTestId(page, "md-approval-confirm")?.textContent).toMatch(/inactive straight away/);
+    expect(byTestId(page, "md-approval-confirm")?.textContent).toMatch(/stays active until HR confirms the separation/);
+    expect(byTestId(page, "md-approval-confirm")?.textContent).not.toMatch(/inactive straight away/);
   });
 
   it("explains how to add a head when the MD department has none", async () => {

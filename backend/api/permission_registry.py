@@ -337,6 +337,19 @@ READ_ONLY_POST_PATHS: frozenset[str] = frozenset(
     {"production-shift-rules/preview", "hr/hod-reminders/preview", "employees/factory/shifts/plan"}
 )
 
+# The same for paths with an id in them, as full-match regular expressions (2026-11-28, the HR Automation engine: an email
+# preview renders, a letter template preview builds a PDF; neither stores anything).
+READ_ONLY_POST_PATTERNS: tuple[re.Pattern, ...] = (
+    re.compile(r"hr-automation/emails/preview"),
+    re.compile(r"hr-automation/letter-templates/\d+/preview"),
+)
+
+
+def is_read_only_post(path: str) -> bool:
+    """A POST to `path` (relative to /api/) only reads: a View-level login may call it."""
+    clean = path.rstrip("/")
+    return clean in READ_ONLY_POST_PATHS or any(p.fullmatch(clean) for p in READ_ONLY_POST_PATTERNS)
+
 
 def resolve_module(path: str) -> str | None:
     """

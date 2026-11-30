@@ -405,6 +405,6 @@ def deciders() -> dict[str, Callable]:
         "holiday_work": plain(mv.hod_decide_holiday_work),
         "birthday_compensation": plain(hod_decide_birthday_compensation),
         "resignation": lambda m, pk, decision, comment, actor, request: hod_decide_resignation(
-            m, pk, {"action": "approve" if decision == "approved" else "reject", "comment": comment}, actor
+            m, pk, {"action": "approve" if decision == "approved" else "reject", "comment": comment}, actor, request
         ),
     }

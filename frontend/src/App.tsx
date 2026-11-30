@@ -48,6 +48,9 @@ const ReceptionConsole = lazy(() => import("@/pages/gate/ReceptionConsole"));
 const GateMonitorLogin = lazy(() => import("@/pages/gate/monitor/GateMonitorLogin"));
 const GateMonitorConsole = lazy(() => import("@/pages/gate/monitor/GateMonitorConsole"));
 const ReceptionSignIn = lazy(() => import("@/pages/gate/reception/ReceptionSignIn"));
+// the Company Vehicle portal (2026-11-28): its own sign-in and the vehicle pages in a frame of their own
+const VehicleLogin = lazy(() => import("@/pages/vehicle-portal/VehicleLogin"));
+const VehiclePortal = lazy(() => import("@/pages/vehicle-portal/VehiclePortal"));
 
 // Managing Director portal (executive analytics; only the account flagged MD gets in -see ProtectedRoute)
 // The MD's copies of the HR pages (Dashboard, Employees, Attendance, ...) with their Insights: one app, see lib/md/embed.ts
@@ -57,6 +60,8 @@ const MdReports = lazy(() => import("@/pages/md/MdReports"));
 const MdRecruitment = lazy(() => import("@/pages/md/MdRecruitment"));
 const MdActivity = lazy(() => import("@/pages/md/MdActivity"));
 const MdApprovals = lazy(() => import("@/pages/md/MdApprovals"));
+const MdResignations = lazy(() => import("@/pages/md/MdResignations"));
+const MdRequisitions = lazy(() => import("@/pages/md/MdRequisitions"));
 const MdSettlement = lazy(() => import("@/pages/md/MdSettlement"));
 const MdCommunications = lazy(() => import("@/pages/md/MdCommunications"));
 
@@ -82,10 +87,23 @@ const HrNotifications = lazy(() => import("@/pages/hr/Notifications"));
 const Interviews = lazy(() => import("@/pages/hr/Interviews"));
 const RecruitmentDashboard = lazy(() => import("@/pages/hr/recruitment/RecruitmentDashboard"));
 const NewJoinees = lazy(() => import("@/pages/hr/recruitment/NewJoinees"));
-const Resignations = lazy(() => import("@/pages/hr/recruitment/Resignations"));
 const RequiredRoles = lazy(() => import("@/pages/hr/recruitment/RequiredRoles"));
 const ResumeScreening = lazy(() => import("@/pages/hr/recruitment/ResumeScreening"));
 const Documents = lazy(() => import("@/pages/hr/recruitment/Documents"));
+// Recruitment -> Settings (2026-11-28): letter / email templates, the automation settings and the email log
+const RecruitmentSettings = lazy(() => import("@/pages/hr/recruitment/settings/RecruitmentSettings"));
+// Recruitment -> Staff Onboarding (Phase 2, 2026-11-28): the module's tabs and one candidate's page
+const StaffOnboarding = lazy(() => import("@/pages/hr/recruitment/onboarding/OnboardingPage"));
+// Staff Offboarding (Phase 3, 2026-11-28): /hr/resignation/<tab> and /requests/<id>/<tab> (the old Recruitment ->
+// Resignations page now redirects there)
+const StaffOffboarding = lazy(() => import("@/pages/hr/recruitment/offboarding/ResignationPage"));
+// Recruitment & Workforce (Phase 4, 2026-11-30): hiring requirements, job openings and applicants (tabs in the path, one
+// record's page under each)
+const HiringRequirements = lazy(() => import("@/pages/hr/recruitment/workforce/requirements/RequirementsPage"));
+const JobOpenings = lazy(() => import("@/pages/hr/recruitment/workforce/openings/OpeningsPage"));
+const RecruitmentApplicants = lazy(() => import("@/pages/hr/recruitment/workforce/applicants/ApplicantsPage"));
+// Company Vehicle (2026-11-28): /hr/vehicles/<tab> and one vehicle's profile /hr/vehicles/fleet/<id>/<tab>
+const CompanyVehicles = lazy(() => import("@/pages/hr/vehicles/VehiclesPage"));
 const Attendance = lazy(() => import("@/pages/hr/Attendance"));
 const AttendanceReportLog = lazy(() => import("@/pages/hr/AttendanceReportLog"));
 const ProductionReportLog = lazy(() => import("@/pages/hr/ProductionReportLog"));
@@ -135,6 +153,18 @@ const HrChat = lazy(() => import("@/pages/hr/Chat"));
 const VerifyEmployee = lazy(() => import("@/pages/VerifyEmployee"));
 // Auditor Review Portal (2026-11-27): public, opened from the e-mailed review link (no HRMS login)
 const AuditorReview = lazy(() => import("@/pages/auditor-review/AuditorReview"));
+// the "test" portal link of the HR Automation Engine (2026-11-28): tries the one-time-code screens, no sign-in
+const PortalTestPage = lazy(() => import("@/components/hr-automation/portal/PortalTestPage"));
+// the candidate onboarding portal (Phase 2, 2026-11-28): the e-mailed token and an emailed code are the key, no sign-in
+const OnboardingPortal = lazy(() => import("@/pages/onboarding-portal/OnboardingPortal"));
+// the offboarding portals (Phase 3, 2026-11-28): the employee's exit portal (also after leaving), a department's
+// clearance and an outside settlement reviewer; the e-mailed token and an emailed code are the key, no sign-in
+const OffboardingPortal = lazy(() => import("@/pages/offboarding-portal/OffboardingPortal"));
+const ExitClearancePortal = lazy(() => import("@/pages/offboarding-portal/ExitClearancePortal"));
+const SettlementReviewPortal = lazy(() => import("@/pages/offboarding-portal/SettlementReviewPortal"));
+// the public careers pages (Phase 4, 2026-11-30): published job openings and their apply form, no sign-in
+const CareersPage = lazy(() => import("@/pages/careers/CareersPage"));
+const CareerOpeningPage = lazy(() => import("@/pages/careers/CareerOpeningPage"));
 
 // Employee pages
 const EmployeeDashboard = lazy(() => import("@/pages/employee/Dashboard"));
@@ -168,6 +198,8 @@ import {
 } from "@/pages/erp/ErpPlaceholder";
 // /md/settlement -> /md/loan-advance (tiny, so imported directly rather than lazily)
 import LegacySettlementRedirect from "@/pages/md/settlement/LegacyRedirect";
+// /hr/recruitment/resignations -> /hr/resignation/requests (pure address helpers, tiny)
+import { legacyTarget as legacyResignationsTarget } from "@/pages/hr/recruitment/offboarding/routes";
 // Loan & Advance's addresses and where the old Settlement ones go (no imports of its own, so not lazily)
 import {
   LEGACY_SETTLEMENT_BASE,
@@ -334,9 +366,20 @@ function Router() {
         <Route path="/erp-login" component={ErpLogin} />
         <Route path="/set-password" component={SetPassword} />
         <Route path="/apply/job/:id" component={JobApply} />
+        {/* the careers page (Settings -> Recruitment switches it on / off) and one opening with its apply form */}
+        <Route path="/careers" component={CareersPage} />
+        <Route path="/careers/:slug" component={CareerOpeningPage} />
         <Route path="/verify/:code" component={VerifyEmployee} />
         {/* the auditor's review of a Loan & Advance settlement: the token in the address is the key, no sign-in */}
         <Route path="/auditor-review/:token" component={AuditorReview} />
+        {/* a "test" portal link (Recruitment settings -> Automation): the token and an emailed code are the key */}
+        <Route path="/portal-test/:token" component={PortalTestPage} />
+        {/* a selected candidate's onboarding portal (the invitation email's link): the token and an emailed code */}
+        <Route path="/onboarding/:token" component={OnboardingPortal} />
+        {/* a resigning / former employee's exit portal, a department's exit clearance, an outside settlement reviewer */}
+        <Route path="/offboarding/:token" component={OffboardingPortal} />
+        <Route path="/exit-clearance/:token" component={ExitClearancePortal} />
+        <Route path="/settlement-review/:token" component={SettlementReviewPortal} />
         <Route path="/db-offline" component={DatabaseOffline} />
         <Route path="/server-error">{() => <ServerError />}</Route>
         <Route path="/gate/outpass/:token" component={OutpassGate} />
@@ -355,6 +398,10 @@ function Router() {
         <Route path="/reception/console" component={ReceptionConsole} />
         <Route path="/reception-login" component={ReceptionSignIn} />
         <Route path="/reception-login/:loginToken" component={ReceptionLogin} />
+        {/* Company Vehicle portal (2026-11-28): one sign-in for every vehicle login, then the vehicle pages only. Outside
+          ProtectedRoute on purpose: its own token (never the HR one), and nothing here leads to an HR page. */}
+        <Route path="/vehicle-login" component={VehicleLogin} />
+        <Route path="/vehicle-portal/*?" component={VehiclePortal} />
 
         {/* ── HR Routes ─────────────────────────────────────────── */}
         <Route path="/hr/dashboard">{() => <ProtectedRoute component={HrDashboard} allowedRoles={["hr"]} />}</Route>
@@ -544,6 +591,14 @@ function Router() {
           {() => <ProtectedRoute component={MdCommunications} allowedRoles={["hr"]} />}
         </Route>
         {/* HOD Approvals: one page per Department Head of the MD department (/md/approvals/<id>), picked in the sidebar */}
+        {/* resignations waiting for management (Staff Offboarding): before the heads' /md/approvals/<id> */}
+        <Route path="/md/approvals/resignations">
+          {() => <ProtectedRoute component={MdResignations} allowedRoles={["hr"]} />}
+        </Route>
+        {/* hiring requirements waiting for management (Settings -> Recruitment): also before /md/approvals/<id> */}
+        <Route path="/md/approvals/requisitions">
+          {() => <ProtectedRoute component={MdRequisitions} allowedRoles={["hr"]} />}
+        </Route>
         <Route path="/md/approvals/*?">{() => <ProtectedRoute component={MdApprovals} allowedRoles={["hr"]} />}</Route>
         {/* Loan & Advance: the MD's step of the Settlement Automation Method (batches HR forwards; Confirm & Proceed).
             /md/settlement was its address until 2026-11-27: it goes there, query kept. */}
@@ -601,15 +656,19 @@ function Router() {
         <Route path="/hr/notifications">
           {() => <ProtectedRoute component={HrNotifications} allowedRoles={["hr"]} />}
         </Route>
-        <Route path="/hr/interviews">{() => <ProtectedRoute component={Interviews} allowedRoles={["hr"]} />}</Route>
+        {/* Interviews (Phase 4, 2026-11-30): /hr/interviews/<tab>, Schedule | Job postings (the old page) */}
+        <Route path="/hr/interviews/*?">
+          {() => <ProtectedRoute component={Interviews} allowedRoles={["hr"]} />}
+        </Route>
         <Route path="/hr/recruitment/dashboard">
           {() => <ProtectedRoute component={RecruitmentDashboard} allowedRoles={["hr"]} />}
         </Route>
         <Route path="/hr/recruitment/new-joinees">
           {() => <ProtectedRoute component={NewJoinees} allowedRoles={["hr"]} />}
         </Route>
+        {/* the old Resignations page (2026-11-28): Staff Offboarding's Requests tab now (?id=12 opens that resignation) */}
         <Route path="/hr/recruitment/resignations">
-          {() => <ProtectedRoute component={Resignations} allowedRoles={["hr"]} />}
+          {() => <Redirect to={legacyResignationsTarget(window.location.search)} replace />}
         </Route>
         <Route path="/hr/recruitment/required-roles">
           {() => <ProtectedRoute component={RequiredRoles} allowedRoles={["hr"]} />}
@@ -619,6 +678,36 @@ function Router() {
         </Route>
         <Route path="/hr/recruitment/documents">
           {() => <ProtectedRoute component={Documents} allowedRoles={["hr"]} />}
+        </Route>
+        {/* Recruitment settings (Phase 1 of the HR Automation Engine, 2026-11-28): gated by `recruitment.settings` */}
+        <Route path="/hr/recruitment/settings">
+          {() => <ProtectedRoute component={RecruitmentSettings} allowedRoles={["hr"]} />}
+        </Route>
+        {/* Staff Onboarding (Phase 2, 2026-11-28): /hr/recruitment/onboarding/<tab> and /candidates/<id>/<tab>, gated by
+          `recruitment.onboarding` (its parts follow it until set); the component picks the page from the path */}
+        <Route path="/hr/recruitment/onboarding/*?">
+          {() => <ProtectedRoute component={StaffOnboarding} allowedRoles={["hr"]} />}
+        </Route>
+        {/* Recruitment & Workforce (Phase 4, 2026-11-30): /requirements/<tab> and /<id>/<tab>, /openings/<tab> and the
+          editor, /applicants/<view> and /<id>/<tab>; gated by `recruitment` (its parts claim them once the tree has them) */}
+        <Route path="/hr/recruitment/requirements/*?">
+          {() => <ProtectedRoute component={HiringRequirements} allowedRoles={["hr"]} />}
+        </Route>
+        <Route path="/hr/recruitment/openings/*?">
+          {() => <ProtectedRoute component={JobOpenings} allowedRoles={["hr"]} />}
+        </Route>
+        <Route path="/hr/recruitment/applicants/*?">
+          {() => <ProtectedRoute component={RecruitmentApplicants} allowedRoles={["hr"]} />}
+        </Route>
+        {/* Staff Offboarding (Phase 3, 2026-11-28): /hr/resignation/<tab> and /requests/<id>/<tab>, gated by
+          `recruitment.resignations` (its parts follow it until set); the component picks the page from the path */}
+        <Route path="/hr/resignation/*?">
+          {() => <ProtectedRoute component={StaffOffboarding} allowedRoles={["hr"]} />}
+        </Route>
+        {/* Company Vehicle (2026-11-28): /hr/vehicles/<tab> and /fleet/<id>/<tab>, gated by `vehicles` (its tabs follow
+          it until set); the component picks the page from the path */}
+        <Route path="/hr/vehicles/*?">
+          {() => <ProtectedRoute component={CompanyVehicles} allowedRoles={["hr"]} />}
         </Route>
 
         {/* ── Employee Routes ───────────────────────────────────── */}

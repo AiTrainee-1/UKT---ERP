@@ -67,6 +67,11 @@ API_ALLOWLIST: tuple[tuple[str, str], ...] = (
     (r"shared/[^/]+", "Endpoint Sharing's public call: its own API key, never an HR token"),
     (r"(outpass|visitor)/gate/.*", "the gate QR pages: no login"),
     (r"gate-monitor/.*", "the gate monitor: its own sign-in and the gate's session (require_gate_device), never HR"),
+    (
+        r"vehicle-portal/(login|me|logout)",
+        "the Company Vehicle portal: its own sign-in and the login's session (require_vehicle_portal), never HR",
+    ),
+    (r"vehicle-portal-accounts(/.*)?", "Account Management -> Vehicle portal logins: require_super_admin"),
     (r"connector/.*", "the factory Site Connector program: its own key"),
     (r"co-portal/.*", "the CO portal: its own portal key"),
     (r"my/.*", "employee tokens (mobile app, employee portal)"),
@@ -88,7 +93,30 @@ API_ALLOWLIST: tuple[tuple[str, str], ...] = (
     (r"pf-esi-settings", "read by the payroll screens; only the Super Admin changes it (checked in the view)"),
     (r"support-contact", "the HR contact on the sign-in screens: no login"),
     (r"auditor-review/[^/]+(/.*)?", "the Auditor Review Portal: no login, the e-mailed expiring token is the key"),
+    (
+        r"portal/[^/]+/[^/]+(/(otp|verify|logout))?",
+        "the HR Automation portals (onboarding, offboarding, exit clearance): no login, the e-mailed expiring link and a "
+        "one-time code are the key",
+    ),
+    (
+        r"portal/onboarding/[^/]+/(state|submit|language|sections/[^/]+|documents/[^/]+(/file)?|letters/\d+/(pdf|acknowledge))",
+        "the Staff Onboarding candidate portal: no login, the e-mailed link and the one-time code session are the key",
+    ),
+    (
+        r"portal/offboarding/[^/]+/(state|handover|interview|contact|query|withdrawal|documents/\d+/pdf)",
+        "the Staff Offboarding exit portal: no login, the e-mailed link and the one-time code session are the key",
+    ),
+    (
+        r"portal/(exit-clearance|exit_clearance|settlement-review|settlement_review)/[^/]+/(state|decide)",
+        "a department's exit clearance / an external settlement reviewer: no login, the e-mailed link and the one-time "
+        "code session are the key",
+    ),
     (r"mobile-app/latest-version", "the app's update check: no login"),
+    (
+        r"careers(/[^/]+(/apply)?)?",
+        "the public careers page (Recruitment & Workforce, 2026-11-30): its openings, the company logo and the application "
+        "form - no login, throttled per address",
+    ),
     (r"theme-settings(/update)?", "the portal's colours: ungated before 2026-11-11 (permission-inventory.md, Gaps)"),
 )
 
@@ -125,11 +153,43 @@ NEW_SINCE_SNAPSHOT: tuple[tuple[str, str], ...] = (
     (r"settlement-automation(/.*)?", "settlement"),
     # Settings -> Settlement (the method and the e-mail addresses), 2026-11-26: follows Settings until a role sets it
     (r"settlement-settings", "settings"),
+    # the HR Automation engine (Recruitment -> Emails & letters, Recruitment -> Settings), 2026-11-28: follows Recruitment
+    # until a role sets it
+    (r"hr-automation(/.*)?", "recruitment"),
+    # Staff Onboarding (Recruitment -> Staff Onboarding; its settings are Recruitment -> Settings), 2026-11-28: follows
+    # Recruitment until a role sets it
+    (r"onboarding(/.*)?", "recruitment"),
+    # Staff Offboarding (Recruitment -> Resignations, now /hr/resignation with its tabs; its settings are Recruitment ->
+    # Settings), 2026-11-28: follows the Resignations page until a role sets it
+    (r"offboarding/settings", "recruitment"),  # Recruitment -> Settings -> Offboarding (recruitment.settings)
+    (r"offboarding(/.*)?", "recruitment.resignations"),
+    # Company Vehicle (a page of the Recruitment section, api/vehicles/), 2026-11-28: follows Recruitment until a role
+    # sets it
+    (r"vehicles(/.*)?", "recruitment"),
+)
+
+
+# API paths added after the snapshot UNDER a prefix the old map already had, that deliberately belong to one of the old
+# module's own parts (so the plain prefix rule of 2026-11-10 is not what they would have had): compared as if the old map
+# had given them to that part. Every line must match a real path the old map resolves (to the prefix's module) and the
+# new map resolves to exactly this part. (pattern, old part)
+NEW_UNDER_OLD_PREFIX: tuple[tuple[str, str], ...] = (
+    # the Interviews page's schedule (Recruitment & Workforce, 2026-11-30): list, feedback / status, the invitation again.
+    # The old map knew only "recruitment" for it; it is the Interviews page's (recruitment.interviews), so a role with the
+    # Interviews page and not the Applicants page can use its Schedule tab.
+    (r"recruitment/interviews(/.*)?", "recruitment.interviews"),
 )
 
 
 def new_since_snapshot(path: str) -> str | None:
     for pattern, module in NEW_SINCE_SNAPSHOT:
+        if re.fullmatch(pattern, path):
+            return module
+    return None
+
+
+def new_under_old_prefix(path: str) -> str | None:
+    for pattern, module in NEW_UNDER_OLD_PREFIX:
         if re.fullmatch(pattern, path):
             return module
     return None
@@ -242,7 +302,11 @@ class TreeShape(SimpleTestCase):
         self.assertGreater(len(all_module_keys()), 300)
         # 28: Birthday Compensation (HR's step after the Department Head's), 2026-11-25
         # 29: Compensation days on a chosen date (HR's step after the Department Head's), 2026-11-28
-        self.assertEqual(len(hr_access.APPROVAL_KINDS), 29)
+        # 30: Staff Onboarding's Insert into HRMS (onboarding_insert), 2026-11-28
+        # 33: Staff Offboarding's Confirm employee separation, Approve full & final settlements and Read exit interview
+        #     answers (separation_confirm, settlement_approve, exit_feedback_view), 2026-11-28
+        # 34: Recruitment & Workforce's Approve hiring requirements (requisition_approve), 2026-11-30
+        self.assertEqual(len(hr_access.APPROVAL_KINDS), 34)
 
 
 # ───────────────────────────── nothing missed ─────────────────────────────
@@ -290,9 +354,68 @@ class Completeness(SimpleTestCase):
             "outpass/in-out/7": "outpass_visitors.outpass.in_out",
             "visitor/visits/7/check-out": "outpass_visitors.visitors",
             "tea-break/records/summary": "outpass_visitors.tea_break.records",
+            "hr-automation/emails/7/resend": "recruitment.communication",
+            "hr-automation/letter-templates/7/preview": "recruitment.communication",
+            "hr-automation/settings": "recruitment.settings",
+            "onboarding/overview": "recruitment.onboarding",
+            "onboarding/candidates/7": "recruitment.onboarding.candidates",
+            "onboarding/candidates/7/employment": "recruitment.onboarding.candidates",
+            "onboarding/candidates/7/review": "recruitment.onboarding.verification",
+            "onboarding/candidates/7/reveal": "recruitment.onboarding.verification",
+            "onboarding/candidates/7/documents/7/file": "recruitment.onboarding.verification",
+            "onboarding/candidates/7/letters/7/revoke": "recruitment.onboarding.letters",
+            "onboarding/candidates/7/insert": "recruitment.onboarding.approval",
+            "onboarding/history": "recruitment.onboarding.history",
+            "onboarding/settings": "recruitment.settings",
+            "vehicles": "vehicles.fleet",
+            "vehicles/7": "vehicles.fleet",
+            "vehicles/7/status": "vehicles.fleet",
+            "vehicles/7/photo": "vehicles.fleet",
+            "vehicles/dashboard": "vehicles.dashboard",
+            "vehicles/lookups": "vehicles",
+            "vehicles/people": "vehicles",
+            "vehicles/activity": "vehicles",
+            "vehicles/7/permanent": "vehicles.assignments",
+            "vehicles/7/permanent/end": "vehicles.assignments",
+            "vehicles/permanent": "vehicles.assignments",
+            "vehicles/trips/7/return": "vehicles.assignments",
+            "vehicles/availability": "vehicles.assignments",
+            "vehicles/service/7/invoice": "vehicles.service",
+            "vehicles/drivers/7/photo": "vehicles.drivers",
+            "vehicles/reports/daily_usage/export": "vehicles.reports",
+            "vehicles/categories/7": "vehicles.settings",
+            "vehicles/settings": "vehicles.settings",
+            # Recruitment & Workforce (2026-11-30): new keys under recruitment (they follow it until a role sets them)
+            "recruitment/workforce/headcount": "recruitment.headcount",
+            "recruitment/workforce/headcount/history": "recruitment.headcount",
+            "recruitment/requisitions": "recruitment.requisitions",
+            "recruitment/requisitions/7/decision": "recruitment.requisitions",
+            "recruitment/requisitions/suggestions": "recruitment.requisitions",
+            "recruitment/openings/7/publish": "recruitment.openings",
+            "recruitment/applicants/7/start-onboarding": "recruitment.applicants",
+            "recruitment/applicants/7/interviews": "recruitment.applicants",
+            "recruitment/interviews": "recruitment.interviews",
+            "recruitment/interviews/7": "recruitment.interviews",
+            "recruitment/interviews/7/send-invite": "recruitment.interviews",
+            "recruitment/settings": "recruitment.settings",
+            "recruitment/resume-screening/candidates/7/rescreen": "recruitment.resume_screening",
+            "recruitment/resume-screening/ai-status": "recruitment.resume_screening",
+            "recruitment/department-headcount": "recruitment.required_roles",
         }
         for path, key in cases.items():
             self.assertEqual(resolve_module(path), key, path)
+
+    def test_the_paths_new_under_an_old_prefix_are_honest(self):
+        """Each NEW_UNDER_OLD_PREFIX line matches a real path the old map gave to the prefix's module and the new map gives
+        to exactly the named part, which is an old key."""
+        paths = api_paths()
+        for pattern, module in NEW_UNDER_OLD_PREFIX:
+            hits = [p for p in paths if re.fullmatch(pattern, p)]
+            self.assertTrue(hits, f"stale NEW_UNDER_OLD_PREFIX line: {pattern}")
+            self.assertIn(module, old.old_all_module_keys(), pattern)
+            for p in hits:
+                self.assertIsNotNone(old.old_resolve_module(p), p)
+                self.assertEqual(resolve_module(p), module, p)
 
     def test_the_paths_new_since_the_snapshot_are_honest(self):
         """Each NEW_SINCE_SNAPSHOT line matches a real path the old map did not know and the new one maps."""
@@ -319,7 +442,8 @@ class BackwardCompatibility(SimpleTestCase):
 
     def assert_same_levels(self, old_perms: dict, new_perms: dict, label: str):
         for path in self.paths:
-            old_key, new_key = old.old_resolve_module(path) or new_since_snapshot(path), resolve_module(path)
+            old_key = new_under_old_prefix(path) or old.old_resolve_module(path) or new_since_snapshot(path)
+            new_key = resolve_module(path)
             self.assertEqual(old_key is None, new_key is None, f"{label}: {path} gated before={old_key} now={new_key}")
             if old_key is None:
                 continue

@@ -1404,14 +1404,198 @@ RECRUITMENT = N(
         routes=["/hr/recruitment/dashboard"],
         api=["recruitment/dashboard"],
     ),
+    # Staff Onboarding (Phase 2, 2026-11-28, api/onboarding/): a selected staff candidate from registration to Insert into
+    # HRMS. Insert also needs the approval right onboarding_insert (hr_access.APPROVAL_KINDS).
+    N(
+        "recruitment.onboarding",
+        "Staff Onboarding",
+        "page",
+        "Selected staff candidates from registration to Insert into HRMS: portal, verification, letters, approval.",
+        N(
+            "recruitment.onboarding.candidates",
+            "Candidates",
+            "tab",
+            "Register and manage candidates: details, employment configuration, salary confirmation and tasks.",
+            routes=["/hr/recruitment/onboarding/candidates"],
+            api=["onboarding/candidates"],
+        ),
+        N(
+            "recruitment.onboarding.verification",
+            "Verification",
+            "tab",
+            "Verify sections and documents, send corrections, ask for documents, view the masked numbers in full.",
+            routes=["/hr/recruitment/onboarding/verification"],
+            apiPatterns=[
+                r"onboarding/candidates/\d+/(review|request-corrections|request-document|reveal)",
+                r"onboarding/candidates/\d+/documents/\d+/file",
+            ],
+        ),
+        N(
+            "recruitment.onboarding.letters",
+            "Company letters",
+            "tab",
+            "Issue, send and revoke the candidates' company letters.",
+            routes=["/hr/recruitment/onboarding/letters"],
+            apiPatterns=[r"onboarding/candidates/\d+/letters(/\d+/revoke)?"],
+        ),
+        N(
+            "recruitment.onboarding.approval",
+            "Final approval",
+            "tab",
+            "Confirm joining, the final checklist and Insert into HRMS (inserting also needs its approval right).",
+            routes=["/hr/recruitment/onboarding/approval"],
+            apiPatterns=[r"onboarding/candidates/\d+/(confirm-joining|validation|insert)"],
+        ),
+        N(
+            "recruitment.onboarding.email",
+            "Email automation",
+            "tab",
+            "The onboarding emails: switches, queue and log (their data is Emails & letters').",
+            routes=["/hr/recruitment/onboarding/email"],
+        ),
+        N(
+            "recruitment.onboarding.history",
+            "History",
+            "tab",
+            "Inserted, cancelled and did-not-join candidates.",
+            routes=["/hr/recruitment/onboarding/history"],
+            api=["onboarding/history"],
+        ),
+        routes=["/hr/recruitment/onboarding"],
+        api=["onboarding"],
+    ),
     N("recruitment.new_joinees", "New Joinees", "page", "Who joined in the last 30 days, and their offer letters."),
-    N("recruitment.resignations", "Resignations", "page", "Resignations and their letters."),
+    # Staff Resignation & Offboarding (Phase 3, 2026-11-28, api/offboarding/): the Resignations page is now /hr/resignation
+    # with one tab row (the old /hr/recruitment/resignations redirects there; its API recruitment/resignations stays on this
+    # key in permission_registry). Confirm Employee Separation needs the approval right separation_confirm, a settlement
+    # chain step settlement_approve, reading exit interview answers exit_feedback_view (hr_access.APPROVAL_KINDS).
+    N(
+        "recruitment.resignations",
+        "Resignations",
+        "page",
+        "Resignations and the whole exit: approvals, notice period, clearance, exit interview, settlement, documents.",
+        N(
+            "recruitment.resignations.requests",
+            "Requests",
+            "tab",
+            "The resignations, HR's approve / reject, management's decision, offline registration and withdrawals.",
+            routes=["/hr/resignation/requests"],
+            apiPatterns=[r"offboarding/requests/\d+/(decision|md-decision|withdrawal)"],
+        ),
+        N(
+            "recruitment.resignations.notice",
+            "Notice period",
+            "tab",
+            "Last working days, early release, notice waivers and the handover.",
+            routes=["/hr/resignation/notice-period"],
+            apiPatterns=[r"offboarding/requests/\d+/(lwd|early-release|notice-waiver|handover)"],
+        ),
+        N(
+            "recruitment.resignations.clearance",
+            "Clearance",
+            "tab",
+            "Department clearances: create, send, resend links and record a department's answer on its behalf.",
+            routes=["/hr/resignation/clearance"],
+            apiPatterns=[r"offboarding/requests/\d+/clearance(/\d+(/resend|/file)?)?"],
+        ),
+        N(
+            "recruitment.resignations.interview",
+            "Exit interview",
+            "tab",
+            "Who submitted the exit interview and the aggregate analytics (the answers need their approval right).",
+            routes=["/hr/resignation/exit-interview"],
+            api=["offboarding/analytics"],
+            apiPatterns=[r"offboarding/requests/\d+/interview"],
+        ),
+        N(
+            "recruitment.resignations.settlement",
+            "Settlement",
+            "tab",
+            "The full & final settlement: prepare, edit, the approval chain, payment and the bank file (salary access "
+            "needed for the figures).",
+            routes=["/hr/resignation/settlement"],
+            apiPatterns=[r"offboarding/requests/\d+/settlement(/(prepare|items|advance|paid|bank-file))?"],
+        ),
+        N(
+            "recruitment.resignations.documents",
+            "Exit documents",
+            "tab",
+            "Issue and track the exit letters and send a new exit portal link.",
+            routes=["/hr/resignation/documents"],
+            apiPatterns=[r"offboarding/requests/\d+/(letters(/\d+/pdf)?|portal-link|evidence)"],
+        ),
+        N(
+            "recruitment.resignations.approval",
+            "Final approval",
+            "tab",
+            "The separation checklist, Confirm Employee Separation (also needs its approval right), completion and the "
+            "follow-up tasks.",
+            routes=["/hr/resignation/approvals"],
+            apiPatterns=[r"offboarding/requests/\d+/(separation(/validation)?|complete|tasks/\d+)"],
+        ),
+        N(
+            "recruitment.resignations.email",
+            "Email automation",
+            "tab",
+            "The offboarding emails: switches, queue and log (their data is Emails & letters').",
+            routes=["/hr/resignation/email-automation"],
+        ),
+        N(
+            "recruitment.resignations.history",
+            "History",
+            "tab",
+            "Separated, completed, rejected and withdrawn resignations.",
+            routes=["/hr/resignation/history"],
+            api=["offboarding/history"],
+        ),
+        routes=["/hr/resignation"],
+        api=["offboarding"],
+    ),
     N("recruitment.required_roles", "Required Roles", "page", "How many people each department needs."),
+    # Recruitment & Workforce (Phase 4, 2026-11-30, api/recruitment_plus/): headcount planning (the Required Roles page's
+    # figures), hiring requirements (approving one also needs the approval right requisition_approve), job openings,
+    # applicants and their interview rounds. All follow Recruitment until a role sets them (every existing role keeps
+    # exactly its access). The public careers page (/api/careers) needs no login.
+    N(
+        "recruitment.headcount",
+        "Headcount planning",
+        "feature",
+        "Sanctioned headcount per department and designation with active, joining, leaving, open and the gap (the "
+        "Required Roles page's figures; View reads, Edit changes the sanctioned figures).",
+        api=["recruitment/workforce"],
+    ),
+    N(
+        "recruitment.requisitions",
+        "Hiring Requirements",
+        "page",
+        "Raise, approve and track hiring requirements (approving also needs its approval right).",
+        routes=["/hr/recruitment/requirements"],
+        api=["recruitment/requisitions"],
+    ),
+    N(
+        "recruitment.openings",
+        "Job Openings",
+        "page",
+        "Create, publish, pause and close job openings and their careers page.",
+        routes=["/hr/recruitment/openings"],
+        api=["recruitment/openings"],
+    ),
+    N(
+        "recruitment.applicants",
+        "Applicants",
+        "page",
+        "The applicants of the job openings: board, profile, resume, AI screening, scheduling interviews, stages, Start "
+        "onboarding (also needs Staff Onboarding -> Candidates).",
+        routes=["/hr/recruitment/applicants"],
+        api=["recruitment/applicants"],
+    ),
     N(
         "recruitment.interviews",
         "Interviews",
         "page",
-        "Job postings and applicants (their data is the Recruitment section's).",
+        "Job postings and applicants (their data is the Recruitment section's), and the interview schedule: feedback, "
+        "complete / cancel, the invitation again (Recruitment & Workforce, 2026-11-30).",
+        api=["recruitment/interviews"],
     ),
     N(
         "recruitment.resume_screening",
@@ -1488,6 +1672,98 @@ RECRUITMENT = N(
             apiPatterns=[r"recruitment/employee-documents/\d+"],
         ),
     ),
+    # The shared HR Automation engine (2026-11-28, api/hr_automation/): Compose / Resend on every recruitment page, the
+    # email log and queue, letter templates and issued letters. View reads; Edit sends, resends and edits templates.
+    N(
+        "recruitment.communication",
+        "Emails & letters",
+        "feature",
+        "Compose, preview and resend emails, the email log and queue, letter templates and issued letters "
+        "(View reads, Edit sends and edits).",
+        api=["hr-automation"],
+    ),
+    N(
+        "recruitment.settings",
+        "Settings",
+        "page",
+        "Recruitment settings: letter templates, email templates, automation (queue, sending hours, portal links), "
+        "onboarding (timelines, documents, letters), offboarding (notice, clearance, settlement, letters), recruitment "
+        "(MD step, careers page, AI screening, interviews) and the email log.",
+        routes=["/hr/recruitment/settings"],
+        api=["hr-automation/settings", "onboarding/settings", "offboarding/settings", "recruitment/settings"],
+    ),
+)
+
+# Company Vehicle (owner 2026-11-28, api/vehicles/): an independent module in the Recruitment section of the sidebar, a
+# sibling of Recruitment, one page with a tab row (/hr/vehicles/<tab>). View reads, Edit changes. Until a role sets it, it
+# follows Recruitment (every existing role keeps exactly its access on everything it could reach before). The page's own
+# key guards what every tab reads: lookups (pickers, filters), people (the employee picker) and the activity history.
+VEHICLES = N(
+    "vehicles",
+    "Company Vehicle",
+    "page",
+    "The company's vehicles: which are available or in use, who has them (temporarily or permanently), service and "
+    "maintenance, drivers, reports and settings.",
+    N(
+        "vehicles.dashboard",
+        "Dashboard",
+        "tab",
+        "The live board: counts, every vehicle as a card, today's timeline, charts and alerts.",
+        routes=["/hr/vehicles/dashboard"],
+        api=["vehicles/dashboard"],
+    ),
+    N(
+        "vehicles.fleet",
+        "Vehicles",
+        "tab",
+        "The vehicle list and each vehicle's profile: add, edit, photo, status (service, maintenance, inactive, retire).",
+        routes=["/hr/vehicles/fleet"],
+        apiPatterns=[r"vehicles", r"vehicles/\d+", r"vehicles/\d+/(status|photo)"],
+    ),
+    N(
+        "vehicles.assignments",
+        "Assignments",
+        "tab",
+        "Temporary trips (book, return, extend, cancel; free vehicles for a time) and permanent assignments.",
+        routes=["/hr/vehicles/assignments"],
+        api=["vehicles/trips", "vehicles/availability", "vehicles/permanent"],
+        apiPatterns=[r"vehicles/\d+/permanent(/end)?"],
+    ),
+    N(
+        "vehicles.service",
+        "Service & maintenance",
+        "tab",
+        "Service, maintenance, repair, accident and inspection records with costs and invoices; service due.",
+        routes=["/hr/vehicles/service"],
+        api=["vehicles/service"],
+    ),
+    N(
+        "vehicles.drivers",
+        "Drivers",
+        "tab",
+        "The drivers (employees or external) and their driving licences.",
+        routes=["/hr/vehicles/drivers"],
+        api=["vehicles/drivers"],
+    ),
+    N(
+        "vehicles.reports",
+        "Reports",
+        "tab",
+        "Availability, usage, assignment, service and expense reports with Excel and PDF.",
+        routes=["/hr/vehicles/reports"],
+        api=["vehicles/reports"],
+    ),
+    N(
+        "vehicles.settings",
+        "Settings",
+        "tab",
+        "Vehicle categories, assignment rules, alert days, service intervals and the overdue email.",
+        routes=["/hr/vehicles/settings"],
+        api=["vehicles/settings", "vehicles/categories"],
+    ),
+    routes=["/hr/vehicles"],
+    api=["vehicles"],
+    inherits="recruitment",
 )
 
 # ───────────────────────────── Administration ─────────────────────────────
@@ -1508,6 +1784,14 @@ ACCOUNT_MANAGEMENT = N(
     ),
     N("account_management.hr_manager", "HR Manager", "tab", "HR Manager logins.", locked=SUPER_ADMIN_ONLY),
     N("account_management.hr_assistant", "HR Assistant", "tab", "HR Assistant logins.", locked=SUPER_ADMIN_ONLY),
+    # the Company Vehicle portal's logins (/vehicle-login; api/vehicle_portal/admin_views.py, require_super_admin)
+    N(
+        "account_management.vehicle_logins",
+        "Vehicle portal logins",
+        "tab",
+        "The logins of the Company Vehicle portal and what each may do there.",
+        locked=SUPER_ADMIN_ONLY,
+    ),
     N(
         "account_management.master",
         "Master",
@@ -2135,7 +2419,7 @@ GROUPS: list[dict] = [
             REPORTS,
         ],
     },
-    {"id": "recruitment", "label": "Recruitment", "children": [RECRUITMENT]},
+    {"id": "recruitment", "label": "Recruitment", "children": [RECRUITMENT, VEHICLES]},
     {
         "id": "administration",
         "label": "Administration",

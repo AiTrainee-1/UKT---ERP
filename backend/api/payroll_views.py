@@ -959,6 +959,11 @@ def _generate_staff_payroll(emp: Employee, month: int, year: int, settings=None,
             "deductionPerDay": float(getattr(_settings, "early_out_penalty_deduction", 0) or 0),
             "measuredFrom": getattr(_settings, "early_out_penalty_from", "shift_end") or "shift_end",
             "inLatePool": bool(getattr(_settings, "early_out_penalty_in_late_pool", False)),
+            # before this time the early exit is a Half Day instead (2026-11-30; "" = that rule is off)
+            "halfDayBefore": (
+                _settings.early_out_half_day_before.strftime("%H:%M")
+                if getattr(_settings, "early_out_half_day_before", None) else ""
+            ),
             "inPaidDays": True,
         },
         # HR's Excess / Detection of the month (payroll_excess.py): their net is the payroll's bonus, inside netSalary
@@ -2404,6 +2409,11 @@ def _ps_response(ps) -> dict:
         "earlyOutPenaltyDeduction": float(ps.early_out_penalty_deduction),
         "earlyOutPenaltyFrom": ps.early_out_penalty_from or "shift_end",
         "earlyOutPenaltyInLatePool": bool(ps.early_out_penalty_in_late_pool),
+        # Early exit = Half Day (staff, company-wide, 2026-11-30): a last punch before this time (and before the shift end)
+        # makes the day a Half Day instead of a Penalty Early Out (attendance_final.early_out_half_day_check). "" = off.
+        "earlyOutHalfDayBefore": (
+            ps.early_out_half_day_before.strftime("%H:%M") if ps.early_out_half_day_before else ""
+        ),
         # Half-Day Detection
         # The first-half limit is per shift now (shift start + grace + the windows below); this fixed time is
         # retired but still returned for older clients and for employees with no shift.
@@ -2485,6 +2495,7 @@ COMPANY_WIDE_RULE_KEYS: tuple[str, ...] = (
     "earlyOutPenaltyDeduction",
     "earlyOutPenaltyFrom",
     "earlyOutPenaltyInLatePool",
+    "earlyOutHalfDayBefore",
     "halfDayFirstHalfEndTime",
     "halfDaySecondHalfStartTime",
     "permissionMonthlyCap",
@@ -2528,6 +2539,7 @@ FIELD_GROUPS: dict[str, tuple[str, ...]] = {
     "earlyOutPenaltyDeduction": ("settings.attendance.staff",),
     "earlyOutPenaltyFrom": ("settings.attendance.staff",),
     "earlyOutPenaltyInLatePool": ("settings.attendance.staff",),
+    "earlyOutHalfDayBefore": ("settings.attendance.staff",),
     "halfDayFirstHalfEndTime": ("settings.attendance.staff",),
     "halfDaySecondHalfStartTime": ("settings.attendance.staff",),
     "arrivalLateWindowMinutes": ("settings.attendance.staff",),
@@ -2994,6 +3006,16 @@ def payroll_settings_view(request: Request) -> Response:
         if data["earlyOutPenaltyFrom"] not in ("shift_end", "deadline"):
             return _error("Penalty Early Out must be measured from 'shift_end' or 'deadline'")
         ps.early_out_penalty_from = data["earlyOutPenaltyFrom"]
+    if "earlyOutHalfDayBefore" in data:
+        # Early exit = Half Day: an HH:MM clock time, or empty / null to switch the rule off.
+        raw = data["earlyOutHalfDayBefore"]
+        if raw is None or str(raw).strip() == "":
+            ps.early_out_half_day_before = None
+        else:
+            match = re.fullmatch(r"(\d{1,2}):(\d{2})(?::00)?", str(raw).strip())
+            if not match or not (0 <= int(match.group(1)) <= 23 and 0 <= int(match.group(2)) <= 59):
+                return _error("Half Day for leaving early: the time must be a valid HH:MM clock time, or empty for off")
+            ps.early_out_half_day_before = time(int(match.group(1)), int(match.group(2)))
     for key, attr, label in (
         ("earlyOutPenaltyEnabled", "early_out_penalty_enabled", "Penalty Early Out"),
         ("earlyOutPenaltyInLatePool", "early_out_penalty_in_late_pool", "Counting a Penalty Early Out in the late pool"),

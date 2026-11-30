@@ -50,4 +50,13 @@ def purge_expired_screening_documents() -> dict:
     if purged:
         logger.info("Screening document retention: purged %d expired resume(s)", purged)
 
-    return {"purged": purged, "cutoff": cutoff.isoformat()}
+    result = {"purged": purged, "cutoff": cutoff.isoformat()}
+    # Recruitment & Workforce (2026-11-30): rejected / withdrawn applicants' resumes after Recruitment settings'
+    # applicant_retention_days (default 180), in the same daily job
+    try:
+        from .recruitment_plus.applicants import purge_old_resumes
+
+        result["applicants"] = purge_old_resumes()
+    except Exception as exc:
+        logger.error("Applicant resume retention failed: %s", exc)
+    return result

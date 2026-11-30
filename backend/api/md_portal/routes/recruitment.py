@@ -12,11 +12,21 @@ analytics/recruitment.py and returns its envelope.
   GET sources       which pipeline candidates entered through
   GET resignations/<id>  one resignation in full: dates, notice, every approval step with its remark, the reason's
                          group (never its words)
+
+Recruitment & Workforce (2026-11-30, api/recruitment_plus/): hiring requirements waiting for the MD (Settings ->
+Recruitment require_md_requisition). The rules are recruitment_plus/requisitions.md_decide.
+  GET  requisitions                 {requireMdRequisition, items: [...]} the requirements in the MD's review
+  POST requisitions/<id>/decide     {decision: approve | reject, comment (required to reject)} -> {item, decision}
 """
 
 from django.urls import path
+from rest_framework.decorators import api_view
 from rest_framework.exceptions import NotFound
+from rest_framework.request import Request
+from rest_framework.response import Response
 
+from ...audit_utils import log_action
+from ...auth import require_md
 from ..analytics import recruitment as recruitment_analytics
 from ..common import MdParamError, md_get, request_params, resolve_period, resolve_scope
 
@@ -94,7 +104,83 @@ def resignation(request, resignation_id: int):
     return found
 
 
+def _md_name(request: Request) -> str:
+    md = getattr(request, "md_user", None)
+    return (getattr(md, "full_name", "") or getattr(md, "username", "") or "MD") if md else "MD"
+
+
+def requisition_item(r) -> dict:
+    """A hiring requirement as the MD's list shows it (the MD sees the salary range)."""
+    from ...recruitment_plus import constants as C
+    from ...recruitment_plus import headcount
+    from ...recruitment_plus import requisitions as req
+
+    base = req.row(r, None, salary=True)
+    res = base["replacementFor"]
+    figures = headcount.department_figures(r.department_id) if r.department_id else None
+    return {
+        **base,
+        "department": r.department.name if r.department_id else None,
+        "designation": r.designation.title if r.designation_id else None,
+        "branch": r.branch.name if r.branch_id else None,
+        "replacementFor": {"name": res["employeeName"], "code": res["employeeCode"], "id": res["id"]} if res else None,
+        "approvalTrail": [
+            {
+                "role": s.get("role"),
+                "decision": s.get("decision"),
+                "by": s.get("by"),
+                "at": s.get("at"),
+                "comment": s.get("comment") or None,
+                "step": s.get("step"),
+            }
+            for s in (r.approval_trail or [])
+        ],  # fmt: skip
+        "statusLabel": C.REQ_STATUS_LABEL.get(r.status, r.status),
+        "headcount": {k: figures[k] for k in ("sanctioned", "active", "gap")} if figures else None,
+    }
+
+
+@md_get
+def requisitions(request):
+    from ...recruitment_plus import config
+    from ...recruitment_plus import requisitions as req
+
+    qs = req.scoped(None).filter(status="md_review", md_status="pending").order_by("submitted_at", "id")
+    return {
+        "requireMdRequisition": bool(config.peek().require_md_requisition),
+        "items": [requisition_item(r) for r in qs],
+    }
+
+
+@api_view(["POST"])
+@require_md
+def requisition_decide(request: Request, pk: int) -> Response:
+    from ...hr_automation.errors import HrAutomationError
+    from ...recruitment_plus import requisitions as req
+
+    r = req.scoped(None).filter(pk=pk).first()
+    if r is None:
+        return Response({"error": "Hiring requirement not found.", "code": "not_found"}, status=404)
+    data = request.data if isinstance(request.data, dict) else {}
+    try:
+        req.md_decide(r, data, actor_name=f"{_md_name(request)} (MD)", request=request)
+    except HrAutomationError as exc:
+        return Response({"error": exc.message, "code": exc.code, **exc.extra}, status=exc.status)
+    r = req.scoped(None).get(pk=pk)
+    log_action(
+        request,
+        "approve" if r.md_status == "approved" else "reject",
+        "md_approvals",
+        record_id=r.pk,
+        description=f"{_md_name(request)} (MD) {r.md_status} the hiring requirement {r.ref_no}",
+        new_values={"requisitionId": r.pk, "decision": r.md_status, "comment": r.md_comment},
+    )
+    return Response({"item": requisition_item(r), "decision": r.md_status})
+
+
 urlpatterns = [
+    path("requisitions", requisitions),
+    path("requisitions/<int:pk>/decide", requisition_decide),
     path("summary", summary),
     path("attention", attention),
     path("funnel", funnel),

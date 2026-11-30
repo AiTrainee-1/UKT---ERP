@@ -47,6 +47,10 @@ export const SHELL_FIXTURES: Fixtures = {
   },
   // the sidebar's HOD sub-menu (none by default: a page test that wants heads gives its own)
   "/api/md/approvals/hods": { hods: [], mdDepartments: [{ id: 44, name: "MD", branch: "Head Office" }] },
+  // the HOD Approvals page's way to the resignations waiting for management (management approval off by default)
+  "/api/md/offboarding/waiting": { requireMdApproval: false, items: [] },
+  // ... and to the hiring requirements waiting for management (Settings -> Recruitment; off by default)
+  "/api/md/recruitment/requisitions": { requireMdRequisition: false, items: [] },
   // the sidebar's Settlement badge (nothing waiting by default)
   "/api/md/settlement/waiting": { method: "automation", count: 0, batches: [] },
   "/api/md/org": {

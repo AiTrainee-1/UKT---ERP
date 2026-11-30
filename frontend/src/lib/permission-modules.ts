@@ -175,6 +175,8 @@ const BASE_ROUTE_MODULE_MAP: Record<string, string> = {
   "/hr/recruitment/resume-screening": "recruitment.resume_screening",
   "/hr/recruitment/documents": "recruitment.documents",
   "/hr/interviews": "recruitment.interviews",
+  // "/hr/recruitment/settings" (Recruitment settings, 2026-11-28) comes from the tree: recruitment.settings claims it
+  // (listing it here as well would be "claimed twice"); until the tree has the node it follows "/hr/recruitment"
   "/hr/recruitment": "recruitment",
   "/hr/payroll": "payroll",
   "/hr/production-payroll": "production_payroll",

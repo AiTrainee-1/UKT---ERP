@@ -50,6 +50,8 @@ def _resignation_json(r: ResignationRequest, cfg: approval.Config | None = None)
         "employeeId": r.employee_id,
         "employeeName": f"{emp.first_name} {emp.last_name}".strip() if emp else None,
         "employeeCode": emp.employee_code if emp else None,
+        # added 2026-11-28 (HR's "Write an email" on Resignations pre-fills it; older readers ignore it)
+        "employeeEmail": (emp.email or None) if emp else None,
         "departmentId": emp.department_id if emp else None,
         "departmentName": dept_name,
         "reason": r.reason,
@@ -72,6 +74,16 @@ def _resignation_json(r: ResignationRequest, cfg: approval.Config | None = None)
         "createdAt": r.created_at.isoformat() if r.created_at else None,
         # Who the request waits for under the approval pipeline (approval_workflow.py) and how far it has got.
         "approval": approval.progress(WORKFLOW, r, cfg),
+        # added 2026-11-28 (Staff Offboarding, api/offboarding/; older readers ignore them): the reference, the exit
+        # stage, the notice period and its last working days. `status` keeps its meaning (approved = accepted).
+        "refNo": r.ref_no,
+        "source": r.source,
+        "offboardingStage": r.offboarding_stage,
+        "noticeDays": r.notice_days,
+        "requestedLastWorkingDate": r.requested_lwd.isoformat() if r.requested_lwd else None,
+        "computedLastWorkingDate": r.computed_lwd.isoformat() if r.computed_lwd else None,
+        "confirmedLastWorkingDate": r.confirmed_lwd.isoformat() if r.confirmed_lwd else None,
+        "separatedAt": r.separated_at.isoformat() if r.separated_at else None,
     }
 
 
@@ -127,14 +139,17 @@ def _notify_dept_heads(resignation: ResignationRequest) -> None:
 
 
 def resolve_resignation(
-    r: ResignationRequest, role: str, decision: str, actor_name: str, comment: str | None, hod_employee=None
+    r: ResignationRequest, role: str, decision: str, actor_name: str, comment: str | None, hod_employee=None,
+    request=None,
 ) -> approval.Outcome:
     """One decision by `role` ('hod' or 'hr') on a resignation, under the "resignation" pipeline (approval_workflow.py).
     Raises approval.ApprovalError when that role may not decide it now.
 
-    An intermediate approval only passes the request on. The FINAL approval makes the employee inactive (there is no
-    undo). Any rejection is final; HR may reject at any stage, even before the Department Head has decided, but may
-    only approve when it is HR's turn."""
+    An intermediate approval only passes the request on. The FINAL approval accepts the resignation (or, when Settings ->
+    Offboarding asks for it, sends it to management first): the notice period starts and the employee stays ACTIVE until
+    HR confirms the separation (owner decision 2026-11-28: it no longer deactivates anyone here; Staff Offboarding,
+    api/offboarding/). Any rejection is final; HR may reject at any stage, even before the Department Head has decided,
+    but may only approve when it is HR's turn."""
     outcome = approval.decide(WORKFLOW, r, role, decision, actor=actor_name, comment=comment)
     now = timezone.now()
     if role == approval.HOD:
@@ -155,10 +170,23 @@ def resolve_resignation(
         r.status = outcome.status
     r.save()
     who = approval.ROLE_PHRASE[role]
+    from .offboarding import services as offboarding
+
+    md_pending = False
     if outcome.final:
-        Employee.objects.filter(id=r.employee_id).update(status="inactive")
-        message = f"Your resignation has been approved by {who}. Your account has been deactivated."
+        # no deactivation here any more (owner 2026-11-28): only Confirm Employee Separation makes the employee inactive
+        # (`request`, additive 2026-11-28: the caller's request, so the links e-mailed now point at the right site)
+        md_pending = bool(offboarding.safe(offboarding.on_workflow_approved, r, actor_name, request))
+        if md_pending:
+            message = f"Your resignation has been approved by {who}. It now waits for management's confirmation."
+        else:
+            last = r.last_working_date.strftime("%d %B %Y") if r.last_working_date else "as agreed"
+            message = (
+                f"Your resignation has been accepted by {who}. Your last working day is {last}; your attendance, salary "
+                "and app continue as usual until then."
+            )
     elif outcome.rejected:
+        offboarding.safe(offboarding.on_rejected, r, actor_name)
         message = (
             "Your resignation request has been reviewed by HR and was not approved. Please contact HR for more information."
             if role == approval.HR
@@ -170,10 +198,13 @@ def resolve_resignation(
             f"It is now with {approval.phrase(outcome.waiting)} for final approval."
         )
     approval.stage_notice(r.employee_id, "resignation", message, outcome)
+    if outcome.kind == "advanced":
+        offboarding.safe(offboarding.on_advanced, r)  # the next approver's review request (Staff Offboarding)
     if outcome.kind == "advanced" and approval.HOD in outcome.waiting and role != approval.HOD:
         _notify_dept_heads(r)  # it has just reached the Department Head's step
-    if outcome.final or outcome.rejected:
-        # An approval that only passes the request on stays quiet until the final decision.
+    if (outcome.final and not md_pending) or outcome.rejected:
+        # An approval that only passes the request on stays quiet until the final decision (with management's step on,
+        # the employee hears when management decides: offboarding.services.md_decision).
         whatsapp_approvals.notify_decision(
             WORKFLOW, r, decision, approver=actor_name, role=approval.LEGACY_ROLE[role], comment=comment
         )
@@ -256,7 +287,20 @@ def recruitment_dashboard(request: Request) -> Response:
         .order_by("-created_at")[:10]
     )
 
+    # Recruitment & Workforce (2026-11-30, additive keys): workforce, requirements, openings, pipeline, sources,
+    # time-to-hire, interviews, upcoming joiners, suggestions. Never breaks the figures above.
+    try:
+        from .recruitment_plus import integration as recruitment_plus
+
+        extra = recruitment_plus.dashboard(request)
+    except Exception:
+        import logging
+
+        logging.getLogger(__name__).exception("Recruitment dashboard additions failed")
+        extra = {}
+
     return Response({
+        **extra,
         "totalStaffEmployees": total_staff,
         "totalDepartments": total_depts,
         "recentLeaves": recent_leaves,
@@ -311,9 +355,19 @@ def new_joinees(request: Request) -> Response:
         .defer("photo_url")
         .order_by("-join_date")
     )
+    rows = list(qs)
+    # Recruitment & Workforce (2026-11-30, additive): where the joiner came from (onboarding / applicant / opening /
+    # hiring requirement) when known
+    try:
+        from .recruitment_plus import integration as recruitment_plus
+
+        sources = recruitment_plus.joinee_sources([e.id for e in rows])
+    except Exception:
+        sources = {}
 
     return Response([
         {
+            "source": sources.get(e.id),
             "id": e.id,
             "employeeCode": e.employee_code,
             "name": f"{e.first_name} {e.last_name}".strip(),
@@ -326,7 +380,7 @@ def new_joinees(request: Request) -> Response:
             "joinDate": e.join_date,
             "photoUrl": photo_link(e.id, e.photo_ref, e.photo_digest),
         }
-        for e in qs
+        for e in rows
     ])
 
 
@@ -392,12 +446,24 @@ def _resignation_submit(request: Request) -> Response:
         status=approval.project_status(WORKFLOW, first),
         approval_trail=[],
     )
+    _start_offboarding(r, request)
     r = ResignationRequest.objects.select_related(
         "employee", "employee__department", "dept_head",
     ).get(pk=r.pk)
     if approval.HOD in first:
         _notify_dept_heads(r)
     return Response(_resignation_json(r), status=201)
+
+
+def _start_offboarding(r: ResignationRequest, request) -> None:
+    """Staff Offboarding (2026-11-28): the reference, the notice period and its last working day, the acknowledgement
+    and the review request. Never breaks the app's submission (offboarding.services.safe)."""
+    from .offboarding import services as offboarding
+
+    r = ResignationRequest.objects.select_related(
+        "employee__department", "employee__designation", "employee__branch"
+    ).get(pk=r.pk)
+    offboarding.safe(offboarding.on_submitted, r, request)
 
 
 # ── HR Final Action (approve/reject) ─────────────────────────────────────────
@@ -426,7 +492,7 @@ def resignation_action(request: Request, pk: int) -> Response:
 
     decision = "approved" if action == "approve" else "rejected"
     try:
-        resolve_resignation(r, approval.HR, decision, request.jwt_user.get("name", "HR"), hr_comment)
+        resolve_resignation(r, approval.HR, decision, request.jwt_user.get("name", "HR"), hr_comment, request=request)
     except approval.ApprovalError as exc:
         return approval.refusal(exc)
     hr_access.log_decision(request, WORKFLOW, r, decision)
@@ -504,7 +570,7 @@ def my_resignation(request: Request) -> Response:
         status=approval.project_status(WORKFLOW, first),
         approval_trail=[],
     )
-    r.refresh_from_db()
+    _start_offboarding(r, request)
     r = ResignationRequest.objects.select_related(
         "employee", "employee__department", "dept_head"
     ).get(pk=r.pk)
@@ -524,10 +590,10 @@ def manager_resignation_action(request: Request, pk: int) -> Response:
     m, refused = manager_from_token(request)
     if refused is not None:
         return refused
-    return hod_decide_resignation(m, pk, request.data, hod_display_name(m).strip())
+    return hod_decide_resignation(m, pk, request.data, hod_display_name(m).strip(), request=request)
 
 
-def hod_decide_resignation(m: DepartmentManager, pk: int, data, actor: str) -> Response:
+def hod_decide_resignation(m: DepartmentManager, pk: int, data, actor: str, request=None) -> Response:
     """One Department Head decision on a resignation ({"action": "approve"|"reject", "comment"}), recorded under
     `actor`. The request stays filed under this Department Head (dept_head = m.employee)."""
     from django.db.models import Q
@@ -563,7 +629,13 @@ def hod_decide_resignation(m: DepartmentManager, pk: int, data, actor: str) -> R
     dept_head_emp = m.employee
     try:
         resolve_resignation(
-            r, approval.HOD, "approved" if action == "approve" else "rejected", actor, comment, hod_employee=dept_head_emp
+            r,
+            approval.HOD,
+            "approved" if action == "approve" else "rejected",
+            actor,
+            comment,
+            hod_employee=dept_head_emp,
+            request=request,
         )
     except approval.ApprovalError as exc:
         return approval.refusal(exc)
@@ -774,6 +846,7 @@ def department_headcount(request: Request) -> Response:
     hc.required_count = int(request.data.get("requiredCount", 0))
     hc.notes = request.data.get("notes")
     hc.save()
+    _headcount_written(dept, hc, request)
 
     current = Employee.objects.filter(
         department=dept, employment_type="staff", status="active"
@@ -795,8 +868,23 @@ def department_headcount_detail(request: Request, pk: int) -> Response:
     if "notes" in request.data:
         hc.notes = request.data["notes"]
     hc.save()
+    _headcount_written(hc.department, hc, request)
 
     current = scope_to_branch(Employee.objects, request).filter(
         department=hc.department, employment_type="staff", status="active"
     ).count()
     return Response(_dept_headcount_json(hc.department, hc, current))
+
+
+def _headcount_written(dept, hc, request) -> None:
+    """Recruitment & Workforce (2026-11-30): a department that has headcount positions keeps one figure - its
+    department-level position follows what was written here (with a history line)."""
+    from .auth import get_hr_display_name
+    from .recruitment_plus import headcount
+
+    try:
+        headcount.legacy_written(dept, hc.required_count, hc.notes, get_hr_display_name(request))
+    except Exception:
+        import logging
+
+        logging.getLogger(__name__).exception("Headcount position sync failed for department %s", dept.pk)

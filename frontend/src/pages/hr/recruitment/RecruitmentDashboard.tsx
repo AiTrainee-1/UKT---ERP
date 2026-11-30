@@ -13,6 +13,7 @@ import {
   type RecentJoineeItem,
   type RecentLeaveItem,
 } from "@/lib/api-client";
+import WorkforcePanel from "./workforce/dashboard/WorkforcePanel";
 import {
   Users,
   Building2,
@@ -176,6 +177,9 @@ export default function RecruitmentDashboard() {
             />
           </div>
         )}
+
+        {/* Phase 4 (2026-11-30): workforce, pipeline, sources, time to hire, upcoming joiners, suggestions */}
+        {!isLoading && data && <WorkforcePanel data={data} />}
 
         {/* Department Headcount Table */}
         <div>

@@ -32,6 +32,8 @@ import Pagination from "./approvals/Pagination";
 import { Pills } from "./approvals/parts";
 import RequestCard from "./approvals/RequestCard";
 import RequestDetails from "./approvals/RequestDetails";
+import RequisitionsBanner from "./approvals/RequisitionsBanner";
+import ResignationsBanner from "./approvals/ResignationsBanner";
 import type { RequestStatusFilter } from "./approvals/types";
 
 const STATUSES: RequestStatusFilter[] = ["pending", "approved", "rejected", "all"];
@@ -138,6 +140,9 @@ export default function MdApprovals() {
           title="HOD Approvals"
           subtitle="Requests sent to the Department Heads of the MD department. Decide them here, at the Department Head's step."
         />
+
+        <ResignationsBanner />
+        <RequisitionsBanner />
 
         {hodsQuery.isError ? (
           <ErrorBanner message={describeMdError(hodsQuery.error)} onRetry={() => hodsQuery.refetch()} />

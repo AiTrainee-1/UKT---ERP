@@ -17,8 +17,19 @@ import {
   type NewJoineeItem,
 } from "@/lib/api-client/custom-hooks";
 import EmployeeAvatar from "@/components/EmployeeAvatar";
-import { UserPlus, Eye, Download, Mail, Loader2, MessageCircle } from "lucide-react";
+import { UserPlus, Eye, Download, Mail, MailPlus, MessageCircle, History } from "lucide-react";
 import { CircleLoader } from "@/components/ui/CircleLoader";
+import { ComposeEmailDialog } from "@/components/hr-automation/ComposeEmailDialog";
+import { EmailHistoryDialog } from "@/components/hr-automation/EmailHistoryDialog";
+import { COMMUNICATION_KEY } from "@/components/hr-automation/EmailLogPanel";
+import { RowAction, RowActions } from "@/pages/hr/settlement/table-kit";
+
+/** What "Write an email" starts with for a new joinee (HR changes any of it). */
+const joineeEmailDefaults = (j: Pick<NewJoineeItem, "name" | "email">) => ({
+  defaultTo: j.email ? [j.email] : [],
+  defaultSubject: "Welcome to {{company_name}}",
+  defaultBody: `Dear ${j.name},\n\n\n\nRegards,\nHR team, {{company_name}}`,
+});
 
 export default function NewJoinees() {
   const { toast } = useToast();
@@ -26,8 +37,14 @@ export default function NewJoinees() {
   // The offer letter (view, download, email, WhatsApp) is "employees.letters" (Roles & Permissions -> Employees, shared
   // with the profile and Documents): hidden = no actions; View = view and download only (Email / WhatsApp are not words
   // the view-only lock knows, so they are disabled here).
-  const lettersLevel = useLevel()("employees.letters");
+  const level = useLevel();
+  const lettersLevel = level("employees.letters");
   const canSendLetters = lettersLevel === "edit";
+  // Writing an email and the email history are "Emails & letters" (recruitment.communication): View reads, Edit sends.
+  const commLevel = level(COMMUNICATION_KEY);
+  const showActions = lettersLevel !== "hidden" || commLevel !== "hidden";
+  const [composeFor, setComposeFor] = useState<NewJoineeItem | null>(null);
+  const [historyFor, setHistoryFor] = useState<NewJoineeItem | null>(null);
   const { data: joinees, isLoading } = useListNewJoinees(30);
   const sendEmail = useSendOfferLetterEmail();
   const sendWhatsApp = useWhatsAppOfferLetter();
@@ -103,7 +120,8 @@ export default function NewJoinees() {
               New Joinees
             </h2>
             <p className="text-muted-foreground text-sm mt-0.5">
-              Employees who joined in the last 30 days -view, download, or email their Offer Letter.
+              Employees who joined in the last 30 days -view, download, or email their Offer Letter, or write them an
+              email.
             </p>
           </div>
           <RefreshButton />
@@ -129,7 +147,7 @@ export default function NewJoinees() {
                     <TableHead>Designation</TableHead>
                     <TableHead>Branch</TableHead>
                     <TableHead>Join Date</TableHead>
-                    {lettersLevel !== "hidden" && <TableHead className="text-right">Actions</TableHead>}
+                    {showActions && <TableHead className="pr-4 text-right">Actions</TableHead>}
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -158,64 +176,74 @@ export default function NewJoinees() {
                       <TableCell className="text-sm">
                         {j.joinDate ? new Date(j.joinDate).toLocaleDateString("en-IN") : "—"}
                       </TableCell>
-                      {lettersLevel !== "hidden" && (
-                      <TableCell>
-                        <Gate k="employees.letters">
-                        <div className="flex items-center justify-end gap-1.5">
-                          <RowActionBtn
-                            icon={
-                              busy?.id === j.id && busy.action === "preview" ? (
-                                <Loader2 size={13} className="animate-spin" />
-                              ) : (
-                                <Eye size={13} />
-                              )
-                            }
-                            label="View"
+                      {showActions && (
+                      <TableCell className="pr-4">
+                        <RowActions>
+                          {lettersLevel !== "hidden" && (
+                          <Gate k="employees.letters">
+                          <RowAction
+                            label="View the offer letter"
+                            icon={<Eye size={15} />}
+                            color="blue"
                             onClick={() => handlePreview(j)}
+                            busy={busy?.id === j.id && busy.action === "preview"}
                             disabled={busy !== null}
-                            color="gray"
+                            testId={`joinee-view-${j.id}`}
+                            aria="View the offer letter"
                           />
-                          <RowActionBtn
-                            icon={
-                              busy?.id === j.id && busy.action === "download" ? (
-                                <Loader2 size={13} className="animate-spin" />
-                              ) : (
-                                <Download size={13} />
-                              )
-                            }
-                            label="Download"
+                          <RowAction
+                            label="Download the offer letter"
+                            icon={<Download size={15} />}
+                            color="blue"
                             onClick={() => handleDownload(j)}
+                            busy={busy?.id === j.id && busy.action === "download"}
                             disabled={busy !== null}
-                            color="green"
+                            testId={`joinee-download-${j.id}`}
+                            aria="Download the offer letter"
                           />
-                          <RowActionBtn
-                            icon={
-                              busy?.id === j.id && busy.action === "email" ? (
-                                <Loader2 size={13} className="animate-spin" />
-                              ) : (
-                                <Mail size={13} />
-                              )
-                            }
-                            label="Email"
+                          <RowAction
+                            label="Email the offer letter"
+                            icon={<Mail size={15} />}
+                            color="violet"
                             onClick={() => handleEmail(j)}
+                            busy={busy?.id === j.id && busy.action === "email"}
                             disabled={busy !== null || !canSendLetters}
-                            color="purple"
+                            testId={`joinee-email-${j.id}`}
+                            aria="Email the offer letter"
                           />
-                          <RowActionBtn
-                            icon={
-                              busy?.id === j.id && busy.action === "whatsapp" ? (
-                                <Loader2 size={13} className="animate-spin" />
-                              ) : (
-                                <MessageCircle size={13} />
-                              )
-                            }
-                            label="WhatsApp"
-                            onClick={() => handleWhatsApp(j)}
-                            disabled={busy !== null || !canSendLetters}
+                          <RowAction
+                            label="Send the offer letter on WhatsApp"
+                            icon={<MessageCircle size={15} />}
                             color="emerald"
+                            onClick={() => handleWhatsApp(j)}
+                            busy={busy?.id === j.id && busy.action === "whatsapp"}
+                            disabled={busy !== null || !canSendLetters}
+                            testId={`joinee-whatsapp-${j.id}`}
+                            aria="Send the offer letter on WhatsApp"
                           />
-                        </div>
-                        </Gate>
+                          </Gate>
+                          )}
+                          {commLevel !== "hidden" && (
+                            <>
+                              <RowAction
+                                label="Write an email"
+                                icon={<MailPlus size={15} />}
+                                color="blue"
+                                onClick={() => setComposeFor(j)}
+                                testId={`joinee-compose-${j.id}`}
+                                aria={`Write an email to ${j.name}`}
+                              />
+                              <RowAction
+                                label="Email history"
+                                icon={<History size={15} />}
+                                color="violet"
+                                onClick={() => setHistoryFor(j)}
+                                testId={`joinee-history-${j.id}`}
+                                aria={`Emails to ${j.name}`}
+                              />
+                            </>
+                          )}
+                        </RowActions>
                       </TableCell>
                       )}
                     </TableRow>
@@ -233,37 +261,36 @@ export default function NewJoinees() {
           </p>
         )}
       </div>
-    </HrLayout>
-  );
-}
 
-function RowActionBtn({
-  icon,
-  label,
-  onClick,
-  disabled = false,
-  color,
-}: {
-  icon: React.ReactNode;
-  label: string;
-  onClick: () => void;
-  disabled?: boolean;
-  color: "gray" | "green" | "purple" | "emerald";
-}) {
-  const colors = {
-    gray: "border-gray-200 text-gray-600 hover:bg-gray-50",
-    green: "border-green-200 text-green-700 hover:bg-green-50",
-    purple: "border-purple-200 text-purple-700 hover:bg-purple-50",
-    emerald: "border-emerald-200 text-emerald-700 hover:bg-emerald-50",
-  };
-  return (
-    <button
-      onClick={onClick}
-      disabled={disabled}
-      className={`flex items-center gap-1 px-2.5 py-1.5 text-xs border rounded-lg transition-colors disabled:opacity-40 ${colors[color]}`}
-    >
-      {icon}
-      {label}
-    </button>
+      {composeFor && (
+        <ComposeEmailDialog
+          onClose={() => setComposeFor(null)}
+          module="recruitment"
+          refType="employee"
+          refId={composeFor.id}
+          employeeId={composeFor.id}
+          context={`${composeFor.name} (${composeFor.employeeCode})`}
+          readOnly={commLevel !== "edit"}
+          {...joineeEmailDefaults(composeFor)}
+        />
+      )}
+      {historyFor && (
+        <EmailHistoryDialog
+          module="all"
+          refType="employee"
+          refId={historyFor.id}
+          name={historyFor.name}
+          onClose={() => setHistoryFor(null)}
+          onCompose={
+            commLevel === "edit"
+              ? () => {
+                  setComposeFor(historyFor);
+                  setHistoryFor(null);
+                }
+              : undefined
+          }
+        />
+      )}
+    </HrLayout>
   );
 }

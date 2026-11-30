@@ -951,7 +951,8 @@ def _p_pending(rows: int | None = None) -> dict:
         dataset="Resignation requests and the approval workflow",
         definition=(
             "Requests still waiting: status Pending (awaiting the department head) or HOD approved (awaiting HR). "
-            "Approved and Rejected are final, and approving makes the employee inactive straight away. 'Waiting for' "
+            "Approved and Rejected are final; approving starts the notice period (the employee stays active until HR "
+            "confirms the separation). 'Waiting for' "
             "follows the pipeline set in Approval Workflow Control (department head, then HR, unless changed). Days "
             "waiting = today - the day it was raised."
         ),

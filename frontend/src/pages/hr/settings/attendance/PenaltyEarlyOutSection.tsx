@@ -1,11 +1,11 @@
 import { TimerOff } from "lucide-react";
-import { clock } from "@/lib/arrival-rules";
+import { clock, minutesOf } from "@/lib/arrival-rules";
 import { cn } from "@/lib/utils";
 import { PreviewCard, PreviewLine, SettingBlock, SettingsSection } from "../kit/SettingBlock";
 import { ToggleField } from "../kit/Field";
 import { describeShift, payFor, rupees, EXAMPLE_PAY_LINE, type ExampleShift } from "./example";
-import { num, type StaffAccess, type StaffDraft, type StaffErrors } from "./form";
-import { PERMISSION_MINUTES, penaltyEarlyOut, type PenaltySettings } from "./preview";
+import { HALF_DAY_EXIT_DEFAULT, num, type StaffAccess, type StaffDraft, type StaffErrors } from "./form";
+import { PERMISSION_MINUTES, earlyOutHalfDay, penaltyEarlyOut, type PenaltySettings } from "./preview";
 import { SettingLink } from "./SettingLink";
 import { UnitInput } from "./UnitInput";
 
@@ -45,6 +45,8 @@ export function penaltyOf(draft: StaffDraft): PenaltySettings | null {
  * Settings -> Attendance -> Staff -> Penalty Early Out (owner 2026-11-13): leaving MORE than N minutes (75) before the shift
  * end takes a part of a shift (0.25) off that day, charged on its own and not as a mark in the monthly late pool. Leaving
  * early by up to N minutes stays an ordinary Evening Early-Out. Twin of attendance_final.penalty_early_out_check.
+ * Plus "Half Day when leaving before" (owner 2026-11-30): a last punch before 16:30 is a Half Day (0.50) instead of the
+ * penalty. Twin of attendance_final.early_out_half_day_check.
  */
 export function PenaltyEarlyOutSection({
   draft,
@@ -81,6 +83,20 @@ export function PenaltyEarlyOutSection({
       permittedFree: permitted.latestFree,
       cost: payFor(settings.deduction),
     };
+  })();
+
+  // Early exit = Half Day: null = the server does not report it (an older backend), "" = off
+  const halfDayReported = draft.earlyOutHalfDayBefore !== null;
+  const halfDayOn = halfDayReported && draft.earlyOutHalfDayBefore !== "";
+  const halfDayLocked = !loaded || !access.companyWideEditable || !halfDayReported;
+  const halfDayAt = halfDayOn ? minutesOf(draft.earlyOutHalfDayBefore ?? "") : null;
+  const halfDayExamples = (() => {
+    if (!shift || halfDayAt === null) return null;
+    const before = halfDayAt - 15;
+    const half = earlyOutHalfDay(before, shift, halfDayAt);
+    if (!half.halfDay) return null; // a shift that ends before the time: the rule never applies to it
+    const atTime = settings ? penaltyEarlyOut(halfDayAt, shift, { ...settings, enabled: on }) : null;
+    return { before, beforeMinutes: half.minutesEarly, at: halfDayAt, atTime };
   })();
 
   const disabledNote = loaded && !access.penaltyReported && (
@@ -133,9 +149,10 @@ export function PenaltyEarlyOutSection({
         note={
           <>
             Turning it on adds a deduction for every staff member. It works whether or not Evening Early-Out marks are
-            on. A Half Day (no punch after Second Half Start) is never also a Penalty Early Out, nor a day with an
-            approved half-day leave, a half-day CL, a birthday or a compensation day. Today's day is judged only once
-            the shift has ended (plus its grace), so a lunch punch is never taken for leaving early.
+            on. A Half Day (no punch after Second Half Start, or leaving before the Half Day time below) is never also a
+            Penalty Early Out, nor a day with an approved half-day leave, a half-day CL, a birthday or a compensation
+            day. Today's day is judged only once the shift has ended (plus its grace), so a lunch punch is never taken
+            for leaving early.
           </>
         }
         preview={
@@ -182,6 +199,84 @@ export function PenaltyEarlyOutSection({
           {draft.earlyOutPenaltyDeduction || "?"} shift.
         </ToggleField>
         {disabledNote}
+      </SettingBlock>
+
+      <SettingBlock
+        id="penalty-early-out-half-day"
+        labelFor="penalty-early-out-half-day-switch"
+        title="Half Day when leaving before"
+        purpose="A day whose last punch is before this time (and before the shift end) is a Half Day (0.50 shift) instead of a Penalty Early Out. Leaving at or after this time, but still long before the shift end, keeps the Penalty Early Out (0.75)."
+        affects={[
+          {
+            where: "Staff Attendance",
+            what: "the day shows Half Day (0.50) with the reason 'Half Day for leaving early'",
+            to: "/hr/attendance/staff",
+          },
+          { where: "Staff Payroll", what: "the day is paid as a Half Day", to: "/hr/payroll" },
+        ]}
+        defaultText="On, before 16:30"
+        note="Works whether or not the Penalty Early Out switch is on. The day is charged once: it is not also a Penalty Early Out, and a quarter-shift arrival on the same day is not deducted again. Not applied to a day with an approved half-day leave, half-day CL, birthday or compensation half, nor to today's day before its shift has ended."
+        preview={
+          halfDayOn ? (
+            <PreviewCard title="Example" scenario={scenario} testId="half-day-exit-preview">
+              {halfDayExamples ? (
+                <>
+                  <PreviewLine
+                    label={`Last punch ${clock(halfDayExamples.before)} (${halfDayExamples.beforeMinutes} min early)`}
+                    result={`Half Day: 0.50 shift, ${rupees(payFor(0.5))} less`}
+                    tone="bad"
+                    testId="half-day-exit-preview-before"
+                  />
+                  <PreviewLine
+                    label={`Last punch ${clock(halfDayExamples.at)}`}
+                    result={
+                      halfDayExamples.atTime?.penalty
+                        ? `Penalty Early Out: ${(1 - settings!.deduction).toFixed(2)} shift`
+                        : "not a Half Day (judged by the Penalty Early Out and Early Out rules)"
+                    }
+                    tone={halfDayExamples.atTime?.penalty ? "warn" : "neutral"}
+                    testId="half-day-exit-preview-at"
+                  />
+                </>
+              ) : (
+                <p className="text-[12px] text-gray-500">
+                  The example shift ends before this time, so the rule never applies to it.
+                </p>
+              )}
+            </PreviewCard>
+          ) : undefined
+        }
+      >
+        <div className="space-y-3">
+          <ToggleField
+            id="penalty-early-out-half-day-switch"
+            checked={halfDayOn}
+            onChange={(v) => patch({ earlyOutHalfDayBefore: v ? HALF_DAY_EXIT_DEFAULT : "" })}
+            onLabel="Leaving before the time below is a Half Day"
+            offLabel="Off: only the Penalty Early Out applies"
+            disabled={halfDayLocked}
+          />
+          <div className="space-y-1.5">
+            <label htmlFor="penalty-early-out-half-day-time" className="text-xs font-semibold text-gray-700">
+              Last punch before
+            </label>
+            <UnitInput
+              id="penalty-early-out-half-day-time"
+              type="time"
+              value={draft.earlyOutHalfDayBefore ?? ""}
+              onChange={(v) => patch({ earlyOutHalfDayBefore: v })}
+              unit="= Half Day"
+              disabled={halfDayLocked || !halfDayOn}
+              error={errors.earlyOutHalfDayBefore}
+              errorTestId="half-day-exit-error"
+            />
+          </div>
+          {loaded && !halfDayReported && (
+            <p data-testid="half-day-exit-not-reported" className="text-[11px] font-medium text-slate-500">
+              {NOT_REPORTED_NOTE}
+            </p>
+          )}
+        </div>
       </SettingBlock>
 
       <SettingBlock

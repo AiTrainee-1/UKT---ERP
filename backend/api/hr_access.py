@@ -206,6 +206,54 @@ APPROVAL_KINDS: tuple[ApprovalKind, ...] = (
         "recruitment",
         needs_edit=True,
     ),
+    # 2026-11-28 (Staff Onboarding): Approve & Insert into HRMS creates the staff employee. On top of Edit on the Final
+    # approval tab, like the other recruitment decisions: every existing role keeps "edit = approve" until it is set.
+    ApprovalKind(
+        "onboarding_insert",
+        "Insert candidate into HRMS",
+        "recruitment.onboarding.approval",
+        "Approve a verified onboarding candidate and create the staff employee (Staff Onboarding -> Final approval).",
+        "recruitment",
+        needs_edit=True,
+    ),
+    # 2026-11-28 (Staff Offboarding, api/offboarding/): Confirm Employee Separation makes the employee inactive; a step of
+    # the full & final settlement's approval chain; reading the confidential exit interview answers. All three are on top
+    # of Edit on their tab, like the other recruitment decisions: every existing role keeps "edit = may" until it sets
+    # them (switch one off to keep, say, the answers from an account that edits the tab).
+    ApprovalKind(
+        "separation_confirm",
+        "Confirm employee separation",
+        "recruitment.resignations.approval",
+        "Confirm a leaving employee's separation: the employee becomes inactive (Resignations -> Final approval).",
+        "recruitment",
+        needs_edit=True,
+    ),
+    ApprovalKind(
+        "settlement_approve",
+        "Approve full & final settlements",
+        "recruitment.resignations.settlement",
+        "Approve or send back a full & final settlement at an Accounts / Auditor / Management step.",
+        "recruitment",
+        needs_edit=True,
+    ),
+    ApprovalKind(
+        "exit_feedback_view",
+        "Read exit interview answers",
+        "recruitment.resignations.interview",
+        "Read the confidential exit interview answers of leaving employees (the analytics are aggregate for everyone).",
+        "recruitment",
+        needs_edit=True,
+    ),
+    # 2026-11-30 (Recruitment & Workforce, api/recruitment_plus/): HR's approval of a hiring requirement. On top of Edit on
+    # Hiring Requirements, like the other recruitment decisions: every existing role keeps "edit = approve" until it is set.
+    ApprovalKind(
+        "requisition_approve",
+        "Approve hiring requirements",
+        "recruitment.requisitions",
+        "Approve or reject a hiring requirement (HR's step; the MD's comes after it when Recruitment settings ask).",
+        "recruitment",
+        needs_edit=True,
+    ),
     ApprovalKind(
         "advance_general",
         "Salary advances",
@@ -597,6 +645,7 @@ DECISION_ROUTES: tuple[tuple[str, str, str], ...] = (
     (r"outpass-requests/\d+/hr-status", "PUT", "outpass"),
     (r"employee-requests/\d+/action", "PUT", "request"),
     (r"recruitment/resignations/\d+/action", "PATCH", "resignation"),
+    (r"offboarding/requests/\d+/decision", "POST", "resignation"),  # Staff Offboarding's HR decision (2026-11-28)
     (r"advances/\d+", "PUT", "advance"),
     (r"compensation/birthday-compensation/uses/\d+/decision", "PATCH", "birthday_compensation"),
     (r"compensation/placements/\d+/decision", "PATCH", "compensation_placement"),

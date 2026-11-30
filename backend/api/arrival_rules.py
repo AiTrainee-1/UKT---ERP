@@ -96,11 +96,18 @@ def zone_of(first_punch_secs: int, limits: ArrivalLimits, permission_covers: boo
 
 
 def explain(
-    zone: str, first_punch_secs: int, limits: ArrivalLimits, permission_covers: bool, deduction, deducted: bool = True
+    zone: str,
+    first_punch_secs: int,
+    limits: ArrivalLimits,
+    permission_covers: bool,
+    deduction,
+    deducted: bool = True,
+    cost: str | None = None,
 ) -> str | None:
     """One plain sentence for HR / the employee saying why the day was treated this way (None for on time and Late, whose
     wording comes from the Late-In check itself). `deducted` is False for a quarter-shift arrival whose day is already a
-    Half Day (no second-half punch), which is not docked a second time."""
+    Half Day (no second-half punch), which is not docked a second time; `cost` replaces the wording of what the
+    quarter-shift arrival cost (a Half Day for leaving early, 2026-11-30)."""
     first = hhmm(first_punch_secs)
     if zone == ZONE_EXCUSED:
         return (
@@ -110,12 +117,13 @@ def explain(
     if zone == ZONE_QUARTER:
         after = limits.permission_until if permission_covers else limits.late_until
         what = "permission window" if permission_covers else "Late window"
-        if not deducted:
-            cost = "no second-half punch yet, so the day is a Half Day and nothing further is deducted"
-        elif Decimal(str(deduction)) > 0:
-            cost = f"{_amount(deduction)} shift deducted"
-        else:
-            cost = "no shift deducted (set to 0)"
+        if cost is None:
+            if not deducted:
+                cost = "no second-half punch yet, so the day is a Half Day and nothing further is deducted"
+            elif Decimal(str(deduction)) > 0:
+                cost = f"{_amount(deduction)} shift deducted"
+            else:
+                cost = "no shift deducted (set to 0)"
         return (
             f"Quarter-shift arrival: first punch {first} is after the {what} ended ({hhmm(after)}) but within the "
             f"first half (until {hhmm(limits.first_half_until)}): {cost}; not counted as Late"

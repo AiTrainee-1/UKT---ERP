@@ -46,6 +46,9 @@ const OLD_ROUTE_MODULE_MAP: Record<string, string> = {
   "/hr/id-cards": "id_cards",
   "/hr/recruitment/new-joinees": "recruitment.new_joinees",
   "/hr/recruitment/resignations": "recruitment.resignations",
+  // Staff Offboarding (2026-11-28): the Resignations page moved to /hr/resignation (the old address redirects), with the
+  // same key: whoever could open Resignations opens it the same way
+  "/hr/resignation": "recruitment.resignations",
   "/hr/recruitment/required-roles": "recruitment.required_roles",
   "/hr/recruitment/resume-screening": "recruitment.resume_screening",
   "/hr/recruitment/documents": "recruitment.documents",
@@ -182,6 +185,23 @@ function oldCanViewRoute(p: Perms, path: string): boolean {
   const key = oldModuleForPath(path);
   return key ? visible(oldOrChildren(p, key)) : true;
 }
+/**
+ * Modules added after the freeze that follow another key until a role sets theirs (permission_tree.py `inherits`), with
+ * the key they follow. They had no address before, so "nothing changed" means: they open and lock exactly as that key
+ * does on its own (its old level, not the old "a visible sub-module opens its section" widening, which belonged to the
+ * old sections' own addresses).
+ */
+const NEW_SINCE: Record<string, string> = {
+  // Company Vehicle (2026-11-28): `vehicles` and its tabs follow recruitment until a role sets them
+  "/hr/vehicles": "recruitment",
+};
+function newSinceKey(path: string): string | null {
+  const where = path.toLowerCase();
+  for (const [prefix, key] of Object.entries(NEW_SINCE)) {
+    if (where === prefix || where.startsWith(prefix + "/")) return key;
+  }
+  return null;
+}
 function oldViewOnly(p: Perms, path: string): boolean {
   const or = OLD_OR[path];
   if (or) {
@@ -276,11 +296,13 @@ function assertSame(p: Perms, label: string) {
   const user = hr(p);
   for (const path of ADDRESSES) {
     const key = moduleForPath(path);
-    expect(canViewRoute(user, path, key), `${label}: open ${path}`).toBe(oldCanViewRoute(p, path));
+    const follows = newSinceKey(path);
+    const opened = follows ? visible(oldResolve(p, follows)) : oldCanViewRoute(p, path);
+    expect(canViewRoute(user, path, key), `${label}: open ${path}`).toBe(opened);
     // One deliberate change (2026-11-11): a page whose own key is View but with a part set to Edit on its own is no
     // longer locked as a whole (that locked the editable part too); the page locks its View parts itself.
     const editablePart = !!key && Object.entries(p).some(([k, v]) => k.startsWith(`${key}.`) && v === "edit");
-    const before = oldViewOnly(p, path) && !editablePart;
+    const before = (follows ? oldResolve(p, follows) === "view" : oldViewOnly(p, path)) && !editablePart;
     expect(isRouteViewOnly(user, path, key), `${label}: view-only ${path}`).toBe(before);
   }
   for (const path of SIDEBAR_CHILDREN) {

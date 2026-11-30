@@ -555,6 +555,244 @@ Owner brief 2026-11-25: a birthday NOT worked stays the automatic paid birthday 
 
 **Tests.** `tests_birthday_compensation` (58: entitlement, eligible dates, holds, HOD → HR, the engine on the day, one benefit, every surface, auto-reject, branch scope, notifications); existing modules updated where they created birthday credit claims or listed every kind.
 
+### 4.31 HR Automation engine (2026-11-28, migration 0197)
+
+Phase 1 of the owner's Recruitment + Workforce + Staff Onboarding + Staff Offboarding programme: the SHARED engine both
+lifecycles use (phases 2-4 build on it). Every email (manual and automatic) is logged with its recipients, time, content
+(HTML), attachments and status, and HR can compose / preview / send / resend from any relevant page. Full API + tables:
+`api-database-reference.md` -> "HR Automation engine".
+
+| File | What |
+|---|---|
+| `models/hr_automation.py` | `EmailAttachment`, `AutomationJob` (the queue), `PortalLink`, `PortalSession`, `LetterTemplate`, `LetterTemplateVersion`, `IssuedLetter`, `ActivityEntry` (table `hr_activity`), `RefCounter`, `HrAutomationSettings` (pk 1). New columns on `EmailMessageLog` (to / cc / bcc, `message_html`, `is_manual`, `automatic`, `resend_of`, `ref_type`, `job`) and `EmailSettings` (`onboarding_emails_enabled`, `offboarding_emails_enabled`). |
+| `hr_automation/mail.py` | `compose_send` (HR-written email as Gmail Control type `hr_manual_email`: `{{variables}}`, uploads ≤ 10 × 10 MB of pdf/doc/docx/xls/xlsx/jpg/png/txt/csv, issued letters' PDFs, Settings' default Cc, activity + audit), `preview`, `resend` (the stored subject / HTML / files again, `resend_of`). |
+| `email_service.send_email` | Extended additively (all optional): `body`, `keep_attachments`, `manual`, `ref_type`, `job`, `resend_of`, `prepared`; every row now stores every address, `automatic` and the HTML. Existing callers behave exactly as before. |
+| `hr_automation/variables.py` | `register(module, ref_type, provider)`, `register_catalog(module, entries)`, `context(module, ref_type, ref_id)` = company values + the record's; providers for `employee`, `resignation`, `applicant`, `screening_candidate`, `test`. |
+| `hr_automation/queue.py` + `scheduler.py` | The persistent queue: `schedule` (idempotent by `event_key`), `cancel` by stage, `reschedule`, `tick` every 60 s (SKIP LOCKED claim, module handlers `register_handler(module, fn) -> Decision`, sending hours, retries, skipped when Gmail Control's switch is off), `send_now`, `retry`. |
+| `hr_automation/portal.py` | Secure external links (`onboarding`, `offboarding`, `exit_clearance`, `test`): SHA-256 token, expiry, a newer link revokes older ones; a 6-digit code e-mailed (`portal_otp`, HMAC-stored, single use, 60 s resend wait, wrong-code lock) opens a session (`X-Portal-Session` header). Public endpoints `/api/portal/<purpose>/<token>[/otp|/verify|/logout]` (no-store, noindex, cache-based request budget). |
+| `hr_automation/letters.py` + `letter_defaults.py` | Letter body format (`# `, `- `, `**bold**`, `{{var}}`, `[[signature]]`, `[[table:...]]`), the PDF on the `document_pdf` letterhead, `issue` (ref no `UKT/HR/<prefix>/<year>/0001` from `refs.next_ref`, PDF stored, supersedes), `acknowledge`, `revoke`; 16 default templates (7 onboarding, 9 offboarding) created once. |
+| `hr_automation/activity.py`, `refs.py` | The record timeline; atomic running numbers. |
+| `hr_automation/views.py`, `urls.py` | `/api/hr-automation/...` (emails, preview, compose, resend, stats, queue, variables, letter templates + versions + PDF preview, letters, activity, settings, portal-test-link) and the public portal. |
+
+**Permissions.** `recruitment.communication` ("Emails & letters", feature, API `hr-automation`) and `recruitment.settings`
+(page `/hr/recruitment/settings`, API `hr-automation/settings`), both following `recruitment` until a role sets them. View
+reads (plus the two read-only POSTs: email preview and letter template preview, `permission_registry.READ_ONLY_POST_PATTERNS`);
+Edit sends, resends, issues and edits. A branch login works on its own branch's employees only; the settings are
+company-wide.
+
+**Sending rules.** Everything goes through `email_service.send_email`, so Gmail Control's master / module / per-type switches,
+the dev-machine guard (`EMAIL_ALLOW_SENDING`) and the daily limit all apply. On a development machine nothing is emailed: a
+compose answers 400 `email_blocked` (the row is kept with what HR wrote), queue jobs retry and then fail, and a portal code
+is written to the server log instead (DEBUG only). Only hr-automation and hand-written emails keep their files
+(`EmailAttachment`); other modules keep just the names.
+
+**Tests.** `tests_hr_automation` (50): send_email compatibility, compose / preview / resend, the email log scope and stats,
+the queue (idempotent, due only, handler skip / params, retry then fail, cancel by stage, sending hours, the switch, no
+double send under a concurrent tick, a job cut off mid-send is failed, send now / retry), portal links and codes and sessions, letters (format, PDF,
+numbering, supersede, acknowledge, revoke, defaults), template CRUD + versions + delete refusal, settings, permissions.
+
+### 4.32 Staff Onboarding Automation (2026-11-28, migration 0198)
+
+Phase 2 of the programme, built on the 4.31 engine (nothing copied): HR registers a selected staff candidate -> the
+invitation email with a secure portal link -> the candidate fills the form and uploads documents (OTP-gated, auto-save)
+-> HR verifies section by section and document by document; a correction request reopens only the rejected parts ->
+company letters issued and acknowledged in the portal -> HR confirms joining and the employment configuration -> the
+10-point final checklist -> "Insert into HRMS" creates the staff Employee (one transaction, idempotent) -> welcome email.
+Production employees are out of scope. Full API + tables: `api-database-reference.md` -> "Staff Onboarding".
+
+| File | What |
+|---|---|
+| `models/onboarding.py` | `OnboardingCandidate` (status + `stage_history`, reserved code: partial unique index on open candidates), `OnboardingPersonal` / `OnboardingBank` (Aadhaar, PAN, account number Fernet-encrypted), `OnboardingEducation`, `OnboardingExperience`, `OnboardingSection`, `OnboardingDocument` (current row + superseded versions), `OnboardingCorrection`, `OnboardingEmployment`, `OnboardingTask`, `OnboardingSettings` (pk 1). |
+| `onboarding/records.py` | Reading a candidate: document requirements (Settings table + HR's overrides, fresher / experienced), portal editability, what is missing before submit, the final checklist, progress, stage durations. |
+| `onboarding/automation.py` | Every email through the engine's queue (module `onboarding`, 14 catalog types `onboarding_*`): the plan per event, the queue handler (skips a reminder whose stage is done, marks overdue, fills fresh values and the current portal link), the after-send step (invitation -> Invitation sent), the `onboarding_candidate` {{variables}} provider, the portal's OTP policy. Registered from `apps.ready`. |
+| `onboarding/services.py` | HR's steps: register / edit / resend / cancel / reopen, review, corrections, extra documents, the audited reveal, employment + salary confirmation, letters, joining, tasks, settings. |
+| `onboarding/portal_service.py` | The candidate's portal: state, auto-save (valid fields saved, bad ones named), uploads (pdf/jpg/png ≤ 10 MB, HEIC only with pillow-heif), submit / resubmit, letters, language. |
+| `onboarding/insert.py` | Insert into HRMS: `employee_views._create_employee_from_data` (unchanged), then UAN / nationality / reporting manager / probation end, verified documents -> `EmployeeDocument`, `EmployeeShiftAssignment`, an explicit `ManagerEmployeeAssignment` only when the reporting manager is not the department's HOD, tasks, letters linked; all in one atomic block. |
+| `onboarding/views.py`, `portal_views.py`, `urls.py` | `/api/onboarding/...` (HR) and `/api/portal/onboarding/<token>/...` (public). |
+
+Engine additions (additive): `queue.register_after_send(module, fn)`; `portal.register_otp_policy(purpose, fn)` /
+`otp_required(purpose)` (the generic portal GET now answers `otpRequired` from it); portal budgets `data` / `upload`;
+Compose's branch check knows `onboarding_candidate`.
+
+**Permissions.** `recruitment.onboarding` (page `/hr/recruitment/onboarding`, API `onboarding`) with tabs `.candidates`,
+`.verification`, `.letters`, `.approval`, `.email` (screen only), `.history`; `onboarding/settings` is `recruitment.settings`.
+All follow `recruitment` until a role sets them. Insert also needs the approval right `onboarding_insert` ("Insert candidate
+into HRMS", needs Edit; every existing role with Edit keeps it until set). A branch login sees its own unit's candidates;
+settings are company-wide.
+
+**Tests.** `tests_onboarding` (28) and `tests_onboarding_portal` (8): registration (code taken / reserved, duplicates,
+rejoining), the email plan and handler, verification -> corrections -> resubmit, encryption + reveal audit, employment +
+salary gate + letters + acknowledgements, joining and the checklist, insert (everything created, idempotent, rollback,
+approval right, explicit HOD), branch scope, permissions, settings; the portal's code gate, auto-save, upload limits and
+versions, submit validation, read-only after submit, corrections, letters, language.
+
+### 4.33 Staff Resignation & Offboarding Automation (2026-11-28, migration 0199)
+
+Phase 3 of the programme, on the 4.31 engine (nothing copied) and shaped like 4.32: a staff resignation (mobile app,
+Employee Web App, or HR offline with evidence) -> acknowledgement letter + email -> HOD / HR (the existing "resignation"
+approval workflow) -> management (only when Settings -> Offboarding asks) -> accepted: acceptance letter + email, the
+exit portal link, department clearance tasks, the notice-period email plan -> handover, clearance (each department on its
+own secure link), the confidential exit interview -> full & final settlement (auto-filled, approval chain, payment) ->
+**Confirm Employee Separation** -> release letters + relieved email -> completed (farewell). Full API + tables:
+`api-database-reference.md` -> "Staff Offboarding".
+
+**Owner decision (2026-11-28): the final resignation approval no longer deactivates the employee.**
+`recruitment_views.resolve_resignation` now accepts (or sends to management) and the employee stays ACTIVE through the
+notice period (attendance, payroll, apps); only Confirm Employee Separation sets `Employee.status = "inactive"` (atomic,
+idempotent). The apps' calls and JSON are unchanged apart from added keys (`refNo`, `source`, `offboardingStage`,
+`noticeDays`, `requested/computed/confirmedLastWorkingDate`, `separatedAt`); the legacy `status` keeps pending /
+dept_approved / approved / rejected (a withdrawal is shown to old clients as `rejected` with `rejectedBy` "withdrawn").
+`last_working_date` now always holds the last working day in force (the notice period's when the employee gave none).
+
+| File | What |
+|---|---|
+| `models/offboarding.py` | `ExitHandover` (1-1), `ExitClearanceTask`, `ExitInterview` (1-1), `FinalSettlement` (1-1) + `FinalSettlementItem`, `OffboardingTask`, `OffboardingSettings` (pk 1). Additive columns on `ResignationRequest` (models/recruitment.py, with database defaults): ref no, source, evidence, notice + the four last working days, `offboarding_stage` + `stage_history`, management, early release, waiver, withdrawal, accepted / separated / completed stamps, personal contact, the encrypted exit portal address. |
+| `offboarding/records.py` | Notice maths (calendar = date + N days; working = the N-th day that is not a Sunday or a declared holiday of the unit; a designation's own notice), the last working day in force, short notice, clearance progress, the stage derived from the facts, the 10-point separation checklist, stage durations. |
+| `offboarding/automation.py` | Every email through the queue (module `offboarding`, 17 catalog types `offboarding_*`): the plan per event (reminders dated back from the last working day by Settings' offsets at 09:00 India; one already past is not planned, a request goes now; re-planned with new event keys when the last working day changes), the handler (skips a step that is done, moves the stage when the last working day comes, fills fresh values, never a salary figure), the after-send step (a clearance request stamps its task), the `resignation` {{variables}} of the module. Registered from `apps.ready`. |
+| `offboarding/services.py` | The hooks of the existing flow (`on_submitted`, `on_advanced`, `on_workflow_approved`, `on_rejected`, all wrapped in `safe()` so they never break an app / HOD call) and HR's steps: offline registration, management decision, acceptance, last working day / early release / waiver, withdrawal, handover, clearance, letters, the separation checklist and Confirm Employee Separation, completion, tasks, a new exit portal link, settings. |
+| `offboarding/settlement.py` | The F&F settlement: Prepare from the Missed Payroll engine's rolled-back preview (`missed_payroll/engine.compute_staff`) for the last working day's month and the one before (when the regular payroll has no row), CL / compensation encashment (Settings switches), unpaid bonus, gratuity (15/26 x Basic + DA x years; part year > 6 months counts unless Settings says completed years), advances / term loans as UNCONFIRMED suggestions within half the earnings, notice recovery (short and neither waived nor early-released); HR's edits; the chain; payment; the F&F bank file via `salary_slip_center/bank_file.build_xlsx`. |
+| `offboarding/portal_service.py` | The exit portal (state, handover, interview, contact verification by a code to the new email, a query to HR, documents, a withdrawal request), a department's clearance, an external settlement reviewer. |
+| `offboarding/serializers.py`, `views.py`, `portal_views.py`, `urls.py` | `/api/offboarding/...` (HR), `/api/portal/offboarding|exit-clearance|settlement-review/<token>/...` (public). |
+| `md_portal/routes/offboarding.py` | `/api/md/offboarding/waiting` and `/<id>/decide`: the MD's own management decision (require_md). |
+
+Engine additions (additive): portal purpose `settlement_review` (route `/settlement-review`); `issue_link(..., max_days=)`
+(the exit portal stays open for months); the public portal endpoints accept the address spelling of a purpose
+(`exit-clearance` = `exit_clearance`); a department / reviewer's portal activity is logged as actor `department`.
+
+**Permissions.** `recruitment.resignations` (page `/hr/resignation`, API `offboarding`; the old API
+`recruitment/resignations` stays on it) with tabs `.requests`, `.notice`, `.clearance`, `.interview`, `.settlement`,
+`.documents`, `.approval`, `.email` (screen only), `.history`; `offboarding/settings` is `recruitment.settings`. Approval
+rights (hr_access, group Recruitment, all `needs_edit`: every existing role with Edit keeps them until set):
+`resignation` (HR's decision, management's decision recorded by HR, approving a withdrawal; early release / waiver by
+Settings), `separation_confirm`, `settlement_approve`, `exit_feedback_view` (the answers; analytics are aggregate, and need
+3 responses for an account without the right). Salary figures only with `variables.salary_visible` (403
+`salary_hidden`). A branch login sees its own unit's employees; settings are company-wide.
+
+**Tests.** `tests_offboarding` (30) and `tests_offboarding_portal` (8). `tests_approval_workflow`'s two resignation tests
+now assert the employee stays active after the final approval (owner decision); `tests_email_control` lists the
+`offboarding` category; `tests_permission_tree` counts 33 approval kinds and allowlists the portals.
+
+### 4.34 Company Vehicle (2026-11-28, migration 0200)
+
+An independent module (owner brief 2026-11-28; sidebar Recruitment section -> Company Vehicle, `/hr/vehicles/<tab>`):
+the company's vehicles, which are available or in use, who has them (a temporary trip or a permanent holder), service
+and maintenance, drivers, reports (Excel / PDF with the Report Center's writers and letterhead) and settings. It reads the
+HRMS employees and branches and changes nothing else. Full API + tables: `api-database-reference.md` -> "Company Vehicle".
+
+| File | What |
+|---|---|
+| `models/vehicles.py` | `VehicleCategory`, `Vehicle`, `VehicleDriver`, `VehiclePermanentAssignment` (at most one current per vehicle: partial unique constraint), `VehicleTrip`, `VehicleServiceRecord`, `VehicleActivity`, `VehicleSettings` (pk 1). |
+| `vehicles/records.py` | `VehicleError` ({error, code} + status), input parsing, branch-scoped querysets, the time rules (a trip's computed status scheduled / active / overdue (grace minutes) / returned / cancelled; the window a trip keeps the vehicle busy), a vehicle's availability, document / licence / service-due alerts. |
+| `vehicles/services.py` | Every write: vehicles + status, permanent assignments (history kept), trips (book / extend / return / cancel), service records (open -> under service / maintenance until completed), drivers, categories, settings; a `vehicle_activity` line + an audit row each. |
+| `vehicles/dashboard.py`, `reports.py`, `exports.py` | The live board; six reports; their Excel / PDF via `reporting/export_xlsx.build_xlsx` / `export_pdf.build_pdf`. |
+| `vehicles/files.py` | Photos (compressed to the PHOTO profile) and invoices in the default storage (Postgres); signed photo links like `employee_photo.py`. |
+| `vehicles/notifications.py`, `scheduler.py` | The overdue email to HR (catalog `vehicle_overdue`, module `vehicles`), every 5 minutes, OFF until Settings turns it on. |
+| `vehicles/views.py`, `urls.py` | `/api/vehicles/...` (`require_hr_or_vehicle_portal`: an HR token exactly as `require_hr`, or a Company Vehicle portal token, 4.35). |
+
+**No overlapping trips.** A booking locks the vehicle row (`SELECT ... FOR UPDATE`) and looks for a trip whose busy
+window overlaps: cancelled = none, returned = until the actual return, open = until the expected return, out and past it =
+until marked returned. Migration 0200 also adds the PostgreSQL exclusion constraint `vehicle_trips_no_overlap` (btree_gist:
+vehicle `=`, `tstzrange(start_at, LEAST(actual_return_at, expected_return_at))` `&&`, not cancelled), created in a guarded
+`DO` block: where `btree_gist` cannot be installed it only raises a NOTICE and the locked check alone guards it. A
+violation is answered as the same 409 `overlap`. Settings' one-vehicle-per-employee rule is serialised by a transaction
+advisory lock on the employee.
+
+**Permissions.** New page key `vehicles` "Company Vehicle" (group Recruitment) with tabs `vehicles.dashboard`, `.fleet`,
+`.assignments`, `.service`, `.drivers`, `.reports`, `.settings`; GET = View, the rest = Edit. It **follows `recruitment`
+until a role sets it** (`inherits`), so no existing role changes; no approval rights. Branch logins see their unit only;
+categories and settings are company-wide.
+
+**Tests.** `tests_vehicles` (41: CRUD + registration uniqueness, overlaps incl. two simultaneous bookings in threads and
+the database constraint, maintenance blocking, return, overdue with grace, permanent history, drivers, dashboard,
+reports sums, Excel / PDF bytes, View vs Edit, branch scope, settings, the overdue email with `send_email` mocked);
+`tests_permission_tree` maps the new paths (`NEW_SINCE_SNAPSHOT`: `vehicles` follows `recruitment`); `tests_email_control`
+lists the `vehicles` email category.
+
+### 4.35 Company Vehicle - dedicated portal (2026-11-28, migration 0201)
+
+A separate sign-in (`/vehicle-login`, the portal `/vehicle-portal/<tab>`) for someone who manages the company vehicles
+WITHOUT an HR login and without any other HRMS module, built exactly like the gate / reception logins. The portal's
+pages call the SAME `/api/vehicles/...` endpoints with their own token: one backend, one database, one set of rules and
+workflows (the overdue email included). Full API + tables: `api-database-reference.md` -> "Company Vehicle - dedicated
+portal".
+
+| File | What |
+|---|---|
+| `models/vehicle_portal.py` | `VehicleAccount` (name, username lower case unique, bcrypt hash + Fernet copy, phone, email, optional employee link, optional branch (null = every branch; PROTECT), is_active, per-tab `permissions` {dashboard, fleet, assignments, service, drivers, reports, settings: hidden / view / edit}), `VehicleSession` (`sid` = the token's `vsid`, expires_at, last_seen_at, revoked_at / reason), `VehicleLoginAttempt`. |
+| `vehicle_portal/credentials.py` | The gate scheme reused (`gate_credentials.hash_password` / `encrypt_password` / `check_device_login`): 30-day token `{role: "vehicle_portal", accountId, accountName, vsid}`, renewal under 15 days left, lock after 5 wrong tries in 15 minutes (`retry_after`), username / password rules. |
+| `vehicle_portal/access.py` | A portal token on `/api/vehicles/...`: the tab = the path's HR key (`permission_registry.resolve_module`); hidden 403 `permission_denied`, view = reads only (403 `view_only`), edit = all; `lookups` / `people` / `activity` need any open tab; anything else refused. |
+| `vehicle_portal/views.py` | `/api/vehicle-portal/login` (public, throttle `login`), `/me` (renews), `/logout`. |
+| `vehicle_portal/admin_views.py` | `/api/vehicle-portal-accounts/...`: Account Management -> Vehicle portal logins (Super Admin only): list / add / change / delete (never used) or switch off, password reset, View password (fail-closed 409 `not_stored`, audited `view_password`), sign out everywhere, sessions, login history. |
+| `auth.py` | `require_vehicle_portal` (account switched on + open session, live every request; sets `request.vehicle_account`, `request.hr_branch_id` = its branch, `jwt_user["name"]` = "<name> (vehicle portal)") and `require_hr_or_vehicle_portal` (HR token -> `require_hr` unchanged; portal token -> the above + `access.refusal`). |
+
+**Isolation.** The portal token's role is `vehicle_portal`: `require_auth` (hr / employee), `require_hr`, the device, MD
+and Super Admin decorators all refuse it, and HrPermissionMiddleware ignores it; `tests_vehicle_portal` proves it on a
+representative set of endpoints and by a sweep of every GET path (never more than no token). HR tokens on
+`/api/vehicles/...` go through `require_hr` exactly as before (`tests_vehicles` passes unchanged).
+
+**Branch and names.** A one-branch portal login is scoped like a branch HR login (`request.hr_branch_id`); every record,
+activity line, report and audit row names `"<account name> (vehicle portal)"` (audit `user_type "vehicle_portal"`, the
+login's branch).
+
+**Permissions tree.** Display-only node `account_management.vehicle_logins` (locked "Super Admin only"); the portal's own
+paths and the admin paths are on `tests_permission_tree.API_ALLOWLIST` (`vehicle-portal/(login|me|logout)`,
+`vehicle-portal-accounts(/.*)?`). MD activity rules `vehicle-login-password-viewed` / `vehicle-login-changed`.
+
+**Tests.** `tests_vehicle_portal` (29): sign-in, lock + retryAfter, renewal, logout, every revocation, foreign / missing
+`vsid`; hidden / view / edit per tab, fail-closed stored values, live permission changes, branch scope, records shared
+both ways (one overlap rule), exports, photo; the refusal set + GET sweep; Account Management CRUD, validation, Super Admin
+only, delete vs switch off, reset, reveal (audited, fail-closed), sessions, login history.
+
+### 4.36 Recruitment & Workforce (2026-11-30, migration 0202)
+
+Phase 4 of the programme, on the 4.31 engine and joined to 4.32 / 4.33: department-wise headcount planning (Required
+Roles), hiring requirements raised from short departments and accepted resignations (HR approval, optional MD step), job
+openings published to a public careers page (`/careers`, no login), applicants (board, stages, interviews with calendar
+invitations, rejection email, bulk actions, Start onboarding for staff), and smarter Resume Screening (Gemini on
+PII-redacted text blended with the existing local scorer, which stays the fallback). Lead defaults (all in Settings ->
+Recruitment): headcount covers staff and production; requirement approval = HR (+ MD when `require_md_requisition`);
+careers page ON; AI weight 0.6, daily AI limit 200, redaction always on; onboarding hand-off staff only; automatic
+replacement drafts OFF; interview reminders OFF; duplicate window 90 days; rejected applicants' resumes purged after 180
+days. Full API + tables: `api-database-reference.md` -> "Recruitment & Workforce".
+
+| File | What |
+|---|---|
+| `models/recruitment_plus.py` | `HeadcountPosition` (department / designation-or-total / unit / kind; expression unique constraint), `HeadcountChange`, `HiringRequisition` (REQ-2026-0001, status + approval trail), `Interview`, `RecruitmentSettings` (pk 1). Additive columns on `Job` (opening fields, ref, slug, status draft/paused/closed/filled - a published opening is stored as the old "open"), `Applicant` (ref, resume + text, source, profile, stage + history, CTCs, rating, tags, duplicate, onboarding link, screening + AI fields), `ScreeningCandidate` (AI fields) and `OnboardingCandidate.requisition`. |
+| `recruitment_plus/headcount.py` | sanctioned / active / joining / leaving / open / gap per department and designation; bulk upsert with history; keeps `DepartmentHeadcount.required_count` (read by Required Roles, the dashboard, the MD portal, the Report Center) the same number both ways. |
+| `recruitment_plus/requisitions.py` | raise / edit / submit, HR decision (approval right `requisition_approve`), the MD step, hold / cancel / reopen / filled, suggestions. |
+| `recruitment_plus/openings.py`, `careers.py` | openings (create from an approved requirement or blank, publish / pause / close / duplicate) and the public careers list / page / logo / application (throttled, honeypot, consent, pdf/docx <= 5 MB checked by content, duplicates flagged, acknowledgement queued, screening off the request). |
+| `recruitment_plus/applicants.py`, `interviews.py` | applicants (stage kept in step with the old `status`, rejection email, bulk, Start onboarding through `onboarding.services.register`, retention) and interview rounds (.ics invitation, reminders through the queue, feedback, schedule list). |
+| `recruitment_plus/screening_ai.py` | redaction, the local engine (`resume_screening_ml.screen_text`, split out of `screen_resume`), Gemini (`GeminiClient` with the new additive `json_mode` / `timeout`), the blend and every fallback; `upload-single` / `upload-bulk` use it (bulk: Gemini for the best min(max(topN x 2, 5), 20) by local score within 150 s). |
+| `recruitment_plus/integration.py` | hooks: `offboarding.services.accept` -> optional draft replacement requirement; `onboarding.insert` -> applicant hired, requirement filled_count, opening filled; New Joinees' `source`; the dashboard's additive figures. All wrapped in `safe()`. |
+| `recruitment_plus/automation.py` | queue handler of module `recruitment` and the `{{variables}}` of applicant / requisition / job_opening / interview (registered from `apps.ready`). |
+| `md_portal/routes/recruitment.py` | `/api/md/recruitment/requisitions` (+ `/<id>/decide`): the MD's own step (require_md). |
+
+**Permissions.** New keys under Recruitment (all follow `recruitment` until a role sets them): `recruitment.headcount`
+(feature, API `recruitment/workforce`), `recruitment.requisitions` (`/hr/recruitment/requirements`),
+`recruitment.openings` (`/hr/recruitment/openings`), `recruitment.applicants` (`/hr/recruitment/applicants`); the
+interview schedule API `recruitment/interviews` is the Interviews page's `recruitment.interviews` (tests_permission_tree
+`NEW_UNDER_OLD_PREFIX`); `recruitment/settings` is `recruitment.settings`. New approval right `requisition_approve`
+(needs Edit; approval kinds 34). Moving an applicant to selected / rejected needs `interview_result`; Start onboarding
+needs Edit on `recruitment.onboarding.candidates`. Salary ranges / CTCs only with `variables.salary_visible`. Public
+`/api/careers`, `/api/careers/logo`, `/api/careers/<slug>`, `/api/careers/<slug>/apply` are allowlisted (throttle scopes
+`careers` 120/min, `careers_apply` 10/min in `config/settings.py`).
+
+**Compatibility.** `/api/jobs`, `/api/applicants` (public POST + status PATCH), `/api/recruitment/department-headcount`,
+the dashboard and New Joinees keep their behaviour and JSON (keys only added: `refNo`, `slug`, `stage`, `source`,
+workforce figures). Email catalog module `recruitment` gains `recruitment_application_received`,
+`recruitment_interview_invite`, `recruitment_interview_reminder`, `recruitment_application_rejected`. The daily
+screening-retention job also purges rejected applicants' resumes.
+
+**Tests.** `tests_recruitment_workforce` (38): headcount maths + history + the old figure in step, refusals, branch scope;
+requirement flow, MD step, approval right, salary visibility, suggestions + one replacement per resignation; openings +
+careers (publish = old "open", show salary, pause / close / duplicate, closing date, switch off, logo); applications
+(stored, acknowledged through the queue, screened off the request, duplicates, honeypot, consent, file checks, throttle,
+the old form); screening (redaction proven on the outgoing HTTP body, blend, weight, every fallback, daily limit, model
+chain, upload-single / bulk / rescreen / ai-status); applicants (stages, rejection email, interview_result, bulk,
+resume download); interviews (.ics, reminders re-planned / cancelled, handler skips); Start onboarding -> insert ->
+hired + filled + New Joinees source; the resignation hook; dashboard; settings; retention; variables + Compose's branch
+check. Gemini is never called (no key, `requests.Session.post` refuses; a fake session stands in).
+
 ## 5. Project Structure (backend)
 
 ```
@@ -683,6 +921,8 @@ Lives in `shift_engine.py` and `attendance_final.py`; every threshold below is H
 | On-Duty day-end close | A one-minute check; closes the day ONCE per IST date from `GeoTrackingSettings.day_end_time` (default **23:50**, was 23:00) | Closes every still-open On-Duty session (`end_stale_on_duty_sessions`), which ends their geo-tracking too; the time is HR's to change with no restart (Section 4.18) |
 | Geo-tracking watchdog | Every 2 minutes (`geo_tracking_scheduler.py`) | Ends orphan tracks, writes one `SIGNAL_LOST` interval event per silent recording track, refreshes live states, runs the reverse-geocode worker (a no-op while the provider is `off`) |
 | Geo-tracking retention purge | Daily 03:30 AM IST | Deletes raw points/events of ended tracks older than `retention_days` (default 365); segments and summaries stay |
+| HR Automation email queue | Every 60 s (`hr_automation/scheduler.py`) | Sends the due `AutomationJob` rows (`hr_automation.queue.tick`): SKIP LOCKED claim, module handlers, Settings -> Automation's sending hours and queue switch, retries every `retryMinutes` up to `maxAttempts` |
+| Company Vehicle overdue email | Every 5 minutes (`vehicles/scheduler.py`) | Emails HR once per trip that is past its expected return + grace minutes (`vehicles/notifications.py`, catalog `vehicle_overdue`); stops at once while Company Vehicle -> Settings' overdue email switch is off (the default) |
 
 Each runs in its own lightweight `BackgroundScheduler` instance (simpler and safer than sharing one scheduler across unrelated job types), guarded against the dev autoreloader's double-start via the `RUN_MAIN` check.
 

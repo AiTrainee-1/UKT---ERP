@@ -1530,8 +1530,10 @@ class Access(Company):
     def test_the_urls_are_exactly_the_documented_routes(self):
         from .md_portal.routes import recruitment as routes
 
+        # + the MD's step of hiring requirements (Recruitment & Workforce, 2026-11-30): requisitions, requisitions/<id>/decide
         self.assertEqual(
-            sorted(str(p.pattern) for p in routes.urlpatterns), sorted([*ROUTES, "resignations/<int:resignation_id>"])
+            sorted(str(p.pattern) for p in routes.urlpatterns),
+            sorted([*ROUTES, "resignations/<int:resignation_id>", "requisitions", "requisitions/<int:pk>/decide"]),
         )
 
     def test_bad_parameters_are_a_400_that_says_why(self):

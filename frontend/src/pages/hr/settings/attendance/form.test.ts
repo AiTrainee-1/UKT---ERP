@@ -56,6 +56,8 @@ describe("loading", () => {
       earlyOutPenaltyDeduction: "0.25",
       earlyOutPenaltyFrom: "shift_end",
       earlyOutPenaltyInLatePool: false,
+      // nor the Half Day for leaving early time: it cannot be changed either
+      earlyOutHalfDayBefore: null,
       secondHalfStart: "14:30",
       lateWindow: "60",
       permissionWindow: "60",
@@ -288,6 +290,38 @@ describe("Penalty Early Out", () => {
     expect(firstError(validateStaff({ ...was, earlyOutPenaltyMinutes: "0" }, can))).toMatch(
       /Penalty Early Out minutes/,
     );
+  });
+});
+
+describe("Half Day when leaving before (2026-11-30)", () => {
+  const server: Partial<PayrollSettingsItem> = { ...SERVER, earlyOutHalfDayBefore: "16:30" };
+  const was = staffDraftFrom(server);
+  const can = staffAccess(server);
+
+  it("loads the time, sends it with the company-wide rules and lists a change as a pay change", () => {
+    expect(was.earlyOutHalfDayBefore).toBe("16:30");
+    const draft = { ...was, earlyOutHalfDayBefore: "16:00" };
+    expect(staffPayload(draft, was, carried, can)).toMatchObject({ earlyOutHalfDayBefore: "16:00" });
+    expect(staffChanges(draft, was).map((c) => [c.label, c.from, c.to, c.money])).toEqual([
+      ["Half Day when leaving before", "16:30", "16:00", true],
+    ]);
+    // switched off = an empty time
+    expect(staffPayload({ ...was, earlyOutHalfDayBefore: "" }, was, carried, can)).toMatchObject({
+      earlyOutHalfDayBefore: "",
+    });
+    expect(staffChanges({ ...was, earlyOutHalfDayBefore: "" }, was)[0].to).toBe("Off");
+  });
+
+  it("is never sent by a branch login or to a backend that does not know it", () => {
+    const branch = staffPayload(was, was, carried, { ...can, companyWideEditable: false });
+    expect("earlyOutHalfDayBefore" in branch).toBe(false);
+    expect("earlyOutHalfDayBefore" in staffPayload(saved, saved, carried, access)).toBe(false);
+  });
+
+  it("refuses a time that is not a clock time", () => {
+    expect(validateStaff({ ...was, earlyOutHalfDayBefore: "16:30" }, can).earlyOutHalfDayBefore).toBeUndefined();
+    expect(validateStaff({ ...was, earlyOutHalfDayBefore: "" }, can).earlyOutHalfDayBefore).toBeUndefined();
+    expect(firstError(validateStaff({ ...was, earlyOutHalfDayBefore: "25:00" }, can))).toMatch(/Half Day leaving time/);
   });
 });
 

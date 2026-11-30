@@ -516,10 +516,20 @@ def employee_salary_slips(request: Request) -> Response:
         .filter(employee_id=emp_id)
         .order_by("-year", "-month")
     )
+    from .employee_transparency import slips_casual_leave_short
+
     balances: dict = {}
+    # additive (2026-11-28): each row's Casual Leave in short ({applicable, used, daysUsed, paidDays, amountPaid,
+    # fromStoredSlip}; the full block is on /my/salary-slips/<id>/breakdown), one query for the whole page
+    casual: dict = {}
+
+    def prepare(rows):
+        balances.update(leave_balances_for(rows))
+        casual.update(slips_casual_leave_short(rows))
+
     return paginate(
         request,
         qs,
-        lambda s: slip_json(s, balances=balances),
-        prepare=lambda rows: balances.update(leave_balances_for(rows)),
+        lambda s: {**slip_json(s, balances=balances), "casualLeave": casual.get(s.id)},
+        prepare=prepare,
     )

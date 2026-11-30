@@ -83,19 +83,24 @@ def _candidate_json(c: ScreeningCandidate) -> dict:
         "notes": c.notes,
         "createdAt": c.created_at.isoformat() if c.created_at else None,
         "resumeUrl": f"/api/recruitment/resume-screening/candidates/{c.id}/resume",
+        # Recruitment & Workforce (2026-11-30, additive): what Gemini said (matchScore is then Gemini blended with the
+        # local score), the engine, and why the local engine scored it alone (aiFallbackReason)
+        **_ai_json(c),
     }
 
 
-def _active_vocabularies() -> tuple[list[str], list[str], list[str]]:
-    from . import resume_screening_ml as ml
+def _ai_json(c: ScreeningCandidate) -> dict:
+    from .recruitment_plus import screening_ai
 
-    active = list(HiringRuleSet.objects.filter(is_active=True))
-    vocabulary = ml.build_skill_vocabulary(active)
-    soft_vocabulary = ml.build_soft_skill_vocabulary(active)
-    known_cities = sorted(
-        {rs.preferred_city.strip() for rs in active if rs.preferred_city and rs.preferred_city.strip()}
-    )
-    return vocabulary, soft_vocabulary, known_cities
+    return screening_ai.ai_json(c)
+
+
+def _active_vocabularies() -> tuple[list[str], list[str], list[str]]:
+    # the skills / soft skills / cities of every active rule set (recruitment_plus/screening_ai.py builds them the same
+    # way for the job openings' applicants)
+    from .recruitment_plus import screening_ai
+
+    return screening_ai.vocabularies()
 
 
 # ── Hiring rule sets ─────────────────────────────────────────────────────────
@@ -198,13 +203,14 @@ def upload_single(request: Request) -> Response:
     if not rule_set:
         return _error("Rule set not found or inactive", 404)
 
-    from . import resume_screening_ml as ml
-
-    vocabulary, soft_vocabulary, known_cities = _active_vocabularies()
+    # Recruitment & Workforce (2026-11-30): the smarter screening - Gemini on the PII-redacted text blended with the
+    # local score, the local score alone when Gemini is off or fails (recruitment_plus/screening_ai.py)
+    from .recruitment_plus import screening_ai
 
     file_bytes = file.read()
     try:
-        result = ml.screen_resume(file_bytes, file.name, rule_set, vocabulary, soft_vocabulary, known_cities)
+        text = screening_ai.extract_text(file_bytes, file.name)
+        result = screening_ai.screen(text, rule_set=rule_set, vocab=_active_vocabularies())
     except ValueError as exc:
         return _error(str(exc))
     except Exception as exc:
@@ -217,7 +223,7 @@ def upload_single(request: Request) -> Response:
         source="single",
         status="screened",
         screened_at=timezone.now(),
-        **result,
+        **screening_ai.candidate_fields(result),
     )
     candidate.resume_file.save(file.name, ContentFile(file_bytes), save=False)
     candidate.save()
@@ -240,6 +246,9 @@ def shortlist_candidate(request: Request, pk: int) -> Response:
 
 
 # ── Bulk resume upload + screen (with progress) ─────────────────────────────
+
+BULK_AI_MAX = 20  # resumes of one bulk upload Gemini screens (the best by local score)
+BULK_AI_SECONDS = 150  # and at most this long
 
 
 @api_view(["POST"])
@@ -264,19 +273,31 @@ def upload_bulk(request: Request) -> Response:
     if not rule_set:
         return _error("Rule set not found or inactive", 404)
 
-    from . import resume_screening_ml as ml
+    # Recruitment & Workforce (2026-11-30): every resume is scored by the local engine first (fast); then Gemini screens
+    # the best of them by local score (at most BULK_AI_MAX, within BULK_AI_SECONDS) and their final score is the blend.
+    # The rest keep the local score with a note (Re-screen with AI is on each candidate).
+    import time
 
-    vocabulary, soft_vocabulary, known_cities = _active_vocabularies()
+    from .recruitment_plus import config as recruitment_config
+    from .recruitment_plus import screening_ai
+
+    vocab = _active_vocabularies()
+    blocked = screening_ai.block_reason(recruitment_config.get())
 
     resume_screening_progress.start(len(files))
     created: list[ScreeningCandidate] = []
     failed: list[dict] = []
+    texts: dict[int, str] = {}
 
     for f in files:
         ok = False
         try:
             file_bytes = f.read()
-            result = ml.screen_resume(file_bytes, f.name, rule_set, vocabulary, soft_vocabulary, known_cities)
+            text = screening_ai.extract_text(file_bytes, f.name)
+            result = screening_ai.screen(
+                text, rule_set=rule_set, vocab=vocab, use_ai=False,
+                skip_reason=blocked or "Waiting for the AI screening of the best resumes of this upload.",
+            )
             candidate = ScreeningCandidate(
                 rule_set=rule_set,
                 department=rule_set.department,
@@ -284,15 +305,43 @@ def upload_bulk(request: Request) -> Response:
                 source="bulk",
                 status="screened",
                 screened_at=timezone.now(),
-                **result,
+                **screening_ai.candidate_fields(result),
             )
             candidate.resume_file.save(f.name, ContentFile(file_bytes), save=False)
             candidate.save()
             created.append(candidate)
+            texts[candidate.pk] = text
             ok = True
         except Exception as exc:
             failed.append({"filename": f.name, "error": str(exc)})
         resume_screening_progress.step(f.name, ok)
+
+    if not blocked and created:
+        created.sort(key=lambda c: c.match_score or 0, reverse=True)
+        targets = created[: min(len(created), max(top_n * 2, 5), BULK_AI_MAX)]
+        deadline = time.monotonic() + BULK_AI_SECONDS
+        resume_screening_progress.start_ai(len(targets))
+        for c in targets:
+            if time.monotonic() > deadline:
+                note = "The AI time for this upload ran out: scored by the local engine (use Re-screen with AI)."
+            else:
+                try:
+                    result = screening_ai.screen(texts[c.pk], rule_set=rule_set, vocab=vocab)
+                    for key, value in screening_ai.ai_fields(result).items():
+                        setattr(c, key, value)
+                    note = None
+                except Exception as exc:
+                    note = f"The AI screening failed ({exc}): scored by the local engine."
+            if note is not None:
+                c.ai_note = note
+            c.save()
+            resume_screening_progress.step_ai(c.original_filename)
+        for c in created[len(targets):]:
+            c.ai_note = (
+                f"Scored by the local engine: AI screens the best {len(targets)} resumes of a bulk upload (use "
+                "Re-screen with AI)."
+            )
+            c.save(update_fields=["ai_note", "updated_at"])
 
     # Rank the batch by score and split top-N shortlisted vs. the rest.
     created.sort(key=lambda c: c.match_score or 0, reverse=True)

@@ -70,8 +70,8 @@ def _scoped_employee(request: Request, raw):
     return emp, None
 
 
-def _month_json(first, today) -> dict:
-    low, high = places.window(today)
+def _month_json(first, today, window_range=None) -> dict:
+    low, high = window_range or places.window(today)
     _, last = places.month_bounds(first)
     prev_last = first.replace(day=1) - timedelta(days=1)
     next_first = last + timedelta(days=1)
@@ -130,6 +130,15 @@ def placement_calendar(request: Request) -> Response:
     except places.PlacementError as exc:
         return Response(exc.as_json(), status=exc.status)
     first = places.parse_month(q.get("month"), today) if q.get("month") else today.replace(day=1)
+    record_month = None
+    if raw["type"] == places.SOURCE_RELAXATION:
+        # Type 2 Assign -> Relaxation: always the month of the OT day (the only days it may be granted on)
+        from .models import OvertimeRecord
+
+        ot_date = OvertimeRecord.objects.filter(pk=raw["id"], employee=emp).values_list("date", flat=True).first()
+        if ot_date is None:
+            return _bad("That overtime record was not found for this employee.", 404, "not_found")
+        first = record_month = ot_date.replace(day=1)
     if first is None:
         low, high = places.window(today)
         return _bad(
@@ -147,9 +156,15 @@ def placement_calendar(request: Request) -> Response:
     except places.PlacementError as exc:
         return Response(exc.as_json(), status=exc.status)
     left = source.left if source.refusal is None else Decimal("0")
-    days = places.day_options(emp, first, last, today, left=left)
+    window_range = places.relaxation_window(source) if record_month is not None else None
+    if window_range is not None and source.refusal is None:
+        # the shifts HR chose in the Assign row (0.25 .. 1.00), else the suggestion
+        chosen = parse_shifts(q.get("shifts")) if q.get("shifts") else None
+        if chosen is not None:
+            source.left = left = chosen
+    days = places.day_options(emp, first, last, today, left=left, window_range=window_range)
     cfg = approval.get_config(places.WORKFLOW)
-    low, high = places.window(today)
+    low, high = window_range or places.window(today)
     return Response(
         {
             "employee": employee_json(emp),
@@ -162,7 +177,7 @@ def placement_calendar(request: Request) -> Response:
                 "aheadDays": places.AHEAD_DAYS,
             },
             "today": today.isoformat(),
-            "month": _month_json(first, today),
+            "month": _month_json(first, today, window_range),
             "amounts": [places.number(a) for a in places.AMOUNTS],
             "days": [d.to_json() for d in days],
             "placements": _placements_json(emp, today),
@@ -202,6 +217,10 @@ def placements(request: Request) -> Response:
         source = places.resolve_source(emp, raw)
     except places.PlacementError as exc:
         return Response(exc.as_json(), status=exc.status)
+    if source.type == places.SOURCE_RELAXATION:
+        return _bad(
+            "This overtime is assigned with Assign -> Relaxation; the calendar only picks its date.", 400, "assign_only"
+        )
     if source.refusal is not None:
         return _bad(
             source.refusal, 409 if source.refusal_code == "nothing_left" else 400, source.refusal_code or "invalid"
@@ -248,7 +267,7 @@ def placements(request: Request) -> Response:
         {
             "claim": claims.claim_json(fresh, for_role="hr"),
             "message": (
-                f"Sent to the Department Head: {places.TYPE_LABELS[source.comp_type].lower()} of "
+                f"Sent to the Department Head: {places.TYPE_LABELS[source.comp_type]} of "
                 f"{shifts_text(shifts)} shift on {use_date.strftime('%d %b %Y')} for {full_name(emp)}. HR approves it "
                 "after the Department Head."
             ),

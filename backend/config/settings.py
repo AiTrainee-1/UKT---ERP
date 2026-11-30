@@ -322,6 +322,10 @@ REST_FRAMEWORK = {
         # Aadhaar number, so worth rate-limiting per IP even though nothing
         # here is a login.
         "gate_submit": "120/min",
+        # The public careers page (api/recruitment_plus/careers.py, 2026-11-30): reading the openings, and sending an
+        # application (a resume upload, so kept low per address).
+        "careers": "120/min",
+        "careers_apply": "10/min",
     },
 }
 

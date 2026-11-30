@@ -416,7 +416,7 @@ const PICKED = "border-sky-600 bg-sky-600 text-white shadow-md shadow-sky-900/20
 const NAV_BUTTON = "size-11 sm:size-8";
 
 /** The month, Monday first, with the months before / after while they are in the window. */
-function MonthGrid({
+export function MonthGrid({
   cal,
   cap,
   pick,
@@ -541,7 +541,7 @@ function MonthGrid({
 }
 
 /** The day picked (or pressed): what it is, its punches, and why it cannot be chosen or why only some amounts. */
-function DayInfo({ day, cap, refused }: { day: PlacementDay; cap: number; refused: boolean }) {
+export function DayInfo({ day, cap, refused }: { day: PlacementDay; cap: number; refused: boolean }) {
   const why = refused ? dayProblem(day, cap) : day.reason;
   return (
     <div

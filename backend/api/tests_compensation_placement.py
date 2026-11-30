@@ -496,3 +496,51 @@ class OneStepUnchangedTests(PlacementBase):
         self.assertEqual(approval.routed_key("holiday_work", plain), "holiday_work")
         self.assertEqual(approval.routed_key("holiday_work", placed), "compensation_placement")
         self.assertEqual(approval.routed_key("leave", placed), "leave")  # another table's workflow is never re-routed
+
+
+class RelaxationDatePickerTests(PlacementBase):
+    """Type 2 Assign -> Relaxation (owner 2026-11-28): the calendar only picks the granted date in the OT month."""
+
+    def setUp(self):
+        super().setUp()
+        self.old = OvertimeRecord.objects.create(
+            employee=self.asha,
+            date=date(2026, 10, 29),  # before claims_from: HR assigns it directly
+            shift_end_time=time(18, 0),
+            last_punch_out=time(23, 30),
+            ot_minutes=330,
+            ot_type=OvertimeRecord.OT_TYPE_SHIFT,
+            status=OvertimeRecord.STATUS_DETECTED,
+            suggested_shifts=Decimal("0.75"),
+        )
+        _day(self.asha, date(2026, 10, 27), AttendanceDayRecord.STATUS_ABSENT, "0")
+        _day(self.asha, date(2026, 10, 28), AttendanceDayRecord.STATUS_PRESENT, "1")
+
+    def test_the_ot_month_with_the_employees_days(self):
+        res = self.calendar(f"relaxation:{self.old.id}", month="2026-12")  # the month asked for is ignored
+        self.assertEqual(res.status_code, 200, res.content)
+        body = res.json()
+        self.assertEqual(body["month"]["key"], "2026-10")
+        self.assertEqual((body["month"]["prev"], body["month"]["next"]), (None, None))
+        src = body["source"]
+        self.assertEqual(
+            (src["type"], src["assignOnly"], src["left"], src["compType"]), ("relaxation", True, 0.75, "shift")
+        )
+        days = self.days(res)
+        self.assertEqual(days["2026-10-27"]["amounts"], [0.25, 0.5, 0.75])  # absent: up to the 0.75 chosen
+        self.assertFalse(days["2026-10-28"]["selectable"])  # present
+        self.assertEqual(days["2026-10-25"]["status"], "off_day")  # Sunday
+
+    def test_the_shifts_chosen_in_the_assign_row_limit_the_amounts(self):
+        res = self.client.get(
+            "/api/compensation/placements/calendar",
+            {"employeeId": self.asha.id, "source": f"relaxation:{self.old.id}", "shifts": "0.25"},
+            **self.admin,
+        )
+        self.assertEqual(self.days(res)["2026-10-27"]["amounts"], [0.25])
+
+    def test_a_record_from_the_claim_date_on_is_claimed_instead_and_nothing_is_posted(self):
+        src = self.calendar(f"relaxation:{self.ot.id}").json()["source"]
+        self.assertEqual((src["canPlace"], src["refusalCode"]), (False, "use_claim"))
+        res = self.place({"type": "relaxation", "id": self.old.id}, date(2026, 10, 27), 0.75)
+        self.assertEqual((res.status_code, res.json()["code"]), (400, "assign_only"))

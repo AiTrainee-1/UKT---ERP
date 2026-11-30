@@ -423,6 +423,43 @@ def penalty_early_out_check(last_secs: int, shift, settings, window_early=None, 
     )
 
 
+def early_out_half_day_check(last_secs: int, shift, settings, window_early=None, applied_evening: bool = False):
+    """Early exit = Half Day (owner 2026-11-30), pure: (is_half_day, minutes_early, reason).
+
+    A staff day whose last punch is BEFORE settings.early_out_half_day_before (16:30) and before the day's effective
+    end is a Half Day (0.50 shift) instead of a Penalty Early Out; leaving at / after that time but still early keeps the
+    Penalty Early Out (penalty_early_out_check). `shift` is the day's EFFECTIVE shift (an approved in-cap Evening
+    Early-Out permission or a company-announced early-out already applied), `last_secs` the last punch in seconds since
+    the day's midnight; a punch counts as its own whole minute (16:29:59 is before 16:30, 16:30:10 is not). Works
+    whatever the Penalty Early Out switch says; an empty time switches it off. A shift that runs past midnight is never
+    judged here, as with the penalty."""
+    cutoff = getattr(settings, "early_out_half_day_before", None)
+    if not cutoff or shift is None or not getattr(shift, "end_time", None):
+        return False, 0, None
+    start = getattr(shift, "start_time", None)
+    if start is not None and _t2s(shift.end_time) <= _t2s(start):
+        return False, 0, None
+    # the effective end, exactly as penalty_early_out_check measures it: an announced early-out has no grace
+    grace_s = int(getattr(shift, "grace_period_minutes", 0) or 0) * 60
+    end_s = _t2s(shift.end_time) - grace_s if window_early is not None else _t2s(shift.end_time)
+    punch_s = last_secs // 60 * 60
+    cutoff_s = _t2s(cutoff)
+    if punch_s >= cutoff_s or punch_s >= end_s:
+        return False, 0, None
+    minutes_early = (end_s - punch_s) // 60
+    if window_early is not None:
+        what = "the company-announced early-out"
+    elif applied_evening:
+        what = "the shift end moved earlier by an approved Evening Early-Out permission"
+    else:
+        what = "the shift end"
+    return True, minutes_early, (
+        f"Half Day for leaving early: last punch {arrival_hhmm(last_secs)} is before {arrival_hhmm(cutoff_s)} "
+        f"({minutes_early} min before {what} {arrival_hhmm(end_s)}), so the day counts as a Half Day (0.50 shift) "
+        "instead of a Penalty Early Out"
+    )
+
+
 def early_out_penalty_deduction(settings) -> Decimal:
     """The shift a Penalty Early Out takes off its day, kept between 0 and 1."""
     raw = getattr(settings, "early_out_penalty_deduction", Decimal("0.25"))
@@ -1689,6 +1726,7 @@ def compute_day_record(emp, d: date_type, punch_logs=None, settings=None,
                     first_half_limit_s=limits.first_half_until if limits else None,
                 )
 
+            arrival_note = zone = None  # the arrival timeline's note / zone, when it has one
             if limits is not None and day_secs:
                 zone = arrival_zone_of(day_secs[0], limits, permission_covers=applied_morning)
                 computed["arrival_zone"] = zone
@@ -1700,7 +1738,7 @@ def compute_day_record(emp, d: date_type, punch_logs=None, settings=None,
                     computed["is_late"] = False
                     computed["late_reason"] = _reason_without(computed.get("late_reason"), "Morning Late-In")
                 if zone in (ZONE_EXCUSED, ZONE_QUARTER, ZONE_SECOND_HALF) and not comp_day and not leave_slot:
-                    note = explain_arrival(
+                    note = arrival_note = explain_arrival(
                         zone, day_secs[0], limits, applied_morning, settings.arrival_quarter_deduction,
                         deducted=status == AttendanceDayRecord.STATUS_PRESENT,
                     )
@@ -1724,6 +1762,7 @@ def compute_day_record(emp, d: date_type, punch_logs=None, settings=None,
             # its grace has passed, and the day is stored as provisional so the background refresh works it out again
             # then (owner 2026-11-13: no Early-Out, and above all no Penalty Early Out deduction, for a lunch punch).
             evening_open = _evening_open_until(d, effective_shift)
+            half_applied = False  # the early exit made the day a Half Day (below)
             if evening_open is not None:
                 fields["provisional_until"] = evening_open
                 if computed.get("early_leave"):
@@ -1739,6 +1778,32 @@ def compute_day_record(emp, d: date_type, punch_logs=None, settings=None,
                 is_penalty, minutes_early, why = penalty_early_out_check(
                     day_secs[-1], effective_shift, settings, window_early=win_early, applied_evening=applied_evening,
                 )
+                # Early exit = Half Day (owner 2026-11-30): leaving before early_out_half_day_before (16:30) makes the
+                # day a Half Day (0.50) INSTEAD of the Penalty Early Out above; a later early exit keeps the penalty.
+                # The same days the penalty would judge (otherwise Present, no half-day leave / CL / compensation half),
+                # charged once: the Half Day replaces any quarter-shift arrival deduction, and the day is an Early-Out
+                # mark in the late pool only when the penalty's "also count in the late pool" switch says so.
+                half_early, half_minutes, half_why = early_out_half_day_check(
+                    day_secs[-1], effective_shift, settings, window_early=win_early, applied_evening=applied_evening,
+                )
+                if half_early and not leave_slot and computed.get("status") == AttendanceDayRecord.STATUS_PRESENT:
+                    computed["status"] = AttendanceDayRecord.STATUS_HALF
+                    computed["shifts_earned"] = Decimal("0.50")
+                    computed["is_half_shift"] = True
+                    computed["early_leave"] = bool(getattr(settings, "early_out_penalty_in_late_pool", False))
+                    if computed["early_leave"]:
+                        half_why += "; also counted as one Early-Out mark in the late pool"
+                    computed["early_out_minutes"] = half_minutes
+                    reason = _reason_without(computed.get("late_reason"), "Evening Early-Out")
+                    if arrival_note and zone == ZONE_QUARTER and reason:
+                        # the quarter-shift arrival is no longer deducted: the Half Day already took the whole evening
+                        reason = reason.replace(arrival_note, explain_arrival(
+                            zone, day_secs[0], limits, applied_morning, settings.arrival_quarter_deduction,
+                            deducted=False, cost="the day is a Half Day for leaving early, so nothing further is deducted",
+                        ))
+                    computed["late_reason"] = "; ".join([r for r in [reason, half_why] if r])
+                    is_penalty = False
+                    half_applied = True
                 if is_penalty and not leave_slot and computed.get("status") == AttendanceDayRecord.STATUS_PRESENT:
                     deduction = early_out_penalty_deduction(settings)
                     earned = Decimal(str(computed.get("shifts_earned") or 0))
@@ -1752,12 +1817,12 @@ def compute_day_record(emp, d: date_type, punch_logs=None, settings=None,
                     computed["late_reason"] = "; ".join(
                         [r for r in [_reason_without(computed.get("late_reason"), "Evening Early-Out"), why] if r]
                     )
-                if computed.get("early_leave") or computed.get("penalty_early_out"):
+                if (computed.get("early_leave") or computed.get("penalty_early_out")) and not half_applied:
                     computed["early_out_minutes"] = minutes_early
 
             if (
                 win_early is not None and not comp_day and settings.evening_early_out_enabled and len(day_times) > 1
-                and evening_open is None and not computed.get("penalty_early_out")
+                and evening_open is None and not computed.get("penalty_early_out") and not half_applied
             ):
                 # An announced early-out was USED when the same exit would have been an Early-Out against the shift's
                 # own end (with any approved permission) but is not one against the announced time.

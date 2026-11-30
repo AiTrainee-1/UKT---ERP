@@ -54,6 +54,8 @@ export type StaffDayInput = {
   eveningPermission?: boolean;
   /** Penalty Early Out; omitted = switched off. */
   penalty?: PenaltySettings;
+  /** Early exit = Half Day: a last punch before this minute (and before the end) is a Half Day; omitted / null = off. */
+  halfDayBefore?: number | null;
 };
 
 /** The Penalty Early Out settings (PayrollSettings.early_out_penalty_*). */
@@ -104,9 +106,28 @@ export type StaffDay = {
   earlyOutBefore: number;
   /** A Penalty Early Out (its deduction is already out of `shifts`). */
   penalty: boolean;
+  /** Made a Half Day by leaving before the Half Day time (instead of a Penalty Early Out). */
+  halfDayForLeaving: boolean;
 };
 
 const clamp01 = (n: number) => (Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 0);
+
+/**
+ * attendance_final.early_out_half_day_check: a last punch (its own minute) before `before` and before the
+ * (permission-moved) shift end makes an otherwise Full Day a Half Day; returns how many minutes before the end it is.
+ */
+export function earlyOutHalfDay(
+  last: number,
+  shift: ExampleShift,
+  before: number | null | undefined,
+  eveningPermission = false,
+): { halfDay: boolean; minutesEarly: number } {
+  const end = shift.end - (eveningPermission ? PERMISSION_MINUTES : 0);
+  const punch = Math.floor(last);
+  if (before === null || before === undefined || punch >= before || punch >= end)
+    return { halfDay: false, minutesEarly: 0 };
+  return { halfDay: true, minutesEarly: end - punch };
+}
 
 /**
  * attendance_final.compute_day_record for a staff day (no Compensation Day, no half-day leave): Full / Half / Absent from
@@ -130,6 +151,7 @@ export function judgeStaffDay(input: StaffDayInput): StaffDay {
       limits,
       earlyOutBefore,
       penalty: false,
+      halfDayForLeaving: false,
     };
   }
   const zone = limits ? arrivalZone(clock(punches[0]), limits, !!input.morningPermission) : null;
@@ -138,7 +160,18 @@ export function judgeStaffDay(input: StaffDayInput): StaffDay {
   const last = punches.length > 1 ? punches[punches.length - 1] : null;
   let earlyOut = input.eveningEarlyOut && last !== null && last < earlyOutBefore;
   let penalty = false;
-  if (input.penalty && last !== null && half.status === "present") {
+  let status = half.status;
+  let halfDayForLeaving = false;
+  if (last !== null && half.status === "present") {
+    halfDayForLeaving = earlyOutHalfDay(last, shift, input.halfDayBefore, !!input.eveningPermission).halfDay;
+    if (halfDayForLeaving) {
+      // the Half Day replaces the Penalty Early Out and any quarter-shift arrival cut
+      status = "half_shift";
+      shifts = 0.5;
+      earlyOut = !!input.penalty?.inLatePool;
+    }
+  }
+  if (input.penalty && last !== null && status === "present") {
     penalty = penaltyEarlyOut(last, shift, input.penalty, !!input.eveningPermission).penalty;
     if (penalty) {
       shifts = Math.max(0, shifts - Math.min(clamp01(input.penalty.deduction), shifts));
@@ -146,7 +179,7 @@ export function judgeStaffDay(input: StaffDayInput): StaffDay {
     }
   }
   return {
-    status: half.status,
+    status,
     shifts,
     zone,
     late: input.morningLateIn && zone === "late",
@@ -154,6 +187,7 @@ export function judgeStaffDay(input: StaffDayInput): StaffDay {
     limits,
     earlyOutBefore,
     penalty,
+    halfDayForLeaving,
   };
 }
 

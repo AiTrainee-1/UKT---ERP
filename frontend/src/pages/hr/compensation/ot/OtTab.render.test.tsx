@@ -327,6 +327,24 @@ describe("the Assign dialog", () => {
     expect(text(button("assign-submit"))).toBe("Assign 2 records");
   });
 
+  it("Choose date opens the employee's attendance of the OT month and fills the granted date (2026-11-28)", async () => {
+    await openAssign();
+    click(must("assign-choose-E13-2026-10-05"));
+    await waitFor(() => !!q("pc-day-2026-10-05"), "the calendar");
+    expect(text(q("rdp-dialog"))).toContain("Choose the day for");
+    // a present day cannot be picked: its reason is shown and Use this date stays off
+    click(must("pc-day-2026-10-01"));
+    expect(text(q("pc-day-info"))).toContain("Present");
+    expect(button("rdp-use").disabled).toBe(true);
+    // the absent day takes the row's 0.50: picked, and Use this date fills the row
+    click(must("pc-day-2026-10-05"));
+    expect(text(q("rdp-summary"))).toContain("0.50");
+    click(must("rdp-use"));
+    await waitFor(() => !q("rdp-dialog"), "the picker to close");
+    expect(input("assign-claim-E13-2026-10-05").value).toBe("2026-10-05");
+    expect(world.requests().some((r) => r.includes("source=relaxation%3A") && r.includes("shifts=0.5"))).toBe(true);
+  });
+
   it("limits every date to the month of the overtime", async () => {
     await openAssign();
     for (const id of ["assign-date-all", "assign-claim-E13-2026-10-05", "assign-claim-E11-2026-10-09"]) {

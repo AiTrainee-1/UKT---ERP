@@ -97,6 +97,15 @@ export const ATTENDANCE_SETTINGS: SettingMeta[] = [
     keywords: ["penalty", "early out", "leave early", "left early", "deduction", "0.25", "75 minutes", "quarter"],
   },
   {
+    id: "penalty-early-out-half-day",
+    tab: "attendance",
+    section: PENALTY,
+    title: "Half Day when leaving before",
+    purpose:
+      "A day whose last punch is before this time (and before the shift end) is a Half Day (0.50 shift) instead of a Penalty Early Out. Leaving at or after this time, but still long before the shift end, keeps the Penalty Early Out (0.75).",
+    keywords: ["half day", "early out", "leave early", "left early", "16:30", "4:30", "penalty", "0.50"],
+  },
+  {
     id: "penalty-early-out-minutes",
     tab: "attendance",
     section: PENALTY,

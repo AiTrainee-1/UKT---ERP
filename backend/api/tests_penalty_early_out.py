@@ -112,6 +112,8 @@ class EngineBase(TestCase):
         ps.early_out_penalty_deduction = Decimal("0.25")
         ps.early_out_penalty_from = "shift_end"
         ps.early_out_penalty_in_late_pool = False
+        # the penalty on its own: leaving before 16:30 is a Half Day since 2026-11-30 (tests_early_out_half_day)
+        ps.early_out_half_day_before = None
         ps.compensation_feature_enabled = False
         ps.save()
         self.shift = ShiftTemplate.objects.create(

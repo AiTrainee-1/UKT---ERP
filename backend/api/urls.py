@@ -1115,4 +1115,17 @@ urlpatterns = [
     # ── Employees -> Factory Employees (factory_employee_views.py; 2026-11-20) ──
     path("", include("api.urls_factory_employees")),
     path("", include("api.urls_hr_analytics")),
+    # ── the shared HR Automation engine: emails, queue, letters, activity, settings + the public portal (api/hr_automation/) ──
+    path("", include("api.hr_automation.urls")),
+    # ── Staff Onboarding (HR pages + the candidate's portal; api/onboarding/, 2026-11-28) ──
+    path("", include("api.onboarding.urls")),
+    # ── Staff Offboarding (HR pages + the exit / clearance / settlement review portals; api/offboarding/, 2026-11-28) ──
+    path("", include("api.offboarding.urls")),
+    # ── Company Vehicle (fleet, trips, permanent holders, service, drivers, reports, settings; api/vehicles/, 2026-11-28) ──
+    path("", include("api.vehicles.urls")),
+    # ── Company Vehicle portal (/vehicle-login): its own session + Account Management -> Vehicle portal logins ──
+    path("", include("api.vehicle_portal.urls")),
+    # ── Recruitment & Workforce (headcount, requirements, openings, applicants, interviews, settings + the public careers
+    # page; api/recruitment_plus/, 2026-11-30) ──
+    path("", include("api.recruitment_plus.urls")),
 ]

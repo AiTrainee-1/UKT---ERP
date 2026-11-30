@@ -45,6 +45,30 @@ class ApiConfig(AppConfig):
 
         approval_workflow._connect_cache_invalidation()
 
+        try:
+            # Staff Onboarding's queue handler, after-send step, {{variables}} and portal code policy (no database use)
+            from .onboarding import automation as onboarding_automation
+
+            onboarding_automation.register()
+        except Exception as e:
+            logger.warning("Staff Onboarding automation hooks skipped: %s", e)
+
+        try:
+            # Staff Offboarding's queue handler, after-send step and {{variables}} (no database use)
+            from .offboarding import automation as offboarding_automation
+
+            offboarding_automation.register()
+        except Exception as e:
+            logger.warning("Staff Offboarding automation hooks skipped: %s", e)
+
+        try:
+            # Recruitment & Workforce's queue handler and {{variables}} (applicant, requisition, opening, interview)
+            from .recruitment_plus import automation as recruitment_automation
+
+            recruitment_automation.register()
+        except Exception as e:
+            logger.warning("Recruitment & Workforce automation hooks skipped: %s", e)
+
         # Both of these read or write the database, which is not allowed while apps are loading: see run_after_apps_ready.
         run_after_apps_ready("api-startup", self._bootstrap_admin_account, self._start_scheduler)
 
@@ -195,6 +219,14 @@ class ApiConfig(AppConfig):
             logger.warning("Auto-Reject Requests scheduler bootstrap skipped: %s", e)
 
         try:
+            # the HR Automation email queue (reminders and notices of Onboarding / Offboarding / Recruitment): every minute
+            from .hr_automation import scheduler as hr_automation_scheduler
+
+            hr_automation_scheduler.start_scheduler_if_needed()
+        except Exception as e:
+            logger.warning("HR Automation queue scheduler bootstrap skipped: %s", e)
+
+        try:
             # phone pushes still waiting after a restart, stuck pushes, Expo's delivery receipts: every minute
             push_delivery_scheduler.start_scheduler_if_needed()
         except Exception as e:
@@ -207,3 +239,12 @@ class ApiConfig(AppConfig):
             chat_media_scheduler.start_scheduler_if_needed()
         except Exception as e:
             logger.warning("Chat media expiry sweep bootstrap skipped: %s", e)
+
+        try:
+            # Company Vehicle: the overdue-return email to HR, every 5 minutes; sends nothing while its Settings switch is
+            # off (the default)
+            from .vehicles import scheduler as vehicles_scheduler
+
+            vehicles_scheduler.start_scheduler_if_needed()
+        except Exception as e:
+            logger.warning("Company Vehicle overdue email check bootstrap skipped: %s", e)

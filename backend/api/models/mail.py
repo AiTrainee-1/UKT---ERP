@@ -61,6 +61,28 @@ class EmailMessageLog(models.Model):
     created_at = models.DateTimeField(auto_now_add=True, db_column="created_at")
     updated_at = models.DateTimeField(auto_now=True, db_column="updated_at")
 
+    # ── the HR Automation engine (2026-11-28, migration 0197; api/hr_automation/). Every column has a database default, so
+    # rows written before it read sensibly: one To address (recipient_email), no Cc / Bcc, no stored HTML, not manual.
+    # Every To address, comma-separated (recipient_email stays the first one), and the Cc / Bcc addresses.
+    to_emails = models.TextField(blank=True, default="", db_default="")
+    cc_emails = models.TextField(blank=True, default="", db_default="")
+    bcc_emails = models.TextField(blank=True, default="", db_default="")
+    # The exact HTML that went out ("" for rows from before 2026-11-28, and for refusals that never rendered it).
+    message_html = models.TextField(blank=True, default="", db_default="")
+    # HR wrote it by hand (Compose / Resend) | the engine or the queue sent it on its own.
+    is_manual = models.BooleanField(default=False, db_default=False)
+    automatic = models.BooleanField(default=False, db_default=False)
+    # The resend this row is (the original row), when it is one.
+    resend_of = models.ForeignKey(
+        "self", null=True, blank=True, on_delete=models.SET_NULL, related_name="resends", db_column="resend_of_id"
+    )
+    # What `ref_id` points at ("onboarding_candidate", "resignation", "applicant", "employee" ...; "" for older rows).
+    ref_type = models.TextField(blank=True, default="", db_default="")
+    # The queue job that sent it (hr_automation.queue).
+    job = models.ForeignKey(
+        "AutomationJob", null=True, blank=True, on_delete=models.SET_NULL, related_name="email_logs", db_column="job_id"
+    )
+
     class Meta:
         db_table = "email_message_log"
         ordering = ["-created_at"]
@@ -88,6 +110,13 @@ class EmailSettings(models.Model):
     document_emails_enabled = models.BooleanField(default=True, db_column="document_emails_enabled")
     visitor_emails_enabled = models.BooleanField(default=True, db_column="visitor_emails_enabled")
     recruitment_emails_enabled = models.BooleanField(default=True, db_column="recruitment_emails_enabled")
+    # Staff Onboarding / Staff Offboarding automatic emails (the HR Automation engine, 2026-11-28, migration 0197).
+    onboarding_emails_enabled = models.BooleanField(
+        default=True, db_default=True, db_column="onboarding_emails_enabled"
+    )
+    offboarding_emails_enabled = models.BooleanField(
+        default=True, db_default=True, db_column="offboarding_emails_enabled"
+    )
     # Most emails one calendar day (IST) may send; the rest are held back as "blocked". Gmail stops a
     # regular account at about 500 a day and Google Workspace at about 2,000, and a stopped account also
     # stops every other mail from it. 0 = no limit.

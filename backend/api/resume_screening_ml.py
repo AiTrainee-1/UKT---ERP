@@ -451,7 +451,16 @@ def screen_resume(
     text = extract_text(io.BytesIO(file_bytes), filename)
     if not text.strip():
         raise ValueError("Could not extract any text from this file (it may be a scanned image with no text layer).")
+    return screen_text(text, rule_set, vocabulary, soft_skill_vocabulary, known_cities)
 
+
+def screen_text(
+    text: str, rule_set,
+    vocabulary: list[str], soft_skill_vocabulary: list[str], known_cities: list[str],
+) -> dict:
+    """screen_resume() for text already extracted (Recruitment & Workforce's smarter screening,
+    recruitment_plus/screening_ai.py, scores the same text locally before blending in Gemini). `rule_set` is a
+    HiringRuleSet or any object with the same attributes (a job opening's requirements)."""
     nlp = None
     try:
         nlp = _get_nlp()

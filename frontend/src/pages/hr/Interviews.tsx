@@ -1,6 +1,7 @@
-import { useState, useEffect } from "react";
+import { Fragment, useState, useEffect } from "react";
 import { TONE } from "@/lib/statusTones";
 import HrLayout from "@/components/HrLayout";
+import InterviewsPage from "@/pages/hr/recruitment/workforce/interviews/InterviewsPage";
 import {
   Pagination,
   PaginationContent,
@@ -50,8 +51,19 @@ import { canApprove, useAuth } from "@/contexts/AuthContext";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
-import { Plus, Briefcase, Users, CheckSquare, XSquare, Share2, Trash2, Eye } from "lucide-react";
+import { Plus, Briefcase, Users, CheckSquare, XSquare, Share2, Trash2, Eye, MailPlus } from "lucide-react";
 import { CircleLoader } from "@/components/ui/CircleLoader";
+import { ComposeEmailDialog } from "@/components/hr-automation/ComposeEmailDialog";
+import { COMMUNICATION_KEY, EmailLogPanel } from "@/components/hr-automation/EmailLogPanel";
+import { useLevel } from "@/lib/tab-access";
+import { RowAction, RowActions } from "@/pages/hr/settlement/table-kit";
+
+/** What "Write an email" starts with for an applicant (HR changes any of it). */
+const applicantEmailDefaults = (app: Applicant, jobTitle?: string | null) => ({
+  defaultTo: app.email ? [app.email] : [],
+  defaultSubject: `Your application${jobTitle ? ` for ${jobTitle}` : ""}`,
+  defaultBody: `Dear ${app.name},\n\n\n\nRegards,\nHR team, {{company_name}}`,
+});
 
 const jobSchema = z.object({
   title: z.string().min(1, "Title required"),
@@ -72,11 +84,19 @@ function statusBadge(status: string) {
   return <Badge className={map[status] ?? ""}>{status}</Badge>;
 }
 
-export default function Interviews() {
+/**
+ * The job postings, their shareable apply links and their applicants (the Interviews page before Phase 4). Since
+ * 2026-11-30 it is the "Job postings" tab of Interviews (`embedded`: inside the page's own layout and title).
+ */
+export function JobPostings({ embedded = false }: { embedded?: boolean } = {}) {
+  const Shell = embedded ? Fragment : HrLayout;
   const [newJobOpen, setNewJobOpen] = useState(false);
   const [selectedJobId, setSelectedJobId] = useState<number | null>(null);
   const [deleteJobId, setDeleteJobId] = useState<number | null>(null);
   const [viewApplicant, setViewApplicant] = useState<Applicant | null>(null);
+  // Writing an email and the email history are "Emails & letters" (recruitment.communication): View reads, Edit sends.
+  const commLevel = useLevel()(COMMUNICATION_KEY);
+  const [composeFor, setComposeFor] = useState<Applicant | null>(null);
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const { user } = useAuth();
@@ -175,24 +195,28 @@ export default function Interviews() {
 
   if (jobsLoading || appLoading) {
     return (
-      <HrLayout>
+      <Shell>
         <div className="flex items-center justify-center min-h-[calc(100vh-140px)]">
           <CircleLoader texts={["UK Textiles", "Interviews", "Loading"]} />
         </div>
-      </HrLayout>
+      </Shell>
     );
   }
 
   return (
-    <HrLayout>
+    <Shell>
       <div className="space-y-5">
-        <div className="flex items-center justify-between">
-          <div>
-            <h2 className="text-2xl font-black">Interviews</h2>
-            <p className="text-muted-foreground text-sm mt-0.5">
-              Job postings, shareable apply links, and applicant pipeline
-            </p>
-          </div>
+        <div className="flex items-center justify-between gap-3">
+          {embedded ? (
+            <p className="text-muted-foreground text-sm">Job postings, shareable apply links, and applicant pipeline</p>
+          ) : (
+            <div>
+              <h2 className="text-2xl font-black">Interviews</h2>
+              <p className="text-muted-foreground text-sm mt-0.5">
+                Job postings, shareable apply links, and applicant pipeline
+              </p>
+            </div>
+          )}
           <Button onClick={() => setNewJobOpen(true)} data-testid="button-new-job">
             <Plus size={16} className="mr-2" /> Post Job
           </Button>
@@ -377,16 +401,26 @@ export default function Interviews() {
                             <TableCell>{statusBadge(app.status ?? "applied")}</TableCell>
                             <TableCell className="pr-4">
                               <div className="flex items-center justify-end gap-2">
-                                <Button
-                                  type="button"
-                                  variant="ghost"
-                                  size="sm"
-                                  className="h-8 px-2"
-                                  onClick={() => setViewApplicant(app)}
-                                  data-testid={`button-view-applicant-${app.id}`}
-                                >
-                                  <Eye size={14} />
-                                </Button>
+                                <RowActions>
+                                  <RowAction
+                                    label="Application details"
+                                    icon={<Eye size={15} />}
+                                    color="blue"
+                                    onClick={() => setViewApplicant(app)}
+                                    testId={`button-view-applicant-${app.id}`}
+                                    aria={`Application details of ${app.name}`}
+                                  />
+                                  {commLevel !== "hidden" && (
+                                    <RowAction
+                                      label="Write an email"
+                                      icon={<MailPlus size={15} />}
+                                      color="blue"
+                                      onClick={() => setComposeFor(app)}
+                                      testId={`button-email-applicant-${app.id}`}
+                                      aria={`Write an email to ${app.name}`}
+                                    />
+                                  )}
+                                </RowActions>
                                 <Select
                                   value={app.status ?? "applied"}
                                   onValueChange={(v) => updateApplicant(app.id, v)}
@@ -546,8 +580,8 @@ export default function Interviews() {
         </AlertDialogContent>
       </AlertDialog>
 
-      <Dialog open={!!viewApplicant} onOpenChange={(open) => !open && setViewApplicant(null)}>
-        <DialogContent className="max-w-lg">
+      <Dialog open={!!viewApplicant && !composeFor} onOpenChange={(open) => !open && setViewApplicant(null)}>
+        <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Application details</DialogTitle>
             <DialogDescription>
@@ -590,15 +624,48 @@ export default function Interviews() {
               <p className="text-xs text-muted-foreground">
                 Applied {viewApplicant.createdAt ? new Date(viewApplicant.createdAt).toLocaleString() : "—"}
               </p>
+              {commLevel !== "hidden" && (
+                <EmailLogPanel module="all" refType="applicant" refId={viewApplicant.id} title="Emails" pageSize={5} />
+              )}
             </div>
           )}
-          <DialogFooter>
+          <DialogFooter className="gap-2">
+            {commLevel !== "hidden" && viewApplicant && (
+              <Button
+                variant="outline"
+                className="gap-1.5"
+                onClick={() => setComposeFor(viewApplicant)}
+                data-testid="button-compose-applicant"
+              >
+                <MailPlus size={14} /> Write an email
+              </Button>
+            )}
             <Button variant="outline" onClick={() => setViewApplicant(null)} data-testid="button-close-applicant">
               Close
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </HrLayout>
+
+      {composeFor && (
+        <ComposeEmailDialog
+          onClose={() => setComposeFor(null)}
+          module="recruitment"
+          refType="applicant"
+          refId={composeFor.id}
+          context={`${composeFor.name}${composeFor.jobTitle ? ` · applied for ${composeFor.jobTitle}` : ""}`}
+          readOnly={commLevel !== "edit"}
+          {...applicantEmailDefaults(
+            composeFor,
+            composeFor.jobTitle ?? jobs?.find((j) => j.id === composeFor.jobId)?.title,
+          )}
+        />
+      )}
+    </Shell>
   );
+}
+
+/** Recruitment -> Interviews (/hr/interviews/<tab>): Schedule | Job postings (the page above, unchanged). */
+export default function Interviews() {
+  return <InterviewsPage postings={<JobPostings embedded />} />;
 }

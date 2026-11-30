@@ -727,6 +727,9 @@ export type PayrollSettingsItem = {
   earlyOutPenaltyDeduction?: number;
   earlyOutPenaltyFrom?: "shift_end" | "deadline";
   earlyOutPenaltyInLatePool?: boolean;
+  // Early exit = Half Day (staff, company-wide, 2026-11-30): a last punch before this "HH:MM" (and before the shift
+  // end) makes the day a Half Day (0.50) instead of a Penalty Early Out. "" = off. Ships as "16:30".
+  earlyOutHalfDayBefore?: string;
   // Half-Day Detection (staff) -a punch at/after Second Half Start counts as the Evening Half. The fixed First Half
   // End time is retired (each shift's own first-half limit, from the arrival timeline below, replaces it); it is
   // still reported for older clients and for employees with no shift.
