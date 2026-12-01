@@ -56,6 +56,7 @@ from django.db.models import Count, Max, Q, Sum
 from django.utils import timezone
 
 from . import approval_workflow as approval
+from . import compensation_rules as comp_rules
 from .clock import ist_today
 from .compensation_shared import (
     SHIFT_TEXT,
@@ -442,10 +443,18 @@ def _old_rule_error(kind: str, day: dt.date, ctx: Context, record: OvertimeRecor
     """ot_* and birthday follow the claim rules only from claims_from on (owner decision 6: no history rewrite); a
     birthday also from the birthday-only CompensationConfig.birthday_claims_from (owner 2026-11-25). An OT record under the
     chosen-date rules (ot_claims.is_v2_record: from CompensationConfig.ot_claims_from, 2026-11-30) is claimed too."""
+    # nothing is automatic from rules.AUTO_COMPENSATION_END (1 Oct 2026) on, whatever the dates say: the "applied
+    # automatically" sentences never name a later day
     if kind == HolidayWorkClaim.KIND_BIRTHDAY:
         if ctx.cfg.birthday_claims_apply_on(day):
             return None
-        since = date_text(min(d for d in (ctx.cfg.claims_from, ctx.cfg.birthday_claims_from) if d is not None))
+        since = date_text(
+            min(
+                d
+                for d in (ctx.cfg.claims_from, ctx.cfg.birthday_claims_from, comp_rules.AUTO_COMPENSATION_END)
+                if d is not None
+            )
+        )
         return ClaimError(
             "not_eligible", f"Before {since} birthday leave was applied automatically, so there is nothing to claim."
         )
@@ -458,6 +467,13 @@ def _old_rule_error(kind: str, day: dt.date, ctx: Context, record: OvertimeRecor
             return None
     since = date_text(ctx.cfg.claims_from)
     if kind == HolidayWorkClaim.KIND_OT_ALLOWANCE:
+        since = date_text(
+            min(
+                d
+                for d in (ctx.cfg.claims_from, ctx.cfg.ot_claims_from, comp_rules.AUTO_COMPENSATION_END)
+                if d is not None
+            )
+        )
         text = f"Before {since} the late-in allowance was applied automatically, so there is nothing to claim."
     else:
         text = f"Before {since} OT shift compensation was given by HR: please contact HR about this day."

@@ -45,6 +45,16 @@ class ApiConfig(AppConfig):
 
         approval_workflow._connect_cache_invalidation()
 
+        # No automatic compensation from 1 Oct 2026 (owner 2026-12-01): at the end of every `migrate`, work out again the
+        # stored days that still carry it (a no-op once done; auto_compensation_cleanup.py says why not in migration 0210)
+        from django.db.models.signals import post_migrate
+
+        from . import auto_compensation_cleanup
+
+        post_migrate.connect(
+            auto_compensation_cleanup.after_migrate, sender=self, dispatch_uid="api_auto_compensation_cleanup"
+        )
+
         try:
             # Staff Onboarding's queue handler, after-send step, {{variables}} and portal code policy (no database use)
             from .onboarding import automation as onboarding_automation

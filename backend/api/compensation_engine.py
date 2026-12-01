@@ -25,6 +25,13 @@ Type 1 allowance applies to any arrival; an allowance is placed on a chosen date
 use_date: CompContext.allowance_placed, loaded once with the context) and moves THAT day's limits by its minutes. A legacy
 approved claim without use_date keeps its next working day.
 
+No automatic compensation from 1 Oct 2026, EVER (owner decision 2026-12-01): compensation_rules.AUTO_COMPENSATION_END is
+a code constant, so no Settings date brings the automatic rules back. The automatic next-day allowance only ever applies
+to an arrival before it (an arrival from it on is relaxed only by an approved claim or a placement), and a birthday from
+it on never follows the old rule (CompensationConfig.birthday_claims_apply_on). Days before it keep exactly what the
+automatic rules gave them, however often they are worked out again. Migration 0210 / auto_compensation_cleanup.py removed
+what had already been stored from it on.
+
 Query discipline: a bulk caller (compute_month_records / compute_range_records) builds ONE CompContext for its employee
 and range - a fixed handful of queries whatever the number of days - and the day-level helpers below do no queries of
 their own on that path. A single-day caller gets the same context built for just that day. A loop over MANY employees
@@ -61,6 +68,10 @@ KIND_RELAXATION = "relaxation"
 # like a Casual Leave. Its own marker, so the calendars tell it apart from the birthday's own paid leave ("birthday"); every
 # reader that looks for "birthday" in the marker (reports, MD analytics) still counts it as a paid birthday day.
 KIND_BIRTHDAY_COMP = "birthday_comp"
+
+# No automatic compensation on or after this day (see the module docstring; defined in the pure rules module so the models
+# can read it too)
+AUTO_COMPENSATION_END = rules.AUTO_COMPENSATION_END
 
 
 @dataclass
@@ -242,13 +253,14 @@ def build_context(settings, date_from: date_type, date_to: date_type, employee_i
 
 def _approved_allowance_claims(config, date_from: date_type, date_to: date_type, employee_ids=None) -> dict:
     """{(employee_id, OT date): (minutes, extra)} of the approved ot_allowance claims whose OT date may feed an arrival in
-    [date_from, date_to] (the previous working day lies up to LOOKBACK_DAYS back). One query; none at all when the whole
-    range is before claims_from (every arrival there follows the old automatic rule). Only the LEGACY claims (no use_date:
-    approved under the 2026-11-19 flow, they keep their next working day); a claim placed on a chosen date is
-    placed_allowances'."""
+    [date_from, date_to] (the previous working day lies up to LOOKBACK_DAYS back). One query; none at all when every
+    arrival of the range still follows the old automatic rule (the range ends before claims_from AND before
+    AUTO_COMPENSATION_END: from that day on an arrival's allowance can only come from a claim, whatever its OT date). Only
+    the LEGACY claims (no use_date: approved under the 2026-11-19 flow, they keep their next working day); a claim placed
+    on a chosen date is placed_allowances'."""
     from .models import HolidayWorkClaim
 
-    if config.claims_from is not None and date_to <= config.claims_from:
+    if rules.automatic_compensation_on(date_to) and config.claims_from is not None and date_to <= config.claims_from:
         return {}
     rows = HolidayWorkClaim.objects.filter(
         kind=HolidayWorkClaim.KIND_OT_ALLOWANCE,
@@ -309,10 +321,13 @@ class BirthdayUseDay:
 def birthday_uses_possible(config, date_to: date_type) -> bool:
     """Can a Birthday Compensation use be dated on or before `date_to` at all? Uses come only from birthdays under the
     new birthday rule (CompensationConfig.birthday_claims_apply_on) and lie in the birthday's month, so a range that ends
-    before the month of the first such birthday has none: no query (the old-rule ranges cost what they always did)."""
+    before the month of the first such birthday has none: no query (the old-rule ranges cost what they always did). Every
+    birthday from AUTO_COMPENSATION_END on follows the new rule, whatever the dates say."""
     if config is None or config.claims_from is None:
         return True
-    first = min(d for d in (config.claims_from, config.birthday_claims_from) if d is not None)
+    first = min(
+        d for d in (config.claims_from, config.birthday_claims_from, rules.AUTO_COMPENSATION_END) if d is not None
+    )
     return date_to >= first.replace(day=1)
 
 
@@ -506,13 +521,18 @@ def allowance_for_arrival(emp, d: date_type, ctx: CompContext, settings, prefetc
     with use_date = d; ctx.allowance_placed) moves the limits by its minutes, whatever day it was earned on; (2) else a
     legacy approved claim WITHOUT use_date for the previous working day, as above; (3) the automatic rule only for an
     arrival before CompensationConfig.ot_claims_from (from that day on an allowance is a balance item placed on a chosen
-    date, never automatic)."""
+    date, never automatic).
+
+    And never for an arrival on/after AUTO_COMPENSATION_END (1 Oct 2026, a code constant, owner 2026-12-01): from that day
+    on only (1) and (2) can relax an arrival, whatever the Settings dates say; (2) then also covers a legacy approved claim
+    whose OT day is before claims_from (a granted claim, not the automatic rule)."""
     if not (ctx.master and ctx.config is not None):
         return None
     placed = ctx.allowance_placed.get((emp.pk, d))
     if placed is not None and placed[0] > 0:
         return AllowanceGrant(minutes=placed[0], source_date=placed[1], extra=placed[2], placed=True)
-    automatic = ctx.allowance_on and not ctx.config.ot_claims_apply_on(d)
+    automatic_era = rules.automatic_compensation_on(d)
+    automatic = automatic_era and ctx.allowance_on and not ctx.config.ot_claims_apply_on(d)
     if not automatic and not ctx.allowance_claims:
         return None  # nothing granted for the range and no automatic rule for this arrival: no query below
     effective = ctx.config.allowance_effective_from
@@ -524,13 +544,14 @@ def allowance_for_arrival(emp, d: date_type, ctx: CompContext, settings, prefetc
     p = rules.previous_working_day(d, lambda day: is_off_day(emp, day, assignments))
     if p is None:
         return None
-    if ctx.config.claims_apply_on(p):
+    if ctx.config.claims_apply_on(p) or not automatic_era:
+        # an approved claim or nothing: the claim workflow's OT day, or any arrival from AUTO_COMPENSATION_END on
         claimed = ctx.allowance_claims.get((emp.pk, p))
         if claimed is None or claimed[0] <= 0:
             return None
         return AllowanceGrant(minutes=claimed[0], source_date=p, extra=claimed[1])
     # the old automatic rule (an OT day before claims_from): its own switch, rules and effective-from date, and only for
-    # an arrival before ot_claims_from
+    # an arrival before ot_claims_from and before AUTO_COMPENSATION_END (`automatic`)
     if effective and (d < effective or p < effective):
         return None
     if not automatic:
@@ -557,8 +578,11 @@ def _parse_join_date(raw):
     return None
 
 
-BIRTHDAY_RULE_OLD = "old"  # before claims_from: a paid full day whatever the punches (no detection)
-BIRTHDAY_RULE_NEW = "new"  # from claims_from: a normal working day; absent / on approved leave = paid birthday leave
+# before claims_from (and never from AUTO_COMPENSATION_END on): a paid full day whatever the punches (no detection)
+BIRTHDAY_RULE_OLD = "old"
+# from claims_from (and always from AUTO_COMPENSATION_END) on: a normal working day; absent / on approved leave = paid
+# birthday leave
+BIRTHDAY_RULE_NEW = "new"
 
 
 def birthday_rule(emp, d: date_type, ctx: CompContext, assignments=None) -> str | None:
@@ -567,7 +591,8 @@ def birthday_rule(emp, d: date_type, ctx: CompContext, assignments=None) -> str 
     in a non-leap year), on a working day (a Sunday / holiday / off Saturday is already a day off; working it is ordinary
     holiday work) that is not before the employee joined. BIRTHDAY_RULE_NEW on/after CompensationConfig.claims_from (the
     day is judged from the punches: attendance_final makes an absent / on-leave birthday paid birthday leave, a worked one
-    is a normal day with a credit to claim), BIRTHDAY_RULE_OLD before it (paid whatever the punches)."""
+    is a normal day with a credit to claim), BIRTHDAY_RULE_OLD before it (paid whatever the punches) - never for a
+    birthday on/after AUTO_COMPENSATION_END (CompensationConfig.birthday_claims_apply_on says so whatever the dates)."""
     if not ctx.birthday_on:
         return None
     effective = ctx.config.birthday_effective_from

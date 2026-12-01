@@ -67,12 +67,14 @@ def _as(emp) -> dict:
 
 
 class EmployeeBase(TestCase):
+    TODAY = TODAY  # a class may move it (the automatic allowance exists only before 1 Oct 2026)
+
     def setUp(self):
         approval.clear_cache()
         self.addCleanup(approval.clear_cache)
         _holiday_dates_for_month.cache_clear()
         self.addCleanup(_holiday_dates_for_month.cache_clear)
-        patch = mock.patch("api.employee_compensation_views.ist_today", return_value=TODAY)
+        patch = mock.patch("api.employee_compensation_views.ist_today", return_value=self.TODAY)
         patch.start()
         self.addCleanup(patch.stop)
         settings = PayrollSettings.get()
@@ -92,6 +94,9 @@ class EmployeeBase(TestCase):
                 "holiday_work_enabled": True,
                 "birthday_enabled": True,
                 "birthday_effective_from": date(2026, 1, 1),
+                # the rules these tests pin, as they stood before migration 0210 moved the chosen-date rules to 1 Oct
+                # 2026 (tests_ot_claims_v2 / tests_no_auto_compensation cover those)
+                "ot_claims_from": date(2026, 11, 1),
             },
         )
         self.ho = Branch.objects.create(name="EC Head Office", code="ECHO", is_head_office=True)
@@ -785,10 +790,12 @@ class ItemTests(EmployeeBase):
         self.assertEqual(self.items(self.comp(month="2026-03"), "birthday")[0]["status"], "not_applied")
 
     def test_a_birthday_today_says_today(self):
-        self.asha.date_of_birth = date(1990, 10, 14)
+        # the old automatic rule (a birthday before 1 Oct 2026, compensation_rules.AUTO_COMPENSATION_END)
+        self.asha.date_of_birth = date(1990, 9, 16)
         self.asha.save()
-        item = self.items(self.comp(), "birthday")[0]
-        self.assertEqual((item["date"], item["status"], item["statusLabel"]), ("2026-10-14", "today", "Today"))
+        with mock.patch("api.employee_compensation_views.ist_today", return_value=date(2026, 9, 16)):
+            item = self.items(self.comp(), "birthday")[0]
+        self.assertEqual((item["date"], item["status"], item["statusLabel"]), ("2026-09-16", "today", "Today"))
 
     def test_a_birthday_on_a_sunday_is_not_a_benefit(self):
         self.asha.date_of_birth = date(1990, 10, 18)  # Sunday
@@ -811,7 +818,9 @@ class ItemTests(EmployeeBase):
             (item["status"], "day off on this employee's shift" in item["detail"]), ("not_applicable", True)
         )
         EmployeeShiftAssignment.objects.filter(employee=self.asha).update(saturday_off=False)
-        self.assertEqual(self.items(self.comp(), "birthday")[0]["status"], "upcoming")
+        # a birthday from 1 Oct 2026 follows the claim rules: still to come on the engine's clock too
+        with mock.patch("api.attendance_final.ist_today", return_value=TODAY):
+            self.assertEqual(self.items(self.comp(), "birthday")[0]["status"], "upcoming")
         self.asha.date_of_birth = date(1990, 12, 25)
         self.asha.join_date = "2027-01-05"
         self.asha.save()
@@ -871,6 +880,11 @@ class ItemTests(EmployeeBase):
 
 
 class NextDayAllowanceTests(EmployeeBase):
+    """The AUTOMATIC next-day allowance shown to the employee: history only, for an arrival before 1 Oct 2026
+    (compensation_rules.AUTO_COMPENSATION_END), so today is Wednesday 16 Sep 2026 here."""
+
+    TODAY = date(2026, 9, 16)
+
     def setUp(self):
         super().setUp()
         shift = ShiftTemplate.objects.create(
@@ -891,55 +905,55 @@ class NextDayAllowanceTests(EmployeeBase):
         )
 
     def test_todays_ot_gives_tomorrows_allowance_with_the_latest_on_time_arrival(self):
-        self.ot(self.asha, TODAY, 60)
+        self.ot(self.asha, self.TODAY, 60)
         body = self.comp()
         tomorrow = body["tomorrowAllowance"]
         self.assertEqual(
             (tomorrow["date"], tomorrow["minutes"], tomorrow["workDate"], tomorrow["onTimeUntil"]),
-            ("2026-10-15", 60, "2026-10-14", "10:15"),  # 09:00 + 60 minutes + the shift's own 15 minutes of grace
+            ("2026-09-17", 60, "2026-09-16", "10:15"),  # 09:00 + 60 minutes + the shift's own 15 minutes of grace
         )
         self.assertIn("up to 60 minutes later", tomorrow["note"])
         self.assertIsNone(body["todayAllowance"])
 
     def test_yesterdays_ot_gives_todays_allowance(self):
-        self.ot(self.asha, date(2026, 10, 13), 30)
+        self.ot(self.asha, date(2026, 9, 15), 30)
         body = self.comp()
         self.assertEqual(
             (body["todayAllowance"]["date"], body["todayAllowance"]["minutes"], body["todayAllowance"]["onTimeUntil"]),
-            ("2026-10-14", 30, "09:45"),
+            ("2026-09-16", 30, "09:45"),
         )
         self.assertIsNone(body["tomorrowAllowance"])
 
     def test_over_a_sunday_and_a_declared_holiday_it_waits_for_the_next_working_day(self):
-        Holiday.objects.create(name="Festival", date=date(2026, 10, 19))
-        self.ot(self.asha, date(2026, 10, 16), 30)  # Friday
-        with mock.patch("api.employee_compensation_views.ist_today", return_value=date(2026, 10, 16)):
+        Holiday.objects.create(name="Festival", date=date(2026, 9, 21))
+        self.ot(self.asha, date(2026, 9, 18), 30)  # Friday
+        with mock.patch("api.employee_compensation_views.ist_today", return_value=date(2026, 9, 18)):
             body = self.comp()
         # Saturday is a working day for this shift, Sunday is off and so is the declared holiday on Monday
-        self.assertEqual(body["tomorrowAllowance"]["date"], "2026-10-17")
+        self.assertEqual(body["tomorrowAllowance"]["date"], "2026-09-19")
         EmployeeShiftAssignment.objects.filter(employee=self.asha).update(saturday_off=True)
-        with mock.patch("api.employee_compensation_views.ist_today", return_value=date(2026, 10, 16)):
+        with mock.patch("api.employee_compensation_views.ist_today", return_value=date(2026, 9, 18)):
             body = self.comp()
-        self.assertEqual(body["tomorrowAllowance"]["date"], "2026-10-20")  # Saturday, Sunday and the Monday holiday off
+        self.assertEqual(body["tomorrowAllowance"]["date"], "2026-09-22")  # Saturday, Sunday and the Monday holiday off
 
     def test_a_saturday_off_shift_pushes_it_to_monday(self):
         EmployeeShiftAssignment.objects.filter(employee=self.asha).update(saturday_off=True)
-        self.ot(self.asha, date(2026, 10, 16), 30)  # Friday
-        with mock.patch("api.employee_compensation_views.ist_today", return_value=date(2026, 10, 16)):
+        self.ot(self.asha, date(2026, 9, 18), 30)  # Friday
+        with mock.patch("api.employee_compensation_views.ist_today", return_value=date(2026, 9, 18)):
             body = self.comp()
-        self.assertEqual(body["tomorrowAllowance"]["date"], "2026-10-19")
+        self.assertEqual(body["tomorrowAllowance"]["date"], "2026-09-21")
 
     def test_a_working_saturday_gets_it_on_saturday(self):
-        self.ot(self.asha, date(2026, 10, 16), 30)
-        with mock.patch("api.employee_compensation_views.ist_today", return_value=date(2026, 10, 16)):
+        self.ot(self.asha, date(2026, 9, 18), 30)
+        with mock.patch("api.employee_compensation_views.ist_today", return_value=date(2026, 9, 18)):
             body = self.comp()
-        self.assertEqual(body["tomorrowAllowance"]["date"], "2026-10-17")
+        self.assertEqual(body["tomorrowAllowance"]["date"], "2026-09-19")
 
     def test_nothing_when_the_feature_is_off_or_not_yet_effective(self):
-        self.ot(self.asha, TODAY, 60)
-        CompensationConfig.objects.filter(pk=1).update(allowance_effective_from=date(2026, 10, 16))
+        self.ot(self.asha, self.TODAY, 60)
+        CompensationConfig.objects.filter(pk=1).update(allowance_effective_from=date(2026, 9, 18))
         self.assertIsNone(self.comp()["tomorrowAllowance"])
-        CompensationConfig.objects.filter(pk=1).update(allowance_effective_from=date(2026, 10, 15))
+        CompensationConfig.objects.filter(pk=1).update(allowance_effective_from=date(2026, 9, 17))
         self.assertIsNotNone(self.comp()["tomorrowAllowance"])  # the effective day itself counts
         CompensationConfig.objects.filter(pk=1).update(allowance_enabled=False)
         self.assertIsNone(self.comp()["tomorrowAllowance"])
@@ -947,12 +961,12 @@ class NextDayAllowanceTests(EmployeeBase):
         self.assertEqual(len(self.items(self.comp(), "ot_allowance")), 1)
 
     def test_a_zero_minute_allowance_and_other_peoples_ot_give_nothing(self):
-        self.ot(self.asha, TODAY, 0)
-        self.ot(self.ravi, TODAY, 60)
+        self.ot(self.asha, self.TODAY, 0)
+        self.ot(self.ravi, self.TODAY, 60)
         self.assertIsNone(self.comp()["tomorrowAllowance"])
 
     def test_no_shift_means_no_arrival_time_but_still_the_allowance(self):
-        self.ot(self.ravi, TODAY, 30)
+        self.ot(self.ravi, self.TODAY, 30)
         tomorrow = self.comp(self.ravi)["tomorrowAllowance"]
         self.assertEqual((tomorrow["minutes"], tomorrow["onTimeUntil"]), (30, None))
 

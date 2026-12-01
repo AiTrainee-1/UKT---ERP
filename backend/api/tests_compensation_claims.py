@@ -145,6 +145,9 @@ class ClaimsBase(TestCase):
                 "claims_from": CLAIMS_FROM,
                 # migration 0167 seeds the quarters rule's history with the real date of the run: the field decides
                 "ot_quarter_rule_history": [],
+                # the 2026-11-19 claim workflow these tests pin, as it stood before migration 0210 moved the chosen-date
+                # rules to 1 Oct 2026 (tests_ot_claims_v2 / tests_no_auto_compensation cover those)
+                "ot_claims_from": date(2026, 11, 1),
             },
         )
         from .models import Holiday

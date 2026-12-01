@@ -880,29 +880,31 @@ class BirthdayTests(LeaveBase):
         )
 
     def test_the_days_attendance_comes_from_its_stored_record(self):
-        self.assertEqual(
-            [self.listing()["results"][0][k] for k in ("attendanceStatus", "applied", "compensationKind")],
-            [None, False, None],
-        )
+        # an old-rule birthday is one before 1 Oct 2026 (compensation_rules.AUTO_COMPENSATION_END): Wed 16 Sep 2026
+        sep = date(2026, 9, 16)
+        old = _employee("WBO", self.ho, self.cutting, dob=date(1990, 9, 16))
+
+        def row():
+            return next(r for r in self.listing("today", sep.isoformat())["results"] if r["employeeCode"] == "WBO")
+
+        self.assertEqual([row()[k] for k in ("attendanceStatus", "applied", "compensationKind")], [None, False, None])
         AttendanceDayRecord.objects.create(
-            employee=self.asha,
-            date=TODAY,
+            employee=old,
+            date=sep,
             status="present",
             shifts_earned="1.00",
             first_punch=time(10, 40),
             last_punch=time(16, 0),
             compensation_kind="birthday",
         )
-        row = self.listing()["results"][0]
+        got = row()
         self.assertEqual(
-            (row["attendanceStatus"], row["applied"], row["compensationKind"], row["firstPunch"], row["shiftsEarned"]),
+            (got["attendanceStatus"], got["applied"], got["compensationKind"], got["firstPunch"], got["shiftsEarned"]),
             ("present", True, "birthday", "10:40", 1.0),
         )
-        AttendanceDayRecord.objects.filter(employee=self.asha).update(
-            compensation_kind="", status="absent", shifts_earned=0
-        )
-        row = self.listing()["results"][0]
-        self.assertEqual((row["attendanceStatus"], row["applied"], row["compensationKind"]), ("absent", False, None))
+        AttendanceDayRecord.objects.filter(employee=old).update(compensation_kind="", status="absent", shifts_earned=0)
+        got = row()
+        self.assertEqual((got["attendanceStatus"], got["applied"], got["compensationKind"]), ("absent", False, None))
 
     def test_filters_and_scope(self):
         week = self.listing("week", departmentId=self.finishing.id)
@@ -920,12 +922,15 @@ class BirthdayTests(LeaveBase):
         self.assertEqual(self.get(BIRTHDAYS, branchId="x").status_code, 400)
 
     def test_it_only_reads(self):
+        # old-rule birthdays (before 1 Oct 2026, compensation_rules.AUTO_COMPENSATION_END): nothing is worked out
+        _employee("WBO1", self.ho, self.cutting, dob=date(1990, 9, 16))
+        _employee("WBO2", self.ho, self.cutting, dob=date(1990, 9, 3))
         before = (
             AttendanceDayRecord.objects.count(),
             Employee.objects.count(),
             CompensationDayAnnouncement.objects.count(),
         )
-        self.listing("month")
+        self.assertEqual(self.listing("month", "2026-09-16")["count"], 2)
         self.assertEqual(
             before,
             (
@@ -946,9 +951,11 @@ class BirthdayTests(LeaveBase):
         self.assertEqual(self.get(BIRTHDAYS, employee).status_code, 403)
 
     def test_a_large_company_is_a_fixed_number_of_queries(self):
-        _employee("WBSAT", self.ho, self.cutting, dob=date(1990, 10, 17))  # a Saturday: the shift assignment is read
+        # old-rule birthdays: September 2026 (from 1 Oct 2026 every birthday follows the claim rules, whose outcome works a
+        # missing day out per birthday)
+        _employee("WBSAT", self.ho, self.cutting, dob=date(1990, 9, 19))  # a Saturday: the shift assignment is read
         with CaptureQueriesContext(connection) as small:
-            self.listing("month")
+            self.listing("month", "2026-09-16")
         people = [
             Employee(
                 employee_code=f"WBQ{i}",
@@ -958,14 +965,14 @@ class BirthdayTests(LeaveBase):
                 status="active",
                 branch=self.ho,
                 department=self.cutting,
-                date_of_birth=date(1990, 10, 1 + i % 28),
+                date_of_birth=date(1990, 9, 1 + i % 28),
             )
             for i in range(250)
         ]
         Employee.objects.bulk_create(people)
         with CaptureQueriesContext(connection) as large:
-            body = self.listing("month")
-        self.assertEqual(body["count"], 255)
+            body = self.listing("month", "2026-09-16")
+        self.assertEqual(body["count"], 251)
         self.assertEqual(len(large), len(small))
         # 13: one more since the review fix (2026-11-19): whether the login may change Compensation decides if a missing
         # birthday may be worked out (a view-only read never writes)
@@ -1106,8 +1113,13 @@ class BirthdayClaimRuleTests(LeaveBase):
         self.punch(self.ravi, date(2026, 10, 12), time(9, 40), time(18, 0))
         self.punch(self.asha, TODAY, time(9, 40), time(18, 0))
         rows = self.rows()
-        self.assertEqual(rows["WB2"]["outcome"], "old_rule")  # before the claims date: the old automatic rule
+        # before the claims date, but on/after 1 Oct 2026 (compensation_rules.AUTO_COMPENSATION_END): never the old
+        # automatic rule any more, whatever the claims date says
+        self.assertEqual(rows["WB2"]["outcome"], "comp_to_place")
         self.assertEqual(rows["WB1"]["outcome"], "comp_to_place")  # the claims date itself follows the new rule
+        # a birthday before 1 Oct 2026 and before the claims date keeps the old automatic rule
+        early = _employee("WBE", self.ho, self.cutting, dob=date(1990, 9, 16))
+        self.assertEqual(self.rows(period="today", day="2026-09-16")[early.employee_code]["outcome"], "old_rule")
 
     def test_the_outcome_and_search_filters(self):
         self.punch(self.ravi, date(2026, 10, 12), time(9, 0), time(18, 0))
@@ -1191,9 +1203,19 @@ class DailyListTests(LeaveBase):
             self.assertIn("compensationNote", row)
 
     def test_a_birthday_with_punches_stays_present_and_keeps_the_marker(self):
-        self.punch(self.asha, time(9, 40), time(18, 0))  # very late: no detection on a birthday
-        row = self.rows()["WB1"]
+        # the old rule: a birthday before 1 Oct 2026 (compensation_rules.AUTO_COMPENSATION_END), Wed 16 Sep 2026
+        sep = date(2026, 9, 16)
+        self.asha.date_of_birth = date(1990, 9, 16)
+        self.asha.save()
+        self.punch(self.asha, time(9, 40), time(18, 0), day=sep)  # very late: no detection on an old-rule birthday
+        row = self.rows(day=sep)["WB1"]
         self.assertEqual((row["status"], row["compensationKind"], row["totalPunches"]), ("present", "birthday", 2))
+        # from 1 Oct 2026 a worked birthday is a normal day whatever the claims date: no automatic paid day
+        self.asha.date_of_birth = date(1990, 10, 14)
+        self.asha.save()
+        self.punch(self.asha, time(9, 40), time(18, 0))
+        row = self.rows()["WB1"]
+        self.assertEqual((row["status"], row["compensationKind"], row["totalPunches"]), ("present", None, 2))
 
     def test_the_switches_take_the_marker_away(self):
         CompensationConfig.objects.filter(pk=1).update(birthday_enabled=False)

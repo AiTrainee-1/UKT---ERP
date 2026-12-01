@@ -498,7 +498,8 @@ class AssignTests(OtBase):
         self.get_list()
         r = self.assign([self.item(shifts=0.25, claimDate=str(THU))])
         self.assertEqual(r.status_code, 400)
-        self.assertIn("automatic", r.json()["error"])
+        # never "automatic" (no automatic allowance from 1 Oct 2026): it is placed on a chosen day instead
+        self.assertIn("a late-in allowance is not assigned this way", r.json()["error"])
 
     def test_an_unknown_record_and_a_production_employee_are_skipped_not_crashed(self):
         prod = Employee.objects.create(

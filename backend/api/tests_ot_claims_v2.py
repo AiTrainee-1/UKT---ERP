@@ -43,7 +43,8 @@ TODAY = date(2026, 11, 25)  # a Wednesday
 OT_FROM = date(2026, 11, 1)
 CLAIMS_FROM = date(2026, 11, 19)
 SAT_OCT31 = date(2026, 10, 31)  # before the cut; its next working day (Mon 2 Nov) is after it: given back
-MON_OCT19 = date(2026, 10, 19)  # before the cut, next working day before it too: automatic (history)
+MON_OCT19 = date(2026, 10, 19)  # before the cut, next working day before it too: not a chosen-date item (its arrival
+# is still never relaxed automatically: no automatic compensation from 1 Oct 2026, compensation_rules.AUTO_COMPENSATION_END)
 MON2 = date(2026, 11, 2)
 WED4 = date(2026, 11, 4)
 THU5 = date(2026, 11, 5)
@@ -229,10 +230,15 @@ class EngineTests(OtV2Base):
         r = self.rec(MON2)
         self.assertTrue(r.is_late)
         self.assertEqual(r.compensation_kind, "")
-        # an arrival before the cut keeps the automatic rule
+        # an arrival before the cut but on/after 1 Oct 2026 is never automatic either (AUTO_COMPENSATION_END, a code
+        # constant: owner 2026-12-01)
         self.worked(date(2026, 10, 28), time(18, 45))
         self.arrive(date(2026, 10, 29), time(8, 55))
-        self.assertEqual(self.rec(date(2026, 10, 29)).compensation_kind, "ot_allowance")
+        self.assertEqual(self.rec(date(2026, 10, 29)).compensation_kind, "")
+        # an arrival before 1 Oct 2026 keeps the automatic rule (history)
+        self.worked(date(2026, 9, 28), time(18, 45))
+        self.arrive(date(2026, 9, 29), time(8, 55))
+        self.assertEqual(self.rec(date(2026, 9, 29)).compensation_kind, "ot_allowance")
 
     def test_a_legacy_approved_claim_keeps_its_next_working_day(self):
         self.worked(THU19, time(18, 45))

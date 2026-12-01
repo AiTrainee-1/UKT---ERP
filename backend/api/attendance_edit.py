@@ -1030,7 +1030,8 @@ def ot_state(emp: Employee, d: date):
     if rec.ot_type == OvertimeRecord.OT_TYPE_ALLOWANCE:
         return (
             rec,
-            f"The overtime of {_day_text(d)} is a next-day late-in allowance (automatic): there is nothing to pay.",
+            f"The overtime of {_day_text(d)} earned a late-in allowance (Type 1), which is never paid: there is "
+            "nothing to pay.",
         )
     if rec.ot_type != OvertimeRecord.OT_TYPE_SHIFT:
         return rec, f"The overtime of {_day_text(d)} is an older record: decide it on the Compensation page."

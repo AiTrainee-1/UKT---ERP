@@ -23,7 +23,7 @@ export function Type1Section(props: SectionProps) {
       id="compensation-type1"
       icon={Clock}
       title={COMPENSATION_SECTIONS.type1}
-      purpose="Never paid. Staff who work extra hours after their shift end earn an allowance for their first punch the next working day: if they arrive late inside it, it is not marked Late, it is marked Compensation instead. From the claims date it is given only after a claim (by the employee or HR) that the Department Head approves. Staff only."
+      purpose="Never paid. Staff who work extra hours after their shift end earn an allowance for their first punch the next working day: if they arrive late inside it, it is not marked Late, it is marked Compensation instead. Since 1 Oct 2026 it is never automatic: it applies only on the day the employee (or HR) places it, after the Department Head approves the claim. Staff only."
       usedBy={[
         { label: "Staff Attendance", to: "/hr/attendance/staff" },
         { label: "Compensation", to: otPath("type-1") },

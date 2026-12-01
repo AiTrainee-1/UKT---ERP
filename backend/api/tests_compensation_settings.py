@@ -146,10 +146,15 @@ class ReadTests(SettingsBase):
         # explanations
         # (+ the OT claims-on-a-chosen-date date, read-only: 2026-11-30, migration 0204)
         self.assertEqual(set(b["claims"]), {"from", "fromText", "help", "minFrom", "otClaimsFrom", "otClaimsFromText"})
-        self.assertEqual(b["claims"]["otClaimsFrom"], "2026-11-01")
+        # 1 Oct 2026 since migration 0210 (no automatic compensation from then on; it was 1 Nov 2026)
+        self.assertEqual(b["claims"]["otClaimsFrom"], "2026-10-01")
         self.assertEqual(b["claims"]["from"], str(base.OLD_RULES_UNTIL))
-        for group, key in (("allowance", "help"), ("birthday", "help"), ("shift", "quarterRuleHelp")):
+        for group, key in (("birthday", "help"), ("shift", "quarterRuleHelp")):
             self.assertTrue(b[group][key].startswith("From the claims date on"), group)
+        # the allowance is never described as automatic from 1 Oct 2026, whatever the claims date
+        self.assertTrue(b["allowance"]["help"].startswith("The late-in allowance is never applied automatically"))
+        self.assertIn("1 Oct 2026", b["birthday"]["help"])
+        self.assertIn("nothing is automatic from 1 Oct 2026 on", b["claims"]["help"])
 
     def test_the_default_rule_tables(self):
         b = self.body()

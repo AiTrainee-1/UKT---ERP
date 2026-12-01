@@ -8,7 +8,9 @@ punch list, so a punch after midnight counts (the first OT screen subtracted clo
 Two kinds of OT, both following the rules in Settings -> Compensation (compensation_rules.py):
 
   Type 1 - "allowance": up to the Type 2 threshold (default 2 h 30) of extra work earns the next working day's first
-      punch a late-in allowance. Before CompensationConfig.claims_from it is AUTOMATIC: a status "auto" row is listed for
+      punch a late-in allowance. Before CompensationConfig.claims_from (and only for an arrival before 1 Oct 2026,
+      compensation_rules.AUTO_COMPENSATION_END; from then on it is placed on a chosen date, ot_claims.py) it was
+      AUTOMATIC: a status "auto" row is listed for
       information, HR does nothing, nothing is paid, and the attendance engine does NOT read these rows (it derives the
       allowance from the previous day itself), so a row that was never listed can never cost an employee their
       allowance. From claims_from on (2026-11-19 spec) the "auto" row is a CLAIMABLE detection: the employee (or HR on

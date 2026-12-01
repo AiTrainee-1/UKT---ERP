@@ -893,9 +893,10 @@ class BirthdayEngineTests(CompBase):
     def test_29_february_is_the_real_day_in_a_leap_year(self):
         self.emp.date_of_birth = date(2000, 2, 29)
         self.emp.save()
-        set_config(birthday_effective_from=date(2026, 1, 1))
-        self.assertBirthday(self.rec(date(2028, 2, 29)))
-        self.assertEqual(self.rec(date(2028, 2, 28)).compensation_kind, "")
+        # 2024: the old automatic rule only ever covers a birthday before 1 Oct 2026 (AUTO_COMPENSATION_END)
+        set_config(birthday_effective_from=date(2024, 1, 1))
+        self.assertBirthday(self.rec(date(2024, 2, 29)))  # a Thursday
+        self.assertEqual(self.rec(date(2024, 2, 28)).compensation_kind, "")
 
     def test_not_on_a_sunday(self):
         self.emp.date_of_birth = date(1990, 3, 8)

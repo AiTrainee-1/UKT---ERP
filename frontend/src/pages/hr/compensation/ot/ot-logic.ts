@@ -399,10 +399,10 @@ export type Type1State = {
 };
 
 const TYPE1_AUTO_TITLE = {
-  used: "Automatic (before the claim workflow): the employee arrived late within the allowance, so that morning is marked Compensation.",
-  not_used: "Automatic (before the claim workflow): the next working day has come and the employee did not need it.",
+  used: "Automatic (before 1 Oct 2026, the old rule): the employee arrived late within the allowance, so that morning is marked Compensation.",
+  not_used: "Automatic (before 1 Oct 2026, the old rule): the next working day has come and the employee did not need it.",
   pending:
-    "Automatic (before the claim workflow): the employee's next working day is today or later, so it cannot be said yet whether it is used.",
+    "Automatic (before 1 Oct 2026, the old rule): the employee's next working day is today or later, so it cannot be said yet whether it is used.",
 } as const;
 
 /**

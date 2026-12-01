@@ -39,7 +39,7 @@ export const TYPE_META: Record<ReportType, TypeMeta> = {
   ot_allowance: {
     label: "OT: next-day late-in allowance",
     sheet: "OT allowance",
-    who: "Staff who worked past their shift end and earned a late-in allowance for the next working morning. Automatic and unpaid; each row says whether the employee used it.",
+    who: "Staff who worked past their shift end and earned a late-in allowance. Unpaid; automatic only before 1 Oct 2026 - from then on it applies only after its claim is approved. Each row says whether the employee used it.",
     setting: "allowance-enabled",
   },
   ot_shift_relaxation: {

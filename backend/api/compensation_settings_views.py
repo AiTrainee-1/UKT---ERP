@@ -40,7 +40,9 @@ ran). A PUT may move it FORWARD only (owner decision 6, 2026-11-19): {"claims": 
 judged by the claim rules keep them); the change is audited. The other `claims` keys are read-only. From it on a Type 1 allowance applies only after the HOD approves its claim, a staff OT
 day's Type 2 credit follows the quarters rule (`shift.quarterRule`: OT minutes / the employee's working shift length in
 quarters, rounded down, at most 1.00; off = the old ladder below) and is claimed, and a birthday is a normal working day
-(not worked = paid birthday leave; worked = one 1.00 credit to claim). Earlier days keep the old rules. The `help` texts
+(not worked = paid birthday leave; worked = one 1.00 credit to claim). Earlier days keep the old rules, except that
+nothing is automatic from compensation_rules.AUTO_COMPENSATION_END (1 Oct 2026) on, whatever any date here says (no
+automatic late-in allowance, no old-rule birthday). The `help` texts
 are the plain explanations the screens show. `shift.quarterRuleHistory` is READ-ONLY too: the quarters rule's dated history
 (migration 0167; every switch change appends an entry from today, so an OT day keeps the rule it was detected under).
 
@@ -135,18 +137,20 @@ BIRTHDAY_HELP = (
     "leave or Casual Leave): a paid birthday leave for the whole day, using no leave balance. Present or a half day: one "
     "paid day (1.00 shift) the employee can claim; the Department Head approves it and it goes to the compensation "
     "balance. A birthday on a Sunday, company holiday or off Saturday gives nothing (working it is holiday work). "
-    "Before the claims date a birthday was paid automatically."
+    "Every birthday from 1 Oct 2026 follows this rule; only a birthday before 1 Oct 2026 (and before the claims date) "
+    "was paid automatically."
 )
 ALLOWANCE_HELP = (
-    "From the claims date on, a next-day late-in allowance is no longer automatic: the overtime is listed as claimable, "
-    "the employee (or HR for them) claims it, and once the Department Head approves it the allowance covers the first "
-    "punch of the next working day. An approval that comes after that day corrects the day, unless HR set it by hand or "
-    "its payroll is done."
+    "The late-in allowance is never applied automatically for a day from 1 Oct 2026 on. Overtime that earns one is "
+    "listed for the employee, who places it on a chosen day (the Department Head approves it), or HR assigns it; on that "
+    "day it moves the on-time limit by its minutes. An approval that comes after that day corrects the day, unless HR "
+    "set it by hand or its payroll is done. Only arrivals before 1 Oct 2026 used it automatically."
 )
 CLAIMS_HELP = (
     "Overtime, Sunday / holiday work and birthday credits are claimed by the employee (mobile app or Employee Web App) "
-    "or by HR on their behalf, and approved by the employee's Department Head. Days before this date keep the old "
-    "automatic rules."
+    "or by HR on their behalf, and approved by the employee's Department Head. Days before this date keep the earlier "
+    "rules; nothing is automatic from 1 Oct 2026 on (no automatic late-in allowance, no automatic birthday pay), "
+    "whatever this date says."
 )
 
 
@@ -215,13 +219,15 @@ def _apply_claims_from(group: dict, config, today, warnings: list[str]) -> None:
         )
     config.claims_from = new
     warnings.append(
-        f"The claims date is now {new.day} {new.strftime('%b %Y')}: until then overtime, birthdays and the late-in "
-        "allowance follow the old automatic rules; from it on they are claimed and approved by the Department Head."
+        f"The claims date is now {new.day} {new.strftime('%b %Y')}: until then overtime and Sunday / holiday work follow "
+        "the earlier rules; from it on they are claimed and approved by the Department Head. The late-in allowance and "
+        "birthdays stay request-based either way: nothing is automatic from 1 Oct 2026 on."
     )
     if saved is not None and saved < today:
         warnings.append(
             f"The days from {saved.isoformat()} to yesterday were already judged by the claim rules: they keep what is "
-            "stored, but a day among them that is worked out again now follows the old automatic rules."
+            "stored, but a day among them that is worked out again now follows the earlier rules (never an automatic "
+            "late-in allowance or birthday: those ended on 1 Oct 2026)."
         )
 
 

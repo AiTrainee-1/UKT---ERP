@@ -117,7 +117,7 @@ export const SETTINGS_TABS: SettingsTabDef[] = [
     group: "time",
     icon: Hourglass,
     purpose:
-      "Staff only: the rules and switches for OT Detection (the automatic next-day late-in allowance and shift-based compensation, given as Relaxation or Payment) and for Compensation Leave (announced late-in / early-out, work on Sundays and holidays, birthday). Each feature has its own switch; the master switch is on Staff Payroll.",
+      "Staff only: the rules and switches for OT Detection (the next-day late-in allowance, claimed and approved since 1 Oct 2026, and shift-based compensation, given as Relaxation or Payment) and for Compensation Leave (announced late-in / early-out, work on Sundays and holidays, birthday). Each feature has its own switch; the master switch is on Staff Payroll.",
     usedBy: [
       { label: "Compensation", to: "/hr/compensation/ot-detection" },
       { label: "Staff Attendance", to: "/hr/attendance/staff" },

@@ -676,7 +676,13 @@ def _assign_one(
             }
         if rec.ot_type != OvertimeRecord.OT_TYPE_SHIFT:
             if rec.ot_type == OvertimeRecord.OT_TYPE_ALLOWANCE:
-                return {"ok": False, "reason": f"{who}: a next-day allowance is automatic, there is nothing to assign."}
+                return {
+                    "ok": False,
+                    "reason": (
+                        f"{who}: a late-in allowance is not assigned this way: it is placed on a chosen day (the "
+                        "employee's claim, or HR assigning it on a date)."
+                    ),
+                }
             return {"ok": False, "reason": f"{who}: this is an older record; use Announce for it."}
         if rec.status != OvertimeRecord.STATUS_DETECTED:
             return {"ok": False, "reason": f"{who}: it is already {STATUS_LABELS.get(rec.status, rec.status).lower()}."}

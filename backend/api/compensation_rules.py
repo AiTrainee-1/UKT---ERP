@@ -46,6 +46,21 @@ LOOKBACK_DAYS = 10
 #: The default Type 2 threshold (extra minutes past the shift end where Type 2 starts).
 DEFAULT_SHIFT_MIN_EXTRA_MINUTES = 150
 
+#: No AUTOMATIC compensation on or after this day, ever (owner decision 2026-12-01). Before it the automatic rules stay as
+#: they were (and come out the same when an older day is worked out again): the next-day Type 1 late-in allowance derived
+#: from the previous working day's extra work (compensation_engine.allowance_for_arrival) and the old-rule birthday paid
+#: whatever the punches (CompensationConfig.birthday_claims_apply_on / compensation_engine.birthday_rule). From it on a
+#: day is only ever relaxed by what somebody asked for or granted: an approved claim, a placement, HR's assignment, a
+#: company-announced window or Compensation Day, paid birthday leave for a birthday not worked. A code constant on
+#: purpose: no Settings date (allowance / birthday effective-from, claims_from, birthday_claims_from, ot_claims_from)
+#: can bring the automatic rules back.
+AUTO_COMPENSATION_END = date_type(2026, 10, 1)
+
+
+def automatic_compensation_on(day: date_type) -> bool:
+    """May an automatic rule (no request, no approval) still shape `day`? Only before AUTO_COMPENSATION_END."""
+    return day < AUTO_COMPENSATION_END
+
 
 @dataclass(frozen=True)
 class AllowanceRule:

@@ -135,6 +135,7 @@ from rest_framework.response import Response
 
 from . import approval_workflow as approval
 from . import compensation_claims as claims_mod
+from . import compensation_rules as comp_rules
 from . import ot_claims
 from .auth import get_token_employee_id, require_auth
 from .clock import ist_today
@@ -715,13 +716,20 @@ def _ot_items(
             if not r.allowance_minutes or r.date < today - timedelta(days=ALLOWANCE_LOOKBACK_DAYS):
                 continue
             granted = cfg.claims_apply_on(r.date) or ot_claims.is_v2_allowance(r, cfg, assignments)
+            applies_on = None
+            if not granted:
+                # nothing automatic for an arrival from compensation_rules.AUTO_COMPENSATION_END on (owner 2026-12-01):
+                # only an approved claim, as the engine
+                applies_on = next_working_day(emp, r.date, assignments)
+                granted = applies_on is not None and not comp_rules.automatic_compensation_on(applies_on)
             if granted:
                 claim = record_claims.get(r.id)
                 if claim is None or claim.status != HolidayWorkClaim.STATUS_APPROVED or claim.use_date is not None:
                     continue  # (a placed one is listed above, on its own day)
             elif not cfg.allowance_enabled:
                 continue
-            applies_on = next_working_day(emp, r.date, assignments)
+            if applies_on is None:
+                applies_on = next_working_day(emp, r.date, assignments)
             if applies_on is None:
                 continue
             if not granted and cfg.allowance_effective_from and applies_on < cfg.allowance_effective_from:

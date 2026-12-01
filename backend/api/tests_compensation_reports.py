@@ -118,10 +118,12 @@ def _shift_rec(emp, d, mode, claim, shifts="0.50", by="Meena", at=None, status="
 
 
 class ReportBase(TestCase):
+    TODAY = TODAY  # a class may move it (the old automatic birthday rule exists only before 1 Oct 2026)
+
     def setUp(self):
         approval.clear_cache()
         self.addCleanup(approval.clear_cache)
-        patch = mock.patch("api.compensation_reports_views.ist_today", return_value=TODAY)
+        patch = mock.patch("api.compensation_reports_views.ist_today", return_value=self.TODAY)
         patch.start()
         self.addCleanup(patch.stop)
         settings = PayrollSettings.get()
@@ -663,35 +665,38 @@ class HolidayWorkTests(ReportBase):
 
 class BirthdayTests(ReportBase):
     """The OLD automatic birthday rule: every birthday here is before the claims date (set explicitly: the test database's
-    claims_from is the real date migration 0166 ran)."""
+    claims_from is the real date migration 0166 ran) and before 1 Oct 2026 (compensation_rules.AUTO_COMPENSATION_END:
+    never the old rule from then on), so today is Wednesday 16 Sep 2026 here (its week: Monday 14 - Sunday 20)."""
+
+    TODAY = date(2026, 9, 16)
 
     def setUp(self):
         super().setUp()
         CompensationConfig.objects.filter(pk=1).update(claims_from=date(2026, 12, 1))
 
     def test_only_those_who_benefit_with_what_happened_on_the_day(self):
-        _employee("RPB1", self.ho, self.cutting, dob=date(1990, 10, 14))  # today, nothing stored yet
-        applied = _employee("RPB2", self.ho, self.cutting, dob=date(1990, 10, 12))
-        _day(applied, date(2026, 10, 12), kind="birthday", first=time(10, 5), last=time(15, 0))
-        _employee("RPB3", self.ho, self.cutting, dob=date(1990, 10, 15))  # tomorrow
-        missed = _employee("RPB4", self.ho, self.cutting, dob=date(1990, 10, 13))
-        _day(missed, date(2026, 10, 13), status="absent", shifts="0.00")  # the day passed without the marker
-        _employee("RPB5", self.ho, self.cutting, dob=date(1990, 10, 18))  # a Sunday: already a day off
+        _employee("RPB1", self.ho, self.cutting, dob=date(1990, 9, 16))  # today, nothing stored yet
+        applied = _employee("RPB2", self.ho, self.cutting, dob=date(1990, 9, 14))
+        _day(applied, date(2026, 9, 14), kind="birthday", first=time(10, 5), last=time(15, 0))
+        _employee("RPB3", self.ho, self.cutting, dob=date(1990, 9, 17))  # tomorrow
+        missed = _employee("RPB4", self.ho, self.cutting, dob=date(1990, 9, 15))
+        _day(missed, date(2026, 9, 15), status="absent", shifts="0.00")  # the day passed without the marker
+        _employee("RPB5", self.ho, self.cutting, dob=date(1990, 9, 20))  # a Sunday: already a day off
         body = self.report("week")
         section = self.section(body, "birthday")
         self.assertEqual(
             [(r["employeeCode"], r["date"], r["status"]) for r in section["rows"]],
             [
-                ("RPB2", "2026-10-12", "applied"),
-                ("RPB4", "2026-10-13", "not_applied"),
-                ("RPB1", "2026-10-14", "pending"),
-                ("RPB3", "2026-10-15", "pending"),
+                ("RPB2", "2026-09-14", "applied"),
+                ("RPB4", "2026-09-15", "not_applied"),
+                ("RPB1", "2026-09-16", "pending"),
+                ("RPB3", "2026-09-17", "pending"),
             ],
         )
         done = section["rows"][0]
         self.assertEqual(
             (done["shifts"], done["usedOn"], done["firstPunch"], done["assignedBy"]),
-            (1.0, "2026-10-12", "10:05", "Automatic"),
+            (1.0, "2026-09-14", "10:05", "Automatic"),
         )
         self.assertEqual(
             section["summary"],
@@ -708,19 +713,19 @@ class BirthdayTests(ReportBase):
         )
 
     def test_nothing_is_reported_while_the_feature_is_off(self):
-        _employee("RPB1", self.ho, self.cutting, dob=date(1990, 10, 14))
+        _employee("RPB1", self.ho, self.cutting, dob=date(1990, 9, 16))
         CompensationConfig.objects.filter(pk=1).update(birthday_enabled=False)
         section = self.section(self.report("today"), "birthday")
         self.assertEqual((section["rows"], section["enabled"]), ([], False))
 
     def test_a_birthday_before_the_effective_date_is_not_a_benefit(self):
-        _employee("RPB1", self.ho, self.cutting, dob=date(1990, 10, 14))
-        CompensationConfig.objects.filter(pk=1).update(birthday_effective_from=date(2026, 10, 15))
+        _employee("RPB1", self.ho, self.cutting, dob=date(1990, 9, 16))
+        CompensationConfig.objects.filter(pk=1).update(birthday_effective_from=date(2026, 9, 17))
         self.assertEqual(self.rows(self.report("today"), "birthday"), [])
 
     def test_a_declared_holiday_is_not_a_benefit_and_29_february_follows_the_calendar(self):
-        _employee("RPB1", self.ho, self.cutting, dob=date(1990, 10, 14))
-        Holiday.objects.create(name="Festival", date=date(2026, 10, 14))
+        _employee("RPB1", self.ho, self.cutting, dob=date(1990, 9, 16))
+        Holiday.objects.create(name="Festival", date=date(2026, 9, 16))
         self.assertEqual(self.rows(self.report("today"), "birthday"), [])
         _employee("RPL", self.ho, self.cutting, dob=date(2000, 2, 29))
         self.assertEqual([r["date"] for r in self.rows(self.report("month", "2026-02-10"), "birthday")], ["2026-02-28"])
@@ -996,6 +1001,8 @@ class QueryCountTests(ReportBase):
         self.asha.save()
         _employee("RPSAT", self.ho, self.cutting, dob=date(1990, 10, 17))  # a Saturday: the shift assignment is read
         self.seed(small_people)
+        # a claim-rule birthday's missing day is worked out the first time: measure the warm answer
+        self.report("month")
         with CaptureQueriesContext(connection) as small:
             small_body = self.report("month")
         Employee.objects.bulk_create(
@@ -1009,7 +1016,9 @@ class QueryCountTests(ReportBase):
                     branch=self.ho,
                     department=self.cutting,
                     salary_amount=Decimal("20000"),
-                    date_of_birth=date(1990, 10, 1 + i % 28),
+                    # born in September: an October birthday follows the claim rules (1 Oct 2026,
+                    # compensation_rules.AUTO_COMPENSATION_END), whose outcome works a missing day out per birthday
+                    date_of_birth=date(1990, 9, 1 + i % 28),
                 )
                 for i in range(250)
             ]

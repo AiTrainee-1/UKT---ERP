@@ -681,12 +681,14 @@ class HolidayWorkFixTests(hw.HolidayWorkBase):
 
 
 class EmployeeRefreshTests(ec.EmployeeBase):
+    TODAY = date(2026, 9, 16)  # the automatic next-day allowance: only for an arrival before 1 Oct 2026
+
     def test_the_employee_sees_their_own_overtime_without_hr_opening_anything(self):
         base.seed_default_rules()
         EmployeeShiftAssignment.objects.create(
             employee=self.asha, shift=base.make_shift(), effective_from=date(2026, 1, 1)
         )
-        yesterday = date(2026, 10, 13)
+        yesterday = date(2026, 9, 15)
         for t in (time(8, 25), time(13, 0), time(14, 0), time(19, 0)):
             AttendanceLog.objects.create(
                 employee=self.asha, date=yesterday, punch_time=t, punch_type="IN", source="test"
@@ -698,8 +700,8 @@ class EmployeeRefreshTests(ec.EmployeeBase):
         body = self.comp()
         item = self.items(body, "ot_allowance")[0]
         # an automatic allowance that nothing has used yet and whose window is open reads "Available", not "Waiting"
-        self.assertEqual((item["date"], item["minutes"], item["status"]), ("2026-10-13", 30, "available"))
-        self.assertEqual((body["todayAllowance"]["date"], body["todayAllowance"]["minutes"]), ("2026-10-14", 30))
+        self.assertEqual((item["date"], item["minutes"], item["status"]), ("2026-09-15", 30, "available"))
+        self.assertEqual((body["todayAllowance"]["date"], body["todayAllowance"]["minutes"]), ("2026-09-16", 30))
         self.assertEqual(OvertimeRecord.objects.filter(employee=self.ravi).count(), 0)  # nobody else's rows
 
     def test_a_failing_refresh_never_takes_the_page_down(self):

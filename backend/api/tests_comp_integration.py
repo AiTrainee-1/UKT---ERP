@@ -228,8 +228,10 @@ class CasualLeaveOnBirthdayTests(TestCase):
         self.cl(self.emp, self.BIRTHDAY)
         self.cl(self.prod, self.BIRTHDAY)
         self.assertEqual(self.remaining(self.prod), 11)  # production: no birthday benefit
-        CompensationConfig.objects.filter(pk=1).update(claims_from=date(2026, 11, 21))  # the birthday is old-rule
-        self.assertEqual(self.remaining(), 11)
+        # a later claims date no longer makes a November birthday old-rule: from 1 Oct 2026 every birthday follows the
+        # claim rules (compensation_rules.AUTO_COMPENSATION_END), so the Casual Leave on it still uses no balance
+        CompensationConfig.objects.filter(pk=1).update(claims_from=date(2026, 11, 21))
+        self.assertEqual(self.remaining(), 12)
         CompensationConfig.objects.filter(pk=1).update(claims_from=date(2026, 11, 1), birthday_enabled=False)
         self.assertEqual(self.remaining(), 11)
         CompensationConfig.objects.filter(pk=1).update(birthday_enabled=True)

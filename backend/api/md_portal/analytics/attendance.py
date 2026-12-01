@@ -799,7 +799,7 @@ def _prov_overtime(rows: int | None, settings: Any) -> dict:
         "Overtime hours",
         dataset="Overtime records (staff)",
         definition=(
-            "Time worked beyond the shift's end on days it was detected, given as the automatic next-day allowance or "
+            "Time worked beyond the shift's end on days it was detected, given as a late-in allowance (Type 1) or "
             "announced by HR. Days HR rejected are left out."
         ),
         formula="sum of overtime minutes ÷ 60",

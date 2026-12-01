@@ -818,3 +818,5 @@ api/employee_day_detail_views.py
 api/tests_employee_day_detail.py
 api/scheduler_exit.py
 api/tests_scheduler_exit.py
+api/auto_compensation_cleanup.py
+api/tests_no_auto_compensation.py

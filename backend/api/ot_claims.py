@@ -3,7 +3,7 @@ OT compensation claims v2 (owner brief 2026-11-30): a Type 1 late-in allowance a
 CHOSEN date. The endpoints are in ot_claims_views.py; the full contract is in api-database-reference.md ("Compensation -
 OT claims on a chosen date (2026-11-30)").
 
-From CompensationConfig.ot_claims_from (default 1 Nov 2026):
+From CompensationConfig.ot_claims_from (1 Oct 2026 since migration 0210; before it the default was 1 Nov 2026):
   * no automatic Type 1 allowance applies to any ARRIVAL (compensation_engine.allowance_for_arrival). An allowance is a
     balance item the employee places on a day of their choice (their Department Head approves it: workflow holiday_work,
     the head alone) or HR assigns (applies at once). On that day it moves the on-time limit by its minutes, exactly like the

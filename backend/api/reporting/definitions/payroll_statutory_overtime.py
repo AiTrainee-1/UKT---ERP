@@ -290,7 +290,7 @@ register(
         id="overtime-register",
         title="Overtime Register",
         description="Day-wise overtime on record: shift end, last punch, minutes, HR decision (pay or relaxation) and "
-        "whether payroll has paid it, plus the automatic next-day late-in allowance (never paid).",
+        "whether payroll has paid it, plus the late-in allowance (Type 1, never paid).",
         category="payroll",
         icon="Clock",
         tags=("overtime", "ot", "compensation", "announced", "relaxation", "payroll"),
@@ -451,7 +451,7 @@ def _run_summary(ctx) -> ReportResult:
     notes += [
         _OT_PAY_NOTE,
         _OT_ROWS_NOTE,
-        "OT hours exclude rejected days and include the automatic next-day allowance days (they earn a later arrival, "
+        "OT hours exclude rejected days and include the late-in allowance (Type 1) days (they earn a later arrival, "
         "never pay). A 'Pay day' is one announced Pay record; it pays its shifts (0.25 / 0.50 / "
         "0.75 / 1) of the daily rate, so Expected pay = the announced Pay shifts x the daily rate on the month's slip; "
         "'slip OT' is what the generated slip actually paid. Pending = announced Pay records the slip does not yet "

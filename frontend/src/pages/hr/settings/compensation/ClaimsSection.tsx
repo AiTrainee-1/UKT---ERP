@@ -140,7 +140,7 @@ export function ClaimsSection({ claimsFrom, claimsMinFrom, draft, patch, readOnl
         affects={[
           {
             where: "Staff Attendance",
-            what: "days before it keep the old rules (automatic Type 1 allowance and birthday leave) even when they are worked out again",
+            what: "days before it keep the old rules even when they are worked out again - except that nothing is automatic from 1 Oct 2026 (no automatic Type 1 allowance or birthday paid day on or after it)",
             to: "/hr/attendance/staff",
           },
           {

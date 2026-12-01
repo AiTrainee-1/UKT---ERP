@@ -170,7 +170,7 @@ export function BirthdaySection({ draft, patch, readOnly, masterOn, validation, 
         ]}
         note={notes(
           "A birthday on a Sunday, a company holiday or an off Saturday gives nothing (working that day is ordinary holiday work). A birthday on 29 February counts on 28 February in other years. An employee with no date of birth gets nothing.",
-          `This applies from ${fromText}; birthdays before it kept the old automatic paid day.`,
+          `This applies from ${fromText}, and to every birthday from 1 Oct 2026 whatever this date says; birthdays before both kept the old automatic paid day.`,
           masterOffNote(masterOn),
         )}
       >

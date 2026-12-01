@@ -1527,7 +1527,9 @@ class CompensationConfig(models.Model):
     `*_effective_from` dates keep a feature from reaching back into months that are already paid: the attendance
     engine applies it only to dates on or after it (set the day a feature is first switched on)."""
 
-    # Type 1: automatic next-day late-in allowance (rules: CompensationRule kind=allowance)
+    # Type 1: the late-in allowance OT earns (rules: CompensationRule kind=allowance). Its detection follows these two; the
+    # old AUTOMATIC next-day application ended for good on compensation_rules.AUTO_COMPENSATION_END (1 Oct 2026): from
+    # then on an allowance applies only through an approved claim / a placement on a chosen date
     allowance_enabled = models.BooleanField(default=False, db_column="allowance_enabled")
     allowance_effective_from = models.DateField(null=True, blank=True, db_column="allowance_effective_from")
     # Type 2: shift-based compensation HR assigns (rules: CompensationRule kind=shift)
@@ -1568,9 +1570,11 @@ class CompensationConfig(models.Model):
     # ── OT claims on a chosen date (owner brief 2026-11-30, migration 0204, ot_claims.py) ──────────────────────────
     # From this day (a) no automatic Type 1 allowance applies to any ARRIVAL, and (b) a Type 1 allowance / a Type 2 OT shift
     # value is claimed by the employee (or assigned by HR) on a CHOSEN date. claims_from keeps governing everything else.
+    # Moved to 1 Oct 2026 by migration 0210 (owner 2026-12-01: no automatic compensation from October on). (a) never
+    # depends on this date alone: the engine also stops at compensation_rules.AUTO_COMPENSATION_END whatever it says.
     # See ot_claims_apply_on().
     ot_claims_from = models.DateField(
-        default=date(2026, 11, 1), db_default=date(2026, 11, 1), db_column="ot_claims_from"
+        default=date(2026, 10, 1), db_default=date(2026, 10, 1), db_column="ot_claims_from"
     )
     # ── Compensation expiry / claim window (owner brief 2026-12-01, migration 0205, comp_window.py) ────────────────
     # Compensation EARNED on day E can only be requested (and used) inside its window; what is not requested by the window
@@ -1630,9 +1634,13 @@ class CompensationConfig(models.Model):
     def birthday_claims_apply_on(self, day: date) -> bool:
         """Whether the birthday `day` follows the claim rules (a normal working day: worked = a 1.00 credit to claim,
         absent / on leave = paid birthday leave) rather than the old automatic paid day: from claims_from on, or from the
-        birthday-only `birthday_claims_from` when that is earlier. The one place every birthday reader asks (the engine's
-        compensation_engine.birthday_rule, the outcomes, the claims, the employee pages); never used for OT / holiday work."""
-        if self.claims_apply_on(day):
+        birthday-only `birthday_claims_from` when that is earlier, and ALWAYS from compensation_rules.AUTO_COMPENSATION_END
+        (1 Oct 2026: no automatic compensation from then on, whatever the dates here say). The one place every birthday
+        reader asks (the engine's compensation_engine.birthday_rule, the outcomes, the claims, the employee pages); never
+        used for OT / holiday work."""
+        from ..compensation_rules import automatic_compensation_on
+
+        if not automatic_compensation_on(day) or self.claims_apply_on(day):
             return True
         return self.birthday_claims_from is not None and day >= self.birthday_claims_from
 
