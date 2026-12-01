@@ -396,6 +396,12 @@ def _create_employee_from_data(
         return None, "Employment type must be Staff or Production", []
     if ctx.code_taken(employee_code) if ctx else Employee.objects.filter(employee_code=employee_code).exists():
         return None, f"Employee code '{employee_code}' already exists", []
+    # a contract worker's device user id is never an employee code: every device punch under it is that worker's
+    from .contract_workforce.service import employee_code_conflict
+
+    clash = employee_code_conflict(employee_code, ctx.__dict__.setdefault("contract_ids", {}) if ctx else None)
+    if clash:
+        return None, clash, []
 
     relations, warnings, notes = _resolve_employee_relations(data, request, ctx)
     if ctx is not None:
@@ -564,6 +570,12 @@ def _employee_update_locked(request: Request, pk: int) -> Response:
             return _error("Employee code is required")
         if Employee.objects.filter(employee_code=new_code).exclude(pk=pk).exists():
             return _error("Employee code already exists")
+        if new_code != emp.employee_code:
+            from .contract_workforce.service import employee_code_conflict
+
+            clash = employee_code_conflict(new_code)
+            if clash:
+                return _error(clash)
         emp.employee_code = new_code
 
     field_map = {

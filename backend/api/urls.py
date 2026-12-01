@@ -230,6 +230,7 @@ from .birthday_compensation_views import (
 from .compensation_reports_views import compensation_reports
 from .compensation_windows_views import compensation_window_detail, compensation_windows
 from .employee_compensation_views import employee_compensation, employee_hod
+from .employee_day_detail_views import employee_attendance_day
 from .holiday_work_views import holiday_work_claim_detail, holiday_work_claims, holiday_work_eligible
 from .manager_views import manager_update_holiday_work_status
 # Compensation claims, every kind (2026-11-19): see the "Compensation claims" block of routes below.
@@ -239,6 +240,7 @@ from .compensation_claims_views import (
 )
 # Compensation days on a chosen date (2026-11-28): see the "Compensation days on a chosen date" block of routes below.
 from .compensation_placement_views import placement_calendar, placement_decision, placements
+from .ot_claims_views import employee_ot_calendar, employee_ot_claims, employee_ot_compensation, hr_ot_balance
 from .system_settings_views import (
     biometric_devices, biometric_device_detail, idcard_settings_view,
     production_shift_config_view, production_shift_segments, production_shift_segment_detail,
@@ -757,6 +759,13 @@ urlpatterns = [
     path("compensation/placements", placements),
     path("compensation/placements/calendar", placement_calendar),
     path("compensation/placements/<int:pk>/decision", placement_decision),
+    # ── OT claims on a chosen date (2026-11-30, ot_claims_views.py): HR reads an employee's OT balance (key
+    #    compensation.ot); HR assigns with POST compensation/ot/assign {employeeId, source, useDate} (overtime_assign).
+    #    Employee tokens: the OT items, the calendar and the claim. ──
+    path("compensation/ot/balance", hr_ot_balance),
+    path("employee/compensation/ot", employee_ot_compensation),
+    path("employee/compensation/ot/calendar", employee_ot_calendar),
+    path("employee/compensation/ot/claims", employee_ot_claims),
     # employee tokens (the mobile app / Employee Web App; allowlisted as employee/*)
     path("employee/compensation/birthday", employee_birthday_compensation),
     path("employee/compensation/birthday/uses", employee_birthday_compensation_uses),
@@ -970,6 +979,8 @@ urlpatterns = [
     path("manager/birthday-compensation/<int:pk>/status", manager_update_birthday_compensation_status),
     path("employee/compensation", employee_compensation),
     path("employee/hod", employee_hod),
+    # the day sheet of the employee's own attendance calendar: On-Duty + every request of the day (2026-12-02)
+    path("employee/attendance/day", employee_attendance_day),
 
     # ── Outpass Approval -employee-requested (or On-Duty-derived) Outpass,
     #    approved by either HOD (manager/outpass-requests above) or HR ────────
@@ -1114,6 +1125,8 @@ urlpatterns = [
     path("", include("api.urls_payroll_excess")),
     # ── Employees -> Factory Employees (factory_employee_views.py; 2026-11-20) ──
     path("", include("api.urls_factory_employees")),
+    # ── Employees -> Contractor Employees (contractors, contract workers, presence; api/contract_workforce/, 2026-12-01) ──
+    path("", include("api.contract_workforce.urls")),
     path("", include("api.urls_hr_analytics")),
     # ── the shared HR Automation engine: emails, queue, letters, activity, settings + the public portal (api/hr_automation/) ──
     path("", include("api.hr_automation.urls")),
@@ -1128,4 +1141,8 @@ urlpatterns = [
     # ── Recruitment & Workforce (headcount, requirements, openings, applicants, interviews, settings + the public careers
     # page; api/recruitment_plus/, 2026-11-30) ──
     path("", include("api.recruitment_plus.urls")),
+    # ── HOD Employee Monitor: a Department Head's read-only view of their reports (apps; hod_monitor_views.py, 2026-11-30) ──
+    path("", include("api.urls_hod_monitor")),
+    path("", include("api.forms_module.urls")),  # Forms: employee data collection & verification (2026-12-01)
+    path("", include("api.urls_employee_profile")),  # Employee Profile sections + Documents (2026-12-01)
 ]

@@ -9,7 +9,11 @@ extra right on top of Edit; a role that never set it keeps "edit = approve").
 
     GET   /api/compensation/placements/calendar?employeeId=&month=YYYY-MM&source=
           source = balance (default) | claim:<credit claim id> | overtime:<OT record id> | holiday_work:<YYYY-MM-DD>
+                   | allowance:<Type 1 OT record id> (OT claims v2, 2026-11-30)
           -> {employee, source, balance, window, month, amounts, days, placements, approvalPath, workflowOn, hodProblem}
+          An overtime record under the chosen-date rules (ot_claims.py) and an allowance are assigned by HR with POST
+          /api/compensation/ot/assign (applies at once): their source carries assignAtOnce, an overtime value is placed
+          WHOLE (each selectable day's amounts = [the value]) and an allowance's days carry isLate / lateMinutes.
     POST  /api/compensation/placements
           {employeeId, source: {type, id?, date?}, useDate, shifts, creditShifts?, reason?} -> 201 {claim, message}
           (creditShifts: the credit of a Sunday / holiday worked placed at once, 1.00 by default)
@@ -89,6 +93,12 @@ def _placements_json(emp, today) -> list[dict]:
     """The employee's open placements in the window (every source, whoever placed them), soonest first."""
     low, high = places.window(today)
     rows = places.open_placements(emp.id, low, high)
+    # each with its complete details (compDetail, 2026-12-02), read once for the whole list
+    from . import compensation_detail
+
+    for c in rows:
+        c.employee = emp  # all this employee's (no query to find them again)
+    details = compensation_detail.claim_details(rows, today=today)
     out = []
     for c in sorted(rows, key=lambda c: (places.placed_day(c)[0], c.id)):
         day, shifts = places.placed_day(c)
@@ -111,6 +121,7 @@ def _placements_json(emp, today) -> list[dict]:
                 "requestedBy": c.requested_by,
                 "reason": c.reason,
                 "canWithdraw": c.status == HolidayWorkClaim.STATUS_PENDING,
+                "compDetail": details.get(c.id),
             }
         )
     return out
@@ -148,7 +159,8 @@ def placement_calendar(request: Request) -> Response:
     _, last = places.month_bounds(first)
     if emp.employment_type != "staff":
         return _bad(f"{full_name(emp)} is a production employee: compensation is for staff only.", 403, "not_staff")
-    places.refresh_days(emp, first, last, today)
+    if raw["type"] != places.SOURCE_ALLOWANCE:  # an allowance's calendar works its days out itself (ot_claims)
+        places.refresh_days(emp, first, last, today)
     ctx = claims.context()
     figures = claims.balance_figures([emp.id]).get(emp.id) or {}
     try:
@@ -162,9 +174,69 @@ def placement_calendar(request: Request) -> Response:
         chosen = parse_shifts(q.get("shifts")) if q.get("shifts") else None
         if chosen is not None:
             source.left = left = chosen
-    days = places.day_options(emp, first, last, today, left=left, window_range=window_range)
+    # the claim window of the source (comp_window, 2026-12-01): only its days can be chosen, and the month arrows follow it
+    use_range = source.use_range()
+    nav_range = window_range
+    if nav_range is None and use_range is not None:
+        low0, high0 = places.window(today)
+        lo, hi = max(low0, use_range[0]), min(high0, use_range[1])
+        if lo <= hi:
+            nav_range = (lo, hi)
+    earned = source.work_date if use_range is not None else None
+    if source.type == places.SOURCE_ALLOWANCE:
+        from . import ot_claims
+
+        minutes = source.minutes if source.refusal is None else None
+        days_json = [
+            d.to_json(minutes)
+            for d in ot_claims.allowance_days(emp, first, last, today, cfg=ctx.cfg, earned=source.work_date)
+        ]
+    elif source.assign_at_once:
+        from . import ot_claims
+
+        days_json = [
+            ot_claims.shift_day_json(d)
+            for d in ot_claims.shift_days(
+                emp,
+                first,
+                last,
+                today,
+                source.total or ot_claims.shift_value(source.record),
+                cfg=ctx.cfg,
+                earned=source.work_date,
+            )
+        ]
+        if source.refusal is not None:
+            for d in days_json:
+                d.update({"selectable": False, "amounts": [], "suggested": None})
+    else:
+        day_caps = None
+        if source.type == places.SOURCE_BALANCE:
+            # the balance as a whole: on each day only the credits whose window allows today and that day count
+            from . import comp_expiry
+
+            credits = comp_expiry.credits_of(emp)
+            day_caps = {}
+            d = first
+            while d <= last:
+                day_caps[d] = comp_expiry.available_for(emp, today, d, credits)
+                d += timedelta(days=1)
+        days_json = [
+            d.to_json()
+            for d in places.day_options(
+                emp,
+                first,
+                last,
+                today,
+                left=left,
+                window_range=window_range,
+                use_range=use_range if window_range is None else None,
+                use_text=(lambda day: source.rules.outside_text(earned, day, source.rule_kind)) if earned else None,
+                day_caps=day_caps,
+            )
+        ]
     cfg = approval.get_config(places.WORKFLOW)
-    low, high = window_range or places.window(today)
+    low, high = nav_range or places.window(today)
     return Response(
         {
             "employee": employee_json(emp),
@@ -177,11 +249,15 @@ def placement_calendar(request: Request) -> Response:
                 "aheadDays": places.AHEAD_DAYS,
             },
             "today": today.isoformat(),
-            "month": _month_json(first, today, window_range),
+            "month": _month_json(first, today, nav_range),
             "amounts": [places.number(a) for a in places.AMOUNTS],
-            "days": [d.to_json() for d in days],
+            "days": days_json,
             "placements": _placements_json(emp, today),
-            "approvalPath": approval.pipeline_text(approval.definition(places.WORKFLOW).requested_by, cfg.steps),
+            "approvalPath": (
+                "HR (applies at once)"
+                if source.assign_at_once
+                else approval.pipeline_text(approval.definition(places.WORKFLOW).requested_by, cfg.steps)
+            ),
             "workflowOn": cfg.enabled,
             "hodProblem": claims.hod_problem(emp),
             "reasonMax": places.MAX_REASON_LENGTH,
@@ -221,6 +297,12 @@ def placements(request: Request) -> Response:
         return _bad(
             "This overtime is assigned with Assign -> Relaxation; the calendar only picks its date.", 400, "assign_only"
         )
+    if source.type == places.SOURCE_ALLOWANCE:
+        return _bad(
+            "An OT late-in allowance is assigned with POST /api/compensation/ot/assign (it applies at once).",
+            400,
+            "use_assign",
+        )
     if source.refusal is not None:
         return _bad(
             source.refusal, 409 if source.refusal_code == "nothing_left" else 400, source.refusal_code or "invalid"
@@ -240,6 +322,14 @@ def placements(request: Request) -> Response:
             f"Only {shifts_text(source.left)} shift is left to place, so {shifts_text(shifts)} cannot be placed.",
             409,
             "nothing_left",
+        )
+    elif source.assign_at_once and shifts != source.left:
+        # OT claims v2 (owner 2026-11-30): a Type 2 value is placed WHOLE on one day
+        return _bad(
+            f"The overtime's {shifts_text(source.left)} shift is placed whole on one day, so {shifts_text(shifts)} "
+            "cannot be placed.",
+            400,
+            "whole_value",
         )
     placement = claims.Placement(
         use_date=use_date,

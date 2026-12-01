@@ -596,7 +596,8 @@ class RefusalTests(ClaimsBase):
         self.assertIn("Before Thursday 1 Oct 2026", r.json()["error"])
         item = next(
             i
-            for i in self.client.get("/api/employee/compensation", **self.asha_t).json()["items"]
+            # September is history on 14 Oct (the 2026-12-02 month filter): its month lists it
+            for i in self.client.get("/api/employee/compensation", {"month": "2026-09"}, **self.asha_t).json()["items"]
             if i["key"] == f"ot-{old.id}"
         )
         self.assertIn(item["status"], ("available", "not_used", "used"))

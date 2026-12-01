@@ -113,11 +113,21 @@ API_ALLOWLIST: tuple[tuple[str, str], ...] = (
     ),
     (r"mobile-app/latest-version", "the app's update check: no login"),
     (
+        r"shared-docs/[^/]+",
+        "an employee document's share link (Employee Profile -> Documents, 2026-12-01): no login, the expiring revocable "
+        "token is the key, throttled and logged",
+    ),
+    (
         r"careers(/[^/]+(/apply)?)?",
         "the public careers page (Recruitment & Workforce, 2026-11-30): its openings, the company logo and the application "
         "form - no login, throttled per address",
     ),
     (r"theme-settings(/update)?", "the portal's colours: ungated before 2026-11-11 (permission-inventory.md, Gaps)"),
+    (
+        r"public/forms/[^/]+(/(identify|submit))?",
+        "the public Forms link (2026-12-01): no login, the employee code + date of birth check and its session are "
+        "the key",
+    ),
 )
 
 
@@ -166,6 +176,11 @@ NEW_SINCE_SNAPSHOT: tuple[tuple[str, str], ...] = (
     # Company Vehicle (a page of the Recruitment section, api/vehicles/), 2026-11-28: follows Recruitment until a role
     # sets it
     (r"vehicles(/.*)?", "recruitment"),
+    # Employees -> Contractor Employees (api/contract-workforce/), 2026-12-01: follows the Employees section until a role
+    # sets it
+    (r"contract-workforce(/.*)?", "employees"),
+    # Forms - employee data collection & verification (api/forms_module/), 2026-12-01: follows Reports until a role sets it
+    (r"forms(/.*)?", "reports"),
 )
 
 
@@ -306,7 +321,8 @@ class TreeShape(SimpleTestCase):
         # 33: Staff Offboarding's Confirm employee separation, Approve full & final settlements and Read exit interview
         #     answers (separation_confirm, settlement_approve, exit_feedback_view), 2026-11-28
         # 34: Recruitment & Workforce's Approve hiring requirements (requisition_approve), 2026-11-30
-        self.assertEqual(len(hr_access.APPROVAL_KINDS), 34)
+        # 35: Forms' Verify form submissions (forms_verify), 2026-12-01
+        self.assertEqual(len(hr_access.APPROVAL_KINDS), 35)
 
 
 # ───────────────────────────── nothing missed ─────────────────────────────
@@ -401,6 +417,16 @@ class Completeness(SimpleTestCase):
             "recruitment/resume-screening/candidates/7/rescreen": "recruitment.resume_screening",
             "recruitment/resume-screening/ai-status": "recruitment.resume_screening",
             "recruitment/department-headcount": "recruitment.required_roles",
+            # Employees -> Contractor Employees (2026-12-01): its own keys, following the Employees section until set
+            "contract-workforce/summary": "employees.contract.overview",
+            "contract-workforce/lookups": "employees.contract",
+            "contract-workforce/devices": "employees.contract",
+            "contract-workforce/workers": "employees.contract.workers",
+            "contract-workforce/workers/7/enrol": "employees.contract.workers",
+            "contract-workforce/workers/7/presence": "employees.contract.workers",
+            "contract-workforce/contractors/7": "employees.contract.contractors",
+            "contract-workforce/presence": "employees.contract.presence",
+            "contract-workforce/export": "employees.contract.presence",
         }
         for path, key in cases.items():
             self.assertEqual(resolve_module(path), key, path)

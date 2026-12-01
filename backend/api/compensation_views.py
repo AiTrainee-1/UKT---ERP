@@ -20,7 +20,7 @@ from . import compensation_rules as rules, hr_access
 from .auth import require_hr, get_hr_display_name
 from .audit_utils import log_action
 from .branch_scope import get_branch_scope, scope_to_branch
-from .clock import ist_today
+from .clock import FACTORY_TZ, ist_today
 from .compensation_shared import parse_date, parse_time
 from .ctc import ctc_figures
 from .models import (
@@ -100,6 +100,13 @@ def can_edit_compensation(request, *keys: str) -> bool:
         return True
     perms = effective_permissions(hr)
     return all(resolve_permission(perms, key) == "edit" for key in ("compensation", *keys))
+
+
+def _expiry_rules(config=None):
+    """The stored claim-window rules (comp_window, Settings -> Compensation -> expiry; 2026-12-01)."""
+    from . import comp_window
+
+    return comp_window.rules_for(config)
 
 
 def _quarter_credit(rec: OvertimeRecord, config=None) -> Decimal | None:
@@ -267,7 +274,9 @@ def _ot_dict(
             r.status == OvertimeRecord.STATUS_DETECTED
             and r.ot_type == OvertimeRecord.OT_TYPE_SHIFT
             and not (info.get("claim") or {}).get("open")
-        ),
+        )
+        # OT claims v2 (2026-11-30): a Type 1 allowance still available can be assigned on a date by HR
+        or bool(is_allowance and info.get("canAssignDate")),
         # The claim workflow (from claims_from on; see _ot_claim_info). claimRules: the row follows it (else the old
         # automatic Type 1 / HR-assigned Type 2). claim: its latest claim (a pending / approved one first) or null.
         "claimRules": bool(info.get("claimRules")),
@@ -278,6 +287,28 @@ def _ot_dict(
         "appliesOn": info.get("appliesOn"),
         "shiftMinutes": info.get("shiftMinutes"),
         "claimProblem": info.get("claimProblem"),
+        # OT claims on a chosen date (2026-11-30, ot_claims.py), additive. claimStatus: Type 1 available | pending | used |
+        # auto | not_compensated; Type 2 available | pending_hod | pending_hr | placed | credited | paid | assigned |
+        # not_compensated; null for a row that is not such an item (a Type 2 record before the cut, a legacy record).
+        # useDate: the day it is placed on (Type 1 used / pending; a legacy approved allowance: its next working day);
+        # claimId: the open claim; stage: hod | hr while it waits; canAssignDate: HR can assign it on a date now
+        # (POST compensation/ot/assign, applies at once).
+        "claimStatus": info.get("claimStatus"),
+        "claimStatusLabel": info.get("claimStatusLabel"),
+        "useDate": info.get("useDate"),
+        "claimId": info.get("claimId"),
+        "stage": info.get("stage"),
+        "canAssignDate": bool(info.get("canAssignDate")),
+        "otClaimsFrom": info.get("otClaimsFrom"),
+        # the claim window (comp_window, 2026-12-01): request / assign it by expiresOn (null = never expires); claimStatus
+        # "expired" once that day has passed with nothing requested
+        "expiresOn": info.get("expiresOn"),
+        "usableFrom": info.get("usableFrom"),
+        # the claim deadline (2026-12-02): claimBy = expiresOn; usableUntil = the last day it may be used on;
+        # expiryLabel "Claim by 8 Dec (for a November day)"
+        "claimBy": info.get("claimBy"),
+        "usableUntil": info.get("usableUntil"),
+        "expiryLabel": info.get("expiryLabel"),
     }
 
 
@@ -318,9 +349,18 @@ def _ot_claim_info(records, config, today=None, settings=None) -> dict:
         max(r.date for r in records) + timedelta(days=rules.LOOKBACK_DAYS),
     )
     out: dict = {}
+    from . import compensation_placement as places
+    from . import ot_claims
+
+    expiry_rules = _expiry_rules(config)
+    t1_assignable = ot_claims.switch_refusal(ot_claims.SOURCE_ALLOWANCE, config, assign=True, master=master) is None
+    t2_assignable = ot_claims.switch_refusal(ot_claims.SOURCE_OVERTIME, config, assign=True, master=master) is None
     for r in records:
         emp_assignments = assignments.get(r.employee_id, [])
-        claim_rules = config.claims_apply_on(r.date) and r.ot_type != OvertimeRecord.OT_TYPE_LEGACY
+        # from ot_claims_from (2026-11-30) an OT record is claimed too, before claims_from as well (ot_claims.py)
+        claim_rules = r.ot_type != OvertimeRecord.OT_TYPE_LEGACY and (
+            config.claims_apply_on(r.date) or ot_claims.is_v2_record(r, config, emp_assignments)
+        )
         shift = _get_shift_for_date(r.employee, r.date, assignments=emp_assignments)
         length = comp.shift_working_minutes(shift) or None
         credit = None
@@ -366,9 +406,46 @@ def _ot_claim_info(records, config, today=None, settings=None) -> dict:
             and not (claim and claim["open"])
             and (today - r.date).days <= claims_mod.CLAIM_WINDOW_DAYS
             and r.date <= today
+            and expiry_rules.request_open(r.date, today, ot_claims.rule_kind(r.ot_type))
         )
         problem = ctx.hod_problem(r.employee) if claimable else None  # one look-up per employee (cached)
+        # the Type 2 value as ot_claims.shift_value (compensation_claims.ot_credit) works it out, from what is read here
+        t2_value = None
+        if r.ot_type == OvertimeRecord.OT_TYPE_SHIFT:
+            if quarter_rule:
+                t2_value = Decimal(str(credit)) if credit else Decimal("0.00")
+            else:
+                t2_value = min(Decimal(r.suggested_shifts or 0), Decimal("1.00"))
+        v2_status, use_date, _value = ot_claims.record_status(
+            r, c, config, emp_assignments, value=t2_value, today=today
+        )
+        window = expiry_rules.window(r.date, ot_claims.rule_kind(r.ot_type))
+        open_claim = c if c is not None and c.status in ("pending", "approved") else None
+        assignable = t1_assignable if r.ot_type == OvertimeRecord.OT_TYPE_ALLOWANCE else t2_assignable
         out[r.pk] = {
+            "claimStatus": v2_status,
+            "claimStatusLabel": ot_claims._status_label(
+                v2_status, for_role="hr", use_date=use_date, expires=window[1] if window else None
+            )
+            if v2_status
+            else None,
+            # expiresOn = claimBy (the claim deadline), usableFrom / usableUntil, expiryLabel (comp_window, 2026-12-02)
+            **expiry_rules.expiry_json(r.date, ot_claims.rule_kind(r.ot_type)),
+            "useDate": use_date.isoformat() if use_date else None,
+            "claimId": open_claim.pk if open_claim is not None else None,
+            "stage": (
+                (places.stage(open_claim) if open_claim.hr_step else places.STAGE_HOD)
+                if open_claim is not None and open_claim.status == "pending"
+                else None
+            ),
+            "canAssignDate": bool(
+                v2_status == ot_claims.AVAILABLE
+                and assignable
+                and r.employee.employment_type == "staff"
+                and r.employee.status == "active"
+            ),
+            "otClaimsFrom": ot_claims.cut(config).isoformat(),
+            "usePlaced": bool(open_claim is not None and open_claim.use_date),
             "claimRules": claim_rules,
             "claimable": claimable and not problem,
             "claimProblem": problem,
@@ -387,12 +464,17 @@ def _claim_allowance_statuses(records, statuses: dict, claim_info: dict) -> None
     """allowanceStatus of a Type 1 row under the claim rules: the allowance can only be used after an APPROVED claim, so
     an unclaimed / rejected row is "not_used" and a row whose claim waits for the HOD is "pending"; an approved one keeps
     what the attendance shows (used / pending until its day / not_used). Changes `statuses` in place."""
+    today = ist_today()
     for r in records:
         info = claim_info.get(r.pk) or {}
         if r.ot_type != OvertimeRecord.OT_TYPE_ALLOWANCE or not info.get("claimRules"):
             continue
         key = (r.employee_id, r.date)
         status = (info.get("claim") or {}).get("status")
+        if status == "approved" and info.get("usePlaced") and info.get("useDate"):
+            # placed on a chosen date (2026-11-30): used once that day has come (the date was chosen)
+            statuses[key] = "used" if info["useDate"] <= today.isoformat() else "pending"
+            continue
         if status == "approved":
             continue
         statuses[key] = "pending" if status == "pending" else "not_used"
@@ -640,11 +722,23 @@ def _assign_one(
                 claim_date = date_type.fromisoformat(str(raw_claim))
             except ValueError:
                 return {"ok": False, "reason": f"{who}: the claim date is not a valid date."}
-            if (claim_date.year, claim_date.month) != (ot_date.year, ot_date.month):
+            # a relaxation follows the usable days when the expiry rule covers Type 2 (comp_window, 2026-12-02: the month
+            # of the OT day; with the carry forward on, + its first days of the next); otherwise (and for pay) the OT
+            # month, as before
+            use_range = (
+                rules_x.use_range(ot_date, "otShift") if (rules_x := _expiry_rules(config)) and mode == "relaxation" else None
+            )
+            if use_range is not None:
+                if not use_range[0] <= claim_date <= use_range[1]:
+                    return {"ok": False, "reason": f"{who}: {rules_x.outside_text(ot_date, claim_date, 'otShift')}"}
+            elif (claim_date.year, claim_date.month) != (ot_date.year, ot_date.month):
                 return {"ok": False, "reason": f"{who}: the date it is granted must be in the same month as the overtime."}
         if mode == OvertimeRecord.TYPE_RELAXATION:
             if claim_date is None:
                 return {"ok": False, "reason": f"{who}: choose the date the relaxation (day off) is granted for."}
+            rules_x = _expiry_rules(config)
+            if rules_x.is_expired(ot_date, ist_today(), "otShift"):
+                return {"ok": False, "code": "expired", "reason": f"{who}: {rules_x.expired_text(ot_date, 'otShift', 'this overtime')}"}
             try:
                 check_relaxation_day(rec.employee, claim_date, shifts, settings=settings)
             except RelaxationRefused as exc:
@@ -696,6 +790,12 @@ def overtime_assign(request: Request) -> Response:
     if refused := hr_access.approval_refusal(request, "compensation_ot"):
         return refused
     data = request.data if isinstance(request.data, dict) else {}
+    if data.get("source") not in (None, "") and "records" not in data:
+        # OT claims v2 (2026-11-30): {employeeId, source, useDate, reason?} assigns a Type 1 allowance / a Type 2 shift
+        # value on a chosen date, applied at once (ot_claims_views.hr_ot_assign)
+        from .ot_claims_views import hr_ot_assign
+
+        return hr_ot_assign(request, data)
     items = data.get("records") or []
     if not isinstance(items, list) or not items:
         return Response({"error": "No records specified"}, status=400)
@@ -1006,6 +1106,12 @@ def balance_redeem(request: Request) -> Response:
                 {"error": f"The balance is {balance:.2f} shift, so {shifts:.2f} cannot be redeemed.", "balance": float(balance)},
                 status=400,
             )
+        # the claim window (comp_expiry, 2026-12-01): only the credits whose window allows today and that day count
+        from . import comp_expiry
+
+        refused = comp_expiry.use_refusal(locked, ist_today(), day, shifts)
+        if refused is not None:
+            return Response({"error": refused[1], "code": refused[0], "balance": float(balance)}, status=400)
         try:
             check_relaxation_day(locked, day, shifts, settings=settings)
         except RelaxationRefused as exc:
@@ -1109,6 +1215,23 @@ def compensation_credit_redeem(request: Request, pk: int) -> Response:
         credit.employee = employee
         if employee.employment_type != "staff":
             return Response({"error": "Compensation applies to staff employees only."}, status=400)
+        # the claim window of the credit (comp_window, 2026-12-01: the day its overtime was earned)
+        rules_x = _expiry_rules()
+        earned = (
+            credit.source_overtime_record.date
+            if credit.source_overtime_record_id and credit.source_overtime_record
+            else credit.created_at.astimezone(FACTORY_TZ).date()
+        )
+        if rules_x.is_expired(earned, ist_today(), "balance"):
+            return Response(
+                {"error": rules_x.expired_text(earned, "balance", "this Alternative Day credit"), "code": "expired"},
+                status=400,
+            )
+        if not rules_x.use_day_ok(earned, redeem_date, "balance"):
+            return Response(
+                {"error": rules_x.outside_text(earned, redeem_date, "balance"), "code": "day_outside_window"},
+                status=400,
+            )
         pool = balance_of(employee)
         if pool < Decimal("1.00"):
             return Response(

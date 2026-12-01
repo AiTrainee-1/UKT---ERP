@@ -179,7 +179,8 @@ test("an older employee with no split gets a suggestion to review, and saving re
 test("the employee page shows the split beside the salary", async ({ page }) => {
   await loginAsHr(page);
   const asha = await findEmployee(page, await authHeader(page), "E2E001");
-  await page.goto(`/hr/employees/${asha!.id}`);
+  // the profile's Salary & Statutory tab (2026-12-01: one row of tabs, ?tab=)
+  await page.goto(`/hr/employees/${asha!.id}?tab=salary`);
   const summary = page.getByTestId("salary-split-summary");
   await expect(summary).toContainText("First portion · 50%");
   await expect(summary).toContainText("Retaining Allowance");

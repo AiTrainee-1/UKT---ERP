@@ -23,6 +23,7 @@ import {
   type DataColumn,
 } from "@/pages/hr/outpass-visitors/kit";
 import { dateShort, errorMessage, fmtShifts, shiftsText, sumShifts } from "../logic";
+import { claimByLabel, expiredOnText, usableText } from "../expiry-text";
 import { ErrorNotice } from "../ui";
 import { KIND_LABEL, ledgerSourceText, signedShifts } from "./claims-logic";
 import { OrgFilters } from "./LeaveFilters";
@@ -410,6 +411,79 @@ function BalanceDrawer({
             <StatTile label="Available" value={fmtShifts(figures.available)} tone="teal" testId="ledger-available" />
           </StatRow>
 
+          {(d?.credits?.length ?? 0) > 0 && (
+            <DrawerSection title="Credits and their claim windows" testId="ledger-credits">
+              {(d?.usableNow != null || (d?.expiring?.length ?? 0) > 0) && (
+                <p className="mb-2 text-xs text-slate-600" data-testid="ledger-usable-now">
+                  {d?.usableNow != null && (
+                    <>
+                      <strong>{shiftsText(d.usableNow)}</strong> can be used today.
+                    </>
+                  )}
+                  {(d?.expiring ?? []).slice(0, 3).map((x) => (
+                    <span key={x.expiresOn} className="ml-1 font-semibold text-amber-700">
+                      {shiftsText(x.shifts)}{" "}
+                      {claimByLabel({ expiresOn: x.expiresOn, expiryLabel: x.label })
+                        ?.replace(/^Claim by/, "to claim by")
+                        .replace(/^Use by/, "to use by")}
+                      .
+                    </span>
+                  ))}
+                </p>
+              )}
+              <div className="overflow-x-auto rounded-xl border border-slate-100">
+                <table className="w-full min-w-[520px] text-sm" data-testid="ledger-credits-table">
+                  <thead className="bg-slate-50 text-left text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    <tr>
+                      <th className="px-3 py-2">Credit</th>
+                      <th className="px-3 py-2">Window</th>
+                      <th className="px-3 py-2 text-right">Left</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {(d?.credits ?? []).map((c) => {
+                      const gone = c.left <= 0 && c.expired > 0;
+                      return (
+                        <tr
+                          key={c.key}
+                          className={gone ? "opacity-60" : undefined}
+                          data-testid={`ledger-credit-${c.key}`}
+                        >
+                          <td className="px-3 py-2">
+                            <p className="text-slate-800">{c.label}</p>
+                            <p className="text-[11px] text-slate-500">
+                              {shiftsText(c.shifts)}
+                              {c.used > 0 ? ` · ${fmtShifts(c.used)} used` : ""}
+                              {c.reserved > 0 ? ` · ${fmtShifts(c.reserved)} waiting` : ""}
+                              {c.expired > 0 ? ` · ${fmtShifts(c.expired)} expired` : ""}
+                            </p>
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2 text-xs text-slate-600">
+                            {c.expiresOn ? (
+                              gone ? (
+                                expiredOnText(c.expiresOn)
+                              ) : (
+                                <>
+                                  <p>Claim by {dateShort(c.claimBy ?? c.expiresOn)}</p>
+                                  {usableText(c) && <p className="text-[11px] text-slate-500">{usableText(c)}</p>}
+                                </>
+                              )
+                            ) : (
+                              "Never expires"
+                            )}
+                          </td>
+                          <td className="px-3 py-2 text-right">
+                            <StatusChip tone={c.free > 0 ? "teal" : "slate"}>{fmtShifts(c.free)}</StatusChip>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </DrawerSection>
+          )}
+
           {requests.length > 0 && (
             <DrawerSection title="Waiting for the Department Head" testId="ledger-waiting">
               <ul className="space-y-1.5 text-sm">
@@ -459,6 +533,7 @@ function BalanceDrawer({
                       <tr
                         key={e.id ?? `legacy-${e.legacyCreditId ?? i}`}
                         className={e.counted ? undefined : "opacity-60"}
+                        data-testid={e.expired || e.source === "expired" ? `ledger-expired-${e.id ?? i}` : undefined}
                       >
                         <td className="whitespace-nowrap px-3 py-2">{dateShort(e.date)}</td>
                         <td className="px-3 py-2">

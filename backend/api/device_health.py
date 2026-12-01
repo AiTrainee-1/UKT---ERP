@@ -85,6 +85,12 @@ def record_unmatched_punch(device_user_id: str, device_serial: str, punch_dt: da
         device_user_id = str(device_user_id).strip()
         if not device_user_id:
             return
+        # A contract worker's id is not unknown (Employees -> Contractor Employees): every punch path records it there
+        # before it gets here; this is the backstop that keeps it off the Skipped list whatever the caller did.
+        from .contract_workforce.ingest import is_contract_id
+
+        if is_contract_id(device_user_id):
+            return
 
         label = ""
         dev = BiometricDevice.objects.filter(serial_number=device_serial).first() if device_serial else None

@@ -109,8 +109,9 @@ class EmployeeBase(TestCase):
             }
         )
 
-    def comp(self, emp=None, who=None):
-        r = self.client.get(COMP, **(who or _as(emp or self.asha)))
+    def comp(self, emp=None, who=None, month=None):
+        # month: the month filter (2026-12-02); none = the default view (this month + last month's still open)
+        r = self.client.get(COMP, {"month": month} if month else {}, **(who or _as(emp or self.asha)))
         self.assertEqual(r.status_code, 200, r.content)
         return r.json()
 
@@ -186,12 +187,18 @@ class AccessTests(EmployeeBase):
                     "claimMessage",
                     "claimWindowDays",
                     "useBalance",
+                    # the claim window / expiry (2026-12-01, additive)
+                    "balanceExpiring",
+                    # the month filter (2026-12-02, additive)
+                    "view",
                 ]
             ),
         )
         self.assertEqual(body["claimWindowDays"], 45)
         self.assertEqual(
-            sorted(body["useBalance"]), ["allowed", "availableShifts", "balanceShifts", "message", "pendingShifts"]
+            sorted(body["useBalance"]),
+            # + expiring: the next expiries of the balance (2026-12-01, additive)
+            ["allowed", "availableShifts", "balanceShifts", "expiring", "message", "pendingShifts"],
         )
         self.assertEqual(
             sorted(body["enabled"]),
@@ -474,7 +481,8 @@ class ItemTests(EmployeeBase):
         HolidayWorkClaim.objects.create(
             employee=self.ravi, work_date=date(2026, 10, 11), shifts=Decimal("1.00"), approval_trail=[]
         )
-        items = self.items(self.comp(), "holiday_work")
+        # September's decided claim is history once its claim deadline (8 Oct) has passed: its month lists it
+        items = self.items(self.comp(), "holiday_work") + self.items(self.comp(month="2026-09"), "holiday_work")
         self.assertEqual(
             [(i["date"], i["status"], i["shifts"], i["group"]) for i in items],
             [
@@ -570,7 +578,8 @@ class ItemTests(EmployeeBase):
             reviewed_by="Boss",
             approval_trail=[],
         )
-        items = self.items(self.comp(), "holiday_work")  # no head at all now
+        # no head at all now; September is listed by its month (2026-12-02 month filter)
+        items = self.items(self.comp(), "holiday_work") + self.items(self.comp(month="2026-09"), "holiday_work")
         self.assertEqual(
             [(i["status"], i["statusLabel"]) for i in items], [("approved", "Approved"), ("rejected", "Not approved")]
         )
@@ -593,7 +602,8 @@ class ItemTests(EmployeeBase):
         allowance(date(2026, 10, 9))  # a later OT day (today) ends its window: today, so it is still open
         allowance(date(2026, 10, 1))  # ended on the 9th; nobody punched in between, so there is no worked day either
         allowance(date(2026, 9, 20))  # ended on the 30th of September with nothing used
-        items = {i["date"]: i for i in self.items(self.comp(), "ot_allowance")}
+        listed = self.items(self.comp(), "ot_allowance") + self.items(self.comp(month="2026-09"), "ot_allowance")
+        items = {i["date"]: i for i in listed}
         self.assertEqual(
             {d: (i["status"], i["statusLabel"], i["used"]) for d, i in items.items()},
             {
@@ -764,14 +774,15 @@ class ItemTests(EmployeeBase):
         AttendanceDayRecord.objects.create(
             employee=self.asha, date=date(2026, 3, 10), status="present", compensation_kind="birthday"
         )
-        items = self.items(self.comp(), "birthday")
+        # the default view keeps what is still to come; March's birthday is listed by its month (2026-12-02)
+        items = self.items(self.comp(), "birthday") + self.items(self.comp(month="2026-03"), "birthday")
         self.assertEqual(
             [(i["date"], i["status"]) for i in items], [("2027-03-10", "upcoming"), ("2026-03-10", "applied")]
         )
         # a paid birthday never touches the balance: no shift amount, so no "1 shift" chip in the apps
         self.assertEqual([i["shifts"] for i in items], [None, None])
         AttendanceDayRecord.objects.filter(employee=self.asha).delete()
-        self.assertEqual(self.items(self.comp(), "birthday")[1]["status"], "not_applied")
+        self.assertEqual(self.items(self.comp(month="2026-03"), "birthday")[0]["status"], "not_applied")
 
     def test_a_birthday_today_says_today(self):
         self.asha.date_of_birth = date(1990, 10, 14)
@@ -972,15 +983,18 @@ class QueryCountTests(EmployeeBase):
         self.comp()  # the engine caches the holiday calendar per month: measure the warm answer
         with CaptureQueriesContext(connection) as month:
             body = self.comp()
-        self.assertGreater(len(body["items"]), 100)
+        # the month filter (2026-12-02): every item of the last year is worked out (the `months` counts), the default view
+        # lists this month's
+        self.assertGreater(sum(m["count"] for m in body["view"]["months"]), 100)
         self.seed(date(2026, 8, 5), 40)  # forty more days of history
         with CaptureQueriesContext(connection) as more:
             body = self.comp()
-        self.assertGreater(len(body["items"]), 200)
+        self.assertGreater(sum(m["count"] for m in body["view"]["months"]), 200)
         self.assertEqual(len(more), len(month))
         # 45 until 2026-11-19; the claim workflow reads the open claims, the worked Sundays, the Department Head and the
-        # balance figures once per answer (never per item)
-        self.assertLessEqual(len(more), 50)
+        # balance figures once per answer (never per item); since 2026-12-01 the balance's credits by claim window (the
+        # credits, the debits, the waiting uses: comp_expiry.credit_book) once per answer too
+        self.assertLessEqual(len(more), 54)
 
 
 # ═════════════════════════════ /api/employee/hod ═════════════════════════════

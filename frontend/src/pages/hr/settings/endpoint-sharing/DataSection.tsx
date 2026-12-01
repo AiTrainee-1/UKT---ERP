@@ -1,3 +1,4 @@
+import { CONTRACT_DATASET, keyCategoriesOf } from "@/lib/api-client/custom-hooks";
 import { SettingBlock } from "../kit/SettingBlock";
 import { newSensitiveFields } from "./form";
 import { FieldChecklist } from "./FieldChecklist";
@@ -64,7 +65,7 @@ export function DataSection({
           {draft.dataset === "" && <option value="">Choose a dataset</option>}
           {catalog.datasets.map((d) => (
             <option key={d.key} value={d.key}>
-              {d.label}
+              {keyCategoriesOf(d).includes("contract") ? `${d.label} (Contract workers keys only)` : d.label}
             </option>
           ))}
         </select>
@@ -73,6 +74,12 @@ export function DataSection({
           <p className="text-xs leading-snug text-slate-600" data-testid="dataset-description">
             {dataset.description}
           </p>
+        )}
+        {dataset && (dataset.key === CONTRACT_DATASET || keyCategoriesOf(dataset).includes("contract")) && (
+          <Notice testId="dataset-contract-note">
+            Contract workers are not employees. Only a key of the Contract workers category can read this dataset, and
+            such a key reads nothing else. Staff and Production keys are refused here.
+          </Notice>
         )}
       </SettingBlock>
 

@@ -173,9 +173,11 @@ def employee_dashboard_summary(request: Request) -> Response:
     # entirely, counted any punch at all as a full present day, and derived
     # absent purely by subtraction -so the app's Home card could disagree
     # with its own Attendance tab (and with HRMS) for the very same month.
+    from .attendance_breakdown import working_days_breakdown
     from .attendance_final import compute_month_records, month_summary_from_records
 
-    summary = month_summary_from_records(compute_month_records(emp, year, month))
+    month_records = compute_month_records(emp, year, month)
+    summary = month_summary_from_records(month_records)
     working_days_so_far   = summary["workingDays"]
     present_days          = summary["present"]
     half_shift_days       = summary["halfShift"]
@@ -245,6 +247,8 @@ def employee_dashboard_summary(request: Request) -> Response:
         "isManager":      is_manager,
         "canSubmitLeave": is_manager,
         "pendingApprovalsCount": pending_approvals_count,
+        # Working Days Breakdown (2026-11-30): Total = Days Worked + Holidays + Absent / Leave (attendance_breakdown.py)
+        "breakdown":      working_days_breakdown(emp, year, month, month_records, today=today),
     })
 
 

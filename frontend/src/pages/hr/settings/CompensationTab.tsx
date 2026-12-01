@@ -1,11 +1,14 @@
 import { useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { useAuth } from "@/contexts/AuthContext";
 import { useToast } from "@/hooks/use-toast";
 import { ApiError } from "@/lib/api-client/custom-fetch";
 import { useCompensationSettings, useUpdateCompensationSettings } from "@/lib/api-client/custom-hooks";
 import { SaveBar } from "./kit/SaveBar";
 import { SaveDock } from "./kit/SaveDock";
+import { ConfirmSave } from "./attendance/ConfirmSave";
+import { BranchNotice } from "./payroll/ui";
 import { TabContents } from "./attendance/TabContents";
 import { useDraft } from "./attendance/useDraft";
 import { saveErrorText } from "./payroll/form";
@@ -20,6 +23,8 @@ import {
   type CompensationDraft,
 } from "./compensation/form";
 import { ClaimsSection } from "./compensation/ClaimsSection";
+import { ExpirySection } from "./compensation/ExpirySection";
+import { EXPIRY_NOTE_DEFAULT, expiryChanges } from "./compensation/expiry";
 import { BirthdaySection, HolidayWorkSection, WindowsSection } from "./compensation/LeaveSections";
 import { MasterStrip } from "./compensation/MasterStrip";
 import { Type1Section } from "./compensation/Type1Section";
@@ -27,6 +32,7 @@ import { Type2Section } from "./compensation/Type2Section";
 
 const CONTENTS = [
   { id: "compensation-claims", label: "How claims work" },
+  { id: "compensation-expiry", label: "Claim window & expiry" },
   { id: "compensation-type1", label: "Type 1: next-day allowance" },
   { id: "compensation-type2", label: "Type 2: shifts" },
   { id: "compensation-leave-a", label: "A. Announced late-in / early-out" },
@@ -34,8 +40,19 @@ const CONTENTS = [
   { id: "compensation-leave-c", label: "C. Birthday" },
 ];
 
+const BRANCH_TEXT =
+  "The Compensation rules are company-wide: you can read them here and try values in the examples, but only an administrator (a login with no branch) can change them.";
+
+/** True when the server refused a save because the login belongs to a branch (403 company_wide_settings). */
+function isBranchRefusal(err: unknown): boolean {
+  if (!(err instanceof ApiError) || err.status !== 403) return false;
+  const data = err.data as { code?: unknown; error?: unknown } | null;
+  return data?.code === "company_wide_settings" || data?.error === "company_wide_settings";
+}
+
 /** What went wrong with a save, in words an HR manager can act on. */
 function failureText(err: unknown): string {
+  if (isBranchRefusal(err)) return BRANCH_TEXT;
   const fromServer = saveErrorText(err);
   if (fromServer) return fromServer;
   if (err instanceof ApiError && err.status === 403)
@@ -65,8 +82,14 @@ function stamp(iso: string): string {
  * C), their dates, the quarters rule and the editable rule tables. The master switch is only shown here; it has one home
  * on the Payroll tab.
  */
-export default function CompensationTab({ readOnly = false }: { readOnly?: boolean }) {
+export default function CompensationTab({ readOnly: viewOnly = false }: { readOnly?: boolean }) {
   const { toast } = useToast();
+  const { user } = useAuth();
+  // the rules are company-wide (the server refuses a branch login's save with 403 company_wide_settings): a branch login
+  // reads them, and a refused save locks the tab from then on, whatever it first thought
+  const [refusedAsBranch, setRefusedAsBranch] = useState(false);
+  const branchLogin = (user?.role === "hr" && user.branchId != null) || refusedAsBranch;
+  const readOnly = viewOnly || branchLogin;
   const query = useCompensationSettings();
   const update = useUpdateCompensationSettings();
   const data = query.data;
@@ -90,6 +113,7 @@ export default function CompensationTab({ readOnly = false }: { readOnly?: boole
   );
 
   const [saving, setSaving] = useState(false);
+  const [confirming, setConfirming] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   // the server's warnings about the settings it has just saved (they stay until the next save)
   const [serverWarnings, setServerWarnings] = useState<string[]>([]);
@@ -155,7 +179,12 @@ export default function CompensationTab({ readOnly = false }: { readOnly?: boole
     quarterRuleHistory: data.shift.quarterRuleHistory ?? [],
   };
 
+  // a change to the claim window is asked about first (it changes what expires from now on), like the Attendance tab
+  const expiryChanged = expiryChanges(saved?.expiry ?? null, draft.expiry);
+  const otherChanges = !!saved && !sameDraft({ ...draft, expiry: null }, { ...saved, expiry: null });
+
   const save = async () => {
+    setConfirming(false);
     if (readOnly || !validation.ok || !dirty) return;
     setSaving(true);
     setSaveError(null);
@@ -171,6 +200,7 @@ export default function CompensationTab({ readOnly = false }: { readOnly?: boole
             : "The rules are used from now on, from the dates shown for each feature. Payslips already generated are never changed.",
       });
     } catch (err) {
+      if (isBranchRefusal(err)) setRefusedAsBranch(true);
       const message = failureText(err);
       setSaveError(message);
       toast({ title: "Failed to save the Compensation settings", description: message, variant: "destructive" });
@@ -179,15 +209,18 @@ export default function CompensationTab({ readOnly = false }: { readOnly?: boole
     }
   };
 
-  const hint = readOnly
-    ? "View only: you can try values to see the examples, but they cannot be saved."
-    : validation.first
-      ? `Fix this first: ${validation.first}`
-      : undefined;
+  const hint = branchLogin
+    ? "Company-wide rules: only an administrator can change them."
+    : readOnly
+      ? "View only: you can try values to see the examples, but they cannot be saved."
+      : validation.first
+        ? `Fix this first: ${validation.first}`
+        : undefined;
 
   return (
     <div className="space-y-4" data-testid="compensation-tab">
       <MasterStrip masterOn={data.masterEnabled === true} />
+      {branchLogin && <BranchNotice>{BRANCH_TEXT}</BranchNotice>}
       <TabContents items={CONTENTS} />
       {data.updatedAt && (
         <p className="text-xs text-gray-500" data-testid="compensation-updated">
@@ -210,6 +243,7 @@ export default function CompensationTab({ readOnly = false }: { readOnly?: boole
       )}
 
       <ClaimsSection {...sectionProps} />
+      <ExpirySection {...sectionProps} info={data.expiry ?? null} />
       <Type1Section {...sectionProps} />
       <Type2Section {...sectionProps} />
       <WindowsSection {...sectionProps} />
@@ -229,7 +263,7 @@ export default function CompensationTab({ readOnly = false }: { readOnly?: boole
         <SaveBar
           dirty={dirty}
           saving={saving}
-          onSave={() => void save()}
+          onSave={() => (expiryChanged.length > 0 ? setConfirming(true) : void save())}
           onDiscard={() => {
             setSaveError(null);
             discard();
@@ -239,6 +273,20 @@ export default function CompensationTab({ readOnly = false }: { readOnly?: boole
           hint={hint}
         />
       </SaveDock>
+
+      <ConfirmSave
+        open={confirming}
+        onOpenChange={setConfirming}
+        title="Save the claim window and expiry rules?"
+        changes={expiryChanged}
+        onConfirm={() => void save()}
+        testId="compensation-confirm"
+        consequences={[
+          data.expiry?.note || EXPIRY_NOTE_DEFAULT,
+          "The nightly expiry job and every request, claim and calendar use the new window from now on, in HRMS and in the employee apps.",
+          ...(otherChanges ? ["Your other changes on this tab are saved with it."] : []),
+        ]}
+      />
     </div>
   );
 }

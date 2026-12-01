@@ -1006,34 +1006,19 @@ def attendance_monthly_trend(request: Request) -> Response:
 
 # ── Employee attendance history ───────────────────────────────────────────────
 
-@api_view(["GET"])
-@require_auth
-def attendance_employee_history(request: Request, pk: int) -> Response:
-    # Employees can only view their own attendance
-    token_emp_id = get_token_employee_id(request)
-    if token_emp_id and token_emp_id != pk:
-        return Response({"error": "Access denied"}, status=403)
-    emp = scope_to_branch(Employee.objects, request).select_related("department", "designation").filter(pk=pk).first()
-    if not emp:
-        return Response({"error": "Employee not found"}, status=404)
+def employee_history_days(emp, year: int, month: int, day_records: dict, only_day: date_type | None = None) -> list[dict]:
+    """The per-day rows (`records`) of GET /api/attendance/employee/<pk> for `emp`'s month, built in ONE place so the
+    employee's own calendar and the HOD Employee Monitor (hod_monitor.py, 2026-11-30) can never differ.
 
-    from .attendance_final import compute_month_records, day_calendar_facts, day_kind_json, month_summary_from_records
+    `day_records` = {date: AttendanceDayRecord} of the month's elapsed days, as compute_month_records returns them (the
+    verdicts: status, late, half shift, shifts earned ...); everything else here is display (punches, leave type, holiday
+    kind, HR edits). `only_day` builds just that one day's row (the monitor's day sheet) - every lookup stays month-wide,
+    so the row is exactly the one the month's calendar shows. Nothing here writes."""
+    from .attendance_final import day_calendar_facts, day_kind_json
 
+    pk = emp.id
     today = ist_today()
-    month = int(request.query_params.get("month") or today.month)
-    year  = int(request.query_params.get("year")  or today.year)
     _, days_in_month = calendar.monthrange(year, month)
-
-    # The exact same day-by-day engine payroll and the HR portal's
-    # Attendance Search page use (compute_day_record / compute_month_records
-    # in attendance_final.py) -so Present / Half Shift / Late can never
-    # disagree between HRMS and this endpoint (which both the mobile app and
-    # this page's own Employee Detail dialog consume). Previously this view
-    # ran its own simplified inline classification that never produced
-    # "half_shift" at all and used a plain grace-period late check instead
-    # of the shift punctuality-window rule -the root cause of Half Shift /
-    # Late looking wrong on mobile compared to the HR portal.
-    day_records = {r.date: r for r in compute_month_records(emp, year, month)}
 
     # Punch logs for the month -display only now; status/late/half-shift
     # all come from day_records above, not from re-deriving punches here.
@@ -1118,9 +1103,13 @@ def attendance_employee_history(request: Request, pk: int) -> Response:
     # "!" for any, and colour the day when status == "applied" (hr_edit_marks.py). null on a day HR never edited.
     from .hr_edit_marks import hr_edit_map
     hr_edits = hr_edit_map(emp, date_type(year, month, 1), date_type(year, month, days_in_month))
+    # The calendar's On-Duty colour and each day's number of requests (2026-12-02, additive; employee_day_detail.py, the
+    # same lookups GET /api/employee/attendance/day lists): one query per request source for the whole month.
+    from .employee_day_detail import month_marks
+    marks = month_marks(emp, month_from, month_to)
 
     records = []
-    for day in range(1, days_in_month + 1):
+    for day in (range(only_day.day, only_day.day + 1) if only_day else range(1, days_in_month + 1)):
         cur_date = date_type(year, month, day)
         date_str = cur_date.isoformat()
         is_future = cur_date > today
@@ -1176,7 +1165,45 @@ def attendance_employee_history(request: Request, pk: int) -> Response:
             "hrEdit":       hr_edits.get(cur_date),
             # TODAY while the shift is still running: "In progress", left out of the summary until it is final
             **progress_fields(rec),
+            # 2026-12-02: the day's latest On-Duty session that is not rejected ({sessionId, status, statusLabel,
+            # destination} | null) and how many requests are tied to the day, any status (0 when none)
+            "onDuty":       marks.get(cur_date, {}).get("onDuty"),
+            "requestCount": marks.get(cur_date, {}).get("requestCount", 0),
         })
+    return records
+
+
+@api_view(["GET"])
+@require_auth
+def attendance_employee_history(request: Request, pk: int) -> Response:
+    # Employees can only view their own attendance
+    token_emp_id = get_token_employee_id(request)
+    if token_emp_id and token_emp_id != pk:
+        return Response({"error": "Access denied"}, status=403)
+    emp = scope_to_branch(Employee.objects, request).select_related("department", "designation").filter(pk=pk).first()
+    if not emp:
+        return Response({"error": "Employee not found"}, status=404)
+
+    from .attendance_breakdown import working_days_breakdown
+    from .attendance_final import compute_month_records, month_summary_from_records
+
+    today = ist_today()
+    month = int(request.query_params.get("month") or today.month)
+    year  = int(request.query_params.get("year")  or today.year)
+    calendar.monthrange(year, month)  # an impossible month fails here, before anything is computed (as it always did)
+
+    # The exact same day-by-day engine payroll and the HR portal's
+    # Attendance Search page use (compute_day_record / compute_month_records
+    # in attendance_final.py) -so Present / Half Shift / Late can never
+    # disagree between HRMS and this endpoint (which both the mobile app and
+    # this page's own Employee Detail dialog consume). Previously this view
+    # ran its own simplified inline classification that never produced
+    # "half_shift" at all and used a plain grace-period late check instead
+    # of the shift punctuality-window rule -the root cause of Half Shift /
+    # Late looking wrong on mobile compared to the HR portal.
+    day_records = {r.date: r for r in compute_month_records(emp, year, month)}
+    # Every day's row (employee_history_days: shared with the HOD Employee Monitor, hod_monitor.py).
+    records = employee_history_days(emp, year, month, day_records)
 
     summary = month_summary_from_records(list(day_records.values()))
 
@@ -1210,6 +1237,8 @@ def attendance_employee_history(request: Request, pk: int) -> Response:
         "totalPresent": summary["present"] + summary["halfShift"],
         "totalAbsent":  summary["absent"],
         "records": records,
+        # Working Days Breakdown (2026-11-30, additive; attendance_breakdown.py): from the day records computed above.
+        "breakdown": working_days_breakdown(emp, year, month, list(day_records.values()), today=today),
     })
 
 
@@ -1440,9 +1469,17 @@ def biometric_punch(request: Request) -> Response:
     # internal database row id, which could silently attribute a punch to a
     # completely different person whenever a code happened to collide with
     # another employee's row id (e.g. code "73" vs db id 73). Never again.
-    emp = Employee.objects.filter(employee_code=str(person_id).strip()).first()
-    if not emp:
-        return Response({"error": f"Employee '{person_id}' not found"}, status=404)
+    #
+    # A contract worker's device user id (Employees -> Contractor Employees) is
+    # checked FIRST: it is recorded as a contract punch, never as an employee's.
+    from .contract_workforce.ingest import contract_ids
+
+    contract = contract_ids([person_id])
+    emp = None
+    if not contract:
+        emp = Employee.objects.filter(employee_code=str(person_id).strip()).first()
+        if not emp:
+            return Response({"error": f"Employee '{person_id}' not found"}, status=404)
 
     try:
         if isinstance(punch_time_raw, (int, float)):
@@ -1453,6 +1490,21 @@ def biometric_punch(request: Request) -> Response:
     except (ValueError, TypeError):
         logger.warning("biometric_punch: unparsable time %r -raw body: %r", punch_time_raw, request.data)
         return Response({"error": "Invalid time format. Use ISO-8601 or Unix timestamp."}, status=400)
+
+    if contract:
+        from .contract_workforce.ingest import record_punches
+
+        when = dt.time().replace(microsecond=0)
+        recorded = record_punches(
+            [(next(iter(contract.values())), dt.date(), when)], source="push", device_serial=str(device_sn or "")
+        )
+        return Response({
+            "ok": True,
+            "contractWorker": True,
+            "recorded": recorded["recorded"] == 1,
+            "punchTime": when.strftime("%H:%M:%S"),
+            "date": str(dt.date()),
+        }, status=201)
 
     from .device_punch_rules import accepts, device_id_for_serial, device_rules
 

@@ -192,6 +192,7 @@ def _holiday_work(r) -> Summary:
     """Every compensation claim kind (the one claim table, 2026-11-19); holiday work keeps its old wording."""
     kind = getattr(r, "kind", "holiday_work") or "holiday_work"
     shifts = f"{float(r.shifts):g} shift"
+    use_date = getattr(r, "use_date", None)  # placed on a chosen date (OT claims v2, 2026-11-30)
     if kind == "ot_allowance":
         return Summary(
             r.employee,
@@ -201,7 +202,11 @@ def _holiday_work(r) -> Summary:
             details=_join(f"Extra hours on this day: {r.minutes or 0} min late-in allowance", r.reason),
             reason=r.reason or "",
             requested_on=_stamp(r.created_at),
-            next_step="The allowance applies on your next working day.",
+            next_step=(
+                f"The allowance applies on {_date(use_date)}."
+                if use_date
+                else "The allowance applies on your next working day."
+            ),
         )
     if kind == "use_balance":
         return Summary(
@@ -224,7 +229,11 @@ def _holiday_work(r) -> Summary:
             details=_join(f"{what}: {shifts}", r.reason),
             reason=r.reason or "",
             requested_on=_stamp(r.created_at),
-            next_step="The shifts are now in your compensation balance.",
+            next_step=(
+                f"It is given to you on {_date(use_date)} as a paid day off."
+                if use_date and kind == "ot_shift"
+                else "The shifts are now in your compensation balance."
+            ),
         )
     day = "Sunday" if r.work_date.weekday() == 6 else "Holiday"
     return Summary(

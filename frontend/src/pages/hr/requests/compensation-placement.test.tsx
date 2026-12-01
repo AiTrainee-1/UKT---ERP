@@ -10,7 +10,15 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import type { ApprovalProgress } from "@/lib/approval-workflow";
 import ApprovedRequests from "../ApprovedRequests";
 import { decisionCall } from "./api";
-import { EMPTY_STATS, KIND_KEYS, decisionsHere, type HubItem, type HubKind, type HubResponse } from "./logic";
+import {
+  EMPTY_STATS,
+  KIND_KEYS,
+  decisionsHere,
+  placementOrigin,
+  type HubItem,
+  type HubKind,
+  type HubResponse,
+} from "./logic";
 import { KIND_VISUAL } from "./parts";
 
 const h = vi.hoisted(() => ({
@@ -118,6 +126,33 @@ const ITEM: HubItem = {
   },
 };
 
+// OT claims on a chosen date (2026-11-30): the employee's own Type 2 claim, the whole shift value on a day the employee
+// chose, approved by the Department Head and now at HR's step
+const T2_ITEM: HubItem = {
+  ...ITEM,
+  key: "compensation_placement-78",
+  id: 78,
+  label: "Shift compensation",
+  summary: "2026-12-03 · 0.75 shift",
+  reason: "Stock count after the shift",
+  requested: { from: "2026-12-03", to: null, note: "0.75 shift", label: "Day off on", precision: "day" },
+  date: "2026-12-03",
+  details: [
+    { label: "Day off on", value: "2026-12-03" },
+    { label: "Shifts", value: "0.75" },
+    { label: "OT date", value: "2026-11-12" },
+    { label: "Credit", value: "0.75" },
+    { label: "Raised by", value: "Asha K (employee)" },
+  ],
+  // as hr_requests_views._compensation_placement sends it: the OT day is among the details
+  extra: {
+    claimKind: "ot_shift",
+    compType: "shift",
+    raisedByRole: "employee",
+    useDate: "2026-12-03",
+  },
+};
+
 const KIND: HubKind = {
   key: "compensation_placement",
   label: "Compensation days (chosen dates)",
@@ -168,6 +203,19 @@ describe("the kind", () => {
       method: "PATCH",
       body: { status: "rejected", comment: "Not this day" },
     });
+  });
+
+  it("says where an OT shift claim came from and who raised it (2026-11-30), and nothing for the others", () => {
+    expect(placementOrigin(T2_ITEM)).toBe("OT of 12 Nov 2026 · raised by the employee in the app");
+    // the OT date may come in extra too (otDate / workDate)
+    expect(placementOrigin({ ...T2_ITEM, details: [], extra: { claimKind: "ot_shift", workDate: "2026-11-12" } })).toBe(
+      "OT of 12 Nov 2026",
+    );
+    expect(placementOrigin({ ...T2_ITEM, details: [], extra: { claimKind: "ot_shift", otDate: "2026-11-13" } })).toBe(
+      "OT of 13 Nov 2026",
+    );
+    expect(placementOrigin(ITEM)).toBeNull();
+    expect(placementOrigin({ kind: "request", extra: { raisedByRole: "employee" } })).toBeNull();
   });
 
   it("offers Approve and Reject only once the Department Head has approved", () => {
@@ -243,6 +291,21 @@ describe("on the Requests page", () => {
     expect(text(q("reason-compensation_placement-77"))).toContain("Placed for the employee at their request");
     expect(q("approve-compensation_placement-77")).not.toBeNull();
     expect(q("reject-compensation_placement-77")).not.toBeNull();
+  });
+
+  it("shows the employee's Type 2 claim at HR's step with its chosen day and value, and HR's Approve / Reject", () => {
+    h.hub = { ...HUB, items: [ITEM, T2_ITEM], total: 2, stats: { ...HUB.stats, waiting: 2, waitingHr: 2 } };
+    open();
+    const row = q("request-compensation_placement-78")!;
+    expect(row).not.toBeNull();
+    expect(text(row)).toContain("Shift compensation");
+    expect(text(q("requested-compensation_placement-78"))).toBe("Day off on: 3 Dec 2026 · 0.75 shift");
+    expect(text(q("origin-compensation_placement-78"))).toBe("OT of 12 Nov 2026 · raised by the employee in the app");
+    expect(text(row)).toContain("Waiting for HR");
+    expect(q("approve-compensation_placement-78")).not.toBeNull();
+    expect(q("reject-compensation_placement-78")).not.toBeNull();
+    // HR's own placement of the balance says nothing more
+    expect(q("origin-compensation_placement-77")).toBeNull();
   });
 
   it("Approve sends HR's approval to the decision endpoint", async () => {

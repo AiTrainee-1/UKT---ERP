@@ -610,6 +610,14 @@ def _holiday_work(r):
         day = "Sunday" if r.work_date.weekday() == 6 else "Holiday"
         details = [("Work date", str(r.work_date)), ("Day", day), ("Shifts claimed", shifts)]
         label, summary = "Holiday / Sunday work", f"{r.work_date} · {float(r.shifts):g} shift"
+    elif kind == "ot_allowance" and getattr(r, "use_date", None):
+        # placed on a chosen date (OT claims v2, 2026-11-30): the day it applies on first
+        details = [
+            ("Applies on", str(r.use_date)),
+            ("Late-in allowance", f"{r.minutes or 0} min"),
+            ("OT date", str(r.work_date)),
+        ]
+        label, summary = KIND_LABELS[kind], f"{r.use_date} · {r.minutes or 0} min"
     elif kind == "ot_allowance":
         details = [("OT date", str(r.work_date)), ("Late-in allowance", f"{r.minutes or 0} min")]
         label, summary = KIND_LABELS[kind], f"{r.work_date} · {r.minutes or 0} min"
@@ -658,7 +666,11 @@ def _compensation_placement(r):
         details.append(("From the credit of", str(r.source_claim.work_date)))
     else:
         details.append(("From", "The compensation balance"))
-    details.append(("Placed by", r.requested_by or "HR"))
+    if r.raised_by_role == "employee":
+        # an employee's own Type 2 claim on a chosen date (OT claims v2, 2026-11-30): HR's step after the head
+        details.append(("Raised by", f"{r.requested_by or 'The employee'} (employee)"))
+    else:
+        details.append(("Placed by", r.requested_by or "HR"))
     summary = f"{day} · {float(shifts):g} shift" if day else label
     return {
         "label": label,
@@ -671,6 +683,7 @@ def _compensation_placement(r):
         "extra": {
             "claimKind": r.kind,
             "compType": comp,
+            "raisedByRole": r.raised_by_role,
             "useDate": str(day) if day else None,
             "openPath": f"{COMPENSATION_CLAIMS_PATH}?hmonth=all&hemp={r.employee_id}&hclaim={r.id}",
         },
@@ -1161,8 +1174,32 @@ def _matching_rows(kind: Kind, request: Request, params: dict) -> list[_Row]:
     return rows
 
 
+# The compensation kinds: their rows carry `compDetail`, the request's complete details (compensation_detail.py,
+# 2026-12-02), read once for all the rows of a response.
+COMP_CLAIM_KINDS = ("holiday_work", "compensation_placement")
+COMP_USE_KINDS = ("birthday_compensation",)
+
+
+def _with_comp_details(rows: list[tuple[Kind, object, dict]]) -> None:
+    """Adds `compDetail` to the items of the compensation kinds among (kind, request, item) rows, in place (a fixed
+    number of queries for all of them)."""
+    claims = [obj for kind, obj, _item in rows if kind.key in COMP_CLAIM_KINDS]
+    uses = [obj for kind, obj, _item in rows if kind.key in COMP_USE_KINDS]
+    if not claims and not uses:
+        return
+    from . import compensation_detail
+
+    by_claim, by_use = compensation_detail.details_for(claims, uses)
+    for kind, obj, item in rows:
+        if kind.key in COMP_CLAIM_KINDS:
+            item["compDetail"] = by_claim.get(obj.id)
+        elif kind.key in COMP_USE_KINDS:
+            item["compDetail"] = by_use.get(obj.id)
+
+
 def _build(pairs: list[tuple[Kind, int]], request: Request, extra: dict) -> list[dict]:
-    """The full rows of one page, in the page's order (one query per kind on the page, one for the photos)."""
+    """The full rows of one page, in the page's order (one query per kind on the page, one for the photos, and a fixed
+    few for the compensation kinds' compDetail)."""
     ids_by_kind: dict[str, list[int]] = {}
     for kind, pk in pairs:
         ids_by_kind.setdefault(kind.key, []).append(pk)
@@ -1173,11 +1210,14 @@ def _build(pairs: list[tuple[Kind, int]], request: Request, extra: dict) -> list
     photos = photo_links(obj.employee_id for obj in objs.values())
     cfgs: dict[str, approval.Config] = {}
     items = []
+    built = []
     for kind, pk in pairs:
         obj = objs.get((kind.key, pk))
         if obj is not None:
             cfg = cfgs.setdefault(kind.key, approval.get_config(kind.key))
             items.append(_item(kind, obj, cfg, extra, photos))
+            built.append((kind, obj, items[-1]))
+    _with_comp_details(built)
     return items
 
 
@@ -1250,9 +1290,13 @@ def hr_requests(request: Request) -> Response:
             matched[kind.key] = qs.count()
             listed.append((kind, list(qs[: params["limit"]])))
         photos = photo_links(obj.employee_id for _kind, rows in listed for obj in rows)
+        built = []
         for kind, rows in listed:
             cfg = approval.get_config(kind.key)
-            items.extend(_item(kind, obj, cfg, extra, photos) for obj in rows)
+            for obj in rows:
+                items.append(_item(kind, obj, cfg, extra, photos))
+                built.append((kind, obj, items[-1]))
+        _with_comp_details(built)
         items.sort(key=lambda i: (i["submittedAt"] or "", i["id"]), reverse=True)
 
     kinds_json = []

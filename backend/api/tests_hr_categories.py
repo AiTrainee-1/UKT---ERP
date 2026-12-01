@@ -702,7 +702,7 @@ class HelperRules(TestCase):
              "request_permission", "request_general", "resignation", "interview_result", "resume_decision",
              "onboarding_insert", "separation_confirm", "settlement_approve", "exit_feedback_view", "requisition_approve", "advance_general", "advance_term", "payroll_hold", "payroll_add", "payroll_finalize",
              "payroll_mark_paid", "payroll_release", "payroll_mark_cleared", "compensation_ot", "birthday_compensation",
-             "compensation_placement", "bonus_status"),
+             "compensation_placement", "bonus_status", "forms_verify"),
         )  # fmt: skip
         self.assertEqual(set(hr_access.ASSISTANT_LOCKED), {"missing_punch", "attendance_correction"})
         for kind in hr_access.APPROVAL_KINDS:

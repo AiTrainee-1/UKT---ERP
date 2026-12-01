@@ -1,4 +1,5 @@
 import { Check, Clock, X } from "lucide-react";
+import { CompensationDetailPanel, compDetailOf } from "@/components/compensation-detail";
 import { EmptyBlock } from "@/components/md/kit/states";
 import { cn } from "@/lib/utils";
 import {
@@ -57,7 +58,9 @@ function StepList({ steps }: { steps: ApprovalItem["steps"] }) {
 }
 
 /** One request in full: who, what, the request date, the date(s) it is for, the moment it was sent (to the second), the
- *  reason and the approval steps with every remark. The Approve / Reject buttons stay on the request's card. */
+ *  reason and the approval steps with every remark. A compensation request with the server's full details (owner brief
+ *  2026-12-02) shows the shared Compensation details panel instead: the day earned and why, the day asked for, every
+ *  punch of both days, the trail. The Approve / Reject buttons stay on the request's card. */
 export default function RequestDetails({
   item,
   hod,
@@ -70,6 +73,7 @@ export default function RequestDetails({
   onClose: () => void;
 }) {
   const who = item ? item.employee.name || item.employee.code || "Employee" : "Request";
+  const comp = item ? compDetailOf(item) : null;
   return (
     <DetailsSheet
       open={open}
@@ -82,6 +86,25 @@ export default function RequestDetails({
         <EmptyBlock title="This request is not in the list any more">
           It may have been decided or withdrawn. Close this and refresh the page.
         </EmptyBlock>
+      ) : comp ? (
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 gap-3 rounded-2xl border border-white/80 bg-white/55 p-3.5">
+            <Fact label="Employee" wide>
+              {who}
+              {item.employee.code && <span className="ml-1.5 text-xs text-md-ink-soft">{item.employee.code}</span>}
+              <span className="block text-xs font-medium text-md-ink-soft">
+                {[item.employee.department, item.employee.designation].filter(Boolean).join(" · ") || "—"}
+              </span>
+            </Fact>
+          </div>
+          <CompensationDetailPanel
+            detail={comp}
+            testId="md-approval-comp-detail"
+            // the server's own steps only when its trail says nothing (an older trail)
+            approvalSlot={comp.trail.length === 0 && item.steps.length > 0 ? <StepList steps={item.steps} /> : null}
+          />
+          {item.blockedReason && <p className="text-xs text-md-ink-soft">{item.blockedReason}</p>}
+        </div>
       ) : (
         <div className="space-y-4">
           <div className="grid grid-cols-2 gap-3 rounded-2xl border border-white/80 bg-white/55 p-3.5">

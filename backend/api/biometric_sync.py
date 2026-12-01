@@ -285,12 +285,26 @@ def _ingest_punches(punches: list[tuple[str, date_type, time_type, str]],
     punch from any other device ignored: it is counted in "restricted", not written, and not reported as "not found".
 
     Returns {"created": int, "skipped": int, "notFound": set[str],
-    "suspiciousDays": list[dict]} -"total" is the caller's responsibility
-    since it means something different for a device pull (raw record count)
-    vs an Excel import (uploaded row count).
+    "suspiciousDays": list[dict], "contract": int} -"total" is the caller's
+    responsibility since it means something different for a device pull (raw
+    record count) vs an Excel import (uploaded row count).
+
+    A contract worker's device user id (Employees -> Contractor Employees) is
+    checked FIRST, before any employee: its punches are recorded as contract
+    punches ("contract" counts them) and never become an AttendanceLog or an
+    unmatched id. Phone punches (geo / on-duty) carry employee codes only, so
+    they skip that look-up.
     """
     by_code = _active_employee_lookup()
     rules = device_rules() if device_id is not NOT_A_DEVICE else {}
+    from_phone = source_tag.startswith(("geo:", "on_duty:"))
+    if not from_phone:
+        from .contract_workforce.ingest import contract_ids
+
+        contract = contract_ids(p[0] for p in punches)
+    else:
+        contract = {}
+    contract_rows: list[tuple[int, date_type, time_type]] = []
 
     created = 0
     skipped = 0
@@ -301,6 +315,11 @@ def _ingest_punches(punches: list[tuple[str, date_type, time_type, str]],
     for uid, punch_date, punch_time, punch_type in punches:
         if date_from and punch_date < date_from:
             skipped += 1
+            continue
+
+        worker_id = contract.get(uid)
+        if worker_id is not None:
+            contract_rows.append((worker_id, punch_date, punch_time))
             continue
 
         emp = by_code.get(uid)
@@ -367,9 +386,18 @@ def _ingest_punches(punches: list[tuple[str, date_type, time_type, str]],
 
         refresh_after_punches(daily_punch_counts.keys())
 
+    if contract_rows:
+        from .contract_workforce.ingest import record_punches
+
+        record_punches(
+            contract_rows,
+            source="excel" if source_tag == "biometric:excel-import" else "sync",
+            device=device_id if isinstance(device_id, int) else None,
+        )
+
     return {
         "created": created, "skipped": skipped, "restricted": restricted,
-        "notFound": not_found, "suspiciousDays": suspicious,
+        "notFound": not_found, "suspiciousDays": suspicious, "contract": len(contract_rows),
     }
 
 

@@ -115,10 +115,7 @@ export default function ManageShift() {
   // every production worker is on them; special shifts are made on the Production filter. The old Production Shift
   // template (and its assignments) stays in the database for the days before the rules started, but not on this page.
   const shifts = useMemo(() => allShifts.filter((s) => s.shiftType !== "production"), [allShifts]);
-  const assignments = useMemo(
-    () => allAssignments.filter((a) => a.employmentType !== "production"),
-    [allAssignments],
-  );
+  const assignments = useMemo(() => allAssignments.filter((a) => a.employmentType !== "production"), [allAssignments]);
   const productionShifts = (production?.defaults.length ?? 0) + (production?.special.length ?? 0);
   const productionWorkers = production?.roster.production ?? 0;
 

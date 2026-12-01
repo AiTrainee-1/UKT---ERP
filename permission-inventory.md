@@ -275,6 +275,7 @@ the Django URL list (592 API paths). The tables below are generated from the per
 | &nbsp;&nbsp;&nbsp;&nbsp;└ Salary | Tab | `reports.payroll` | - | checked inside the view | Server (view check) | was "Payroll & Salary" |
 | &nbsp;&nbsp;&nbsp;&nbsp;└ Employee Details | Tab | `reports.employees` | - | checked inside the view | Server (view check) | was "Employees" |
 | &nbsp;&nbsp;&nbsp;&nbsp;└ Customise | Tab | `reports.customise` | /hr/reports/customise | reports/custom (and checked inside the view) | Server | new 2026-11-19: view opens saved custom reports, edit also builds, changes and deletes them |
+| &nbsp;&nbsp;&nbsp;&nbsp;└ Forms | Page | `reports.forms` | /hr/Forms-creation, /hr/forms | forms | Server | new 2026-12-01: employee data collection forms (build, link, review, apply); follows Reports until set |
 | &nbsp;&nbsp;&nbsp;&nbsp;└ Executive (MD) | Tab | `reports.md` | - | - | Locked: Managing Director only |  |
 
 ### Recruitment
@@ -452,6 +453,7 @@ the Django URL list (592 API paths). The tables below are generated from the per
 | Staff Payroll | Mark a salary as cleared | `payroll_mark_cleared` | `payroll` | PATCH payroll/<id> {status: paid} | extra right on top of Edit (unset on a role with switches = follows Edit) |
 | Compensation | OT shift compensation | `compensation_ot` | `compensation.ot` | POST compensation/ot/assign, /reject, /announce | extra right on top of Edit (unset on a role with switches = follows Edit) |
 | Bonus | Bonus approval and payment | `bonus_status` | `bonus` | PATCH bonus/<id> {status} | extra right on top of Edit (unset on a role with switches = follows Edit) |
+| Forms | Verify form submissions | `forms_verify` | `reports.forms` | POST forms/submissions/<id>/decide, /request-correction, /apply | extra right on top of Edit (unset on a role with switches = follows Edit); new 2026-12-01 |
 | Compensation | Compensation claims | `holiday_work` | - | manager/holiday-work/<id>/status (HOD token) | no switch: Sunday / holiday work, OT allowance and credit, birthday credit and using the balance, raised by the employee or HR. Decided by the Department Head only: HR has no approval step for them. |
 
 How an approval switch works:
@@ -509,6 +511,7 @@ These switch what one list shows, not what the role may reach. They follow the p
 | `pf-esi-settings` | PF / ESI rates read by the payroll screens; only the Super Admin changes them (checked in the view) |
 | `support-contact` | the HR contact shown on the sign-in screens (no login) |
 | `mobile-app/latest-version` | the app's update check (no login) |
+| `public/forms/<token>`, `public/forms/<token>/identify`, `public/forms/<token>/submit` | the public Forms link (2026-12-01): no login; employee code + date of birth, then a 30-minute session (throttled per address) |
 | `theme-settings`, `theme-settings/update` | the portal's colours, read on every page. Changing them is not checked on the API (see Gaps) |
 
 ## Portal addresses with no key

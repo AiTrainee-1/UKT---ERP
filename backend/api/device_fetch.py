@@ -315,10 +315,22 @@ def _save_results(run_id: int, results: list[dict]) -> None:
 
 
 def _process_device(
-    run: BiometricFetchRun, device: BiometricDevice, data: dict, by_code: dict, writer=None, in_scope: set | None = None
+    run: BiometricFetchRun,
+    device: BiometricDevice,
+    data: dict,
+    by_code: dict,
+    writer=None,
+    in_scope: set | None = None,
+    contract_source: str = "fetch",
 ) -> dict:
     """What one device's punches mean for the HRMS, and (for an update) write the new ones with `writer` (by default the path
-    Sync Biometric uses). `in_scope` (Employee Codes) limits whose punches are taken; the others are only counted."""
+    Sync Biometric uses). `in_scope` (Employee Codes) limits whose punches are taken; the others are only counted.
+
+    A contract worker's device user id (Employees -> Contractor Employees) is recognised FIRST: its punches are counted as
+    `contractPunches`, written (for an update) as contract punches tagged `contract_source`, and are never matched to an
+    employee, written as an AttendanceLog or reported as unmatched. A run limited to some employees takes none of them."""
+    from .contract_workforce.ingest import contract_ids, record_punches
+
     punches = data["punches"]
     source_tag = f"biometric:{device.name}"
     out_of_scope = 0
@@ -328,6 +340,8 @@ def _process_device(
         punches = kept
     in_range = len(punches)
 
+    contract = contract_ids(p.user_id for p in punches)
+    contract_rows = []
     matched = []
     unmatched: dict[str, dict] = {}
     restricted = (
@@ -335,6 +349,10 @@ def _process_device(
     )
     rules = device_rules()
     for p in punches:
+        worker_id = contract.get(p.user_id.strip())
+        if worker_id is not None:
+            contract_rows.append((worker_id, p.at.date(), p.at.time().replace(microsecond=0)))
+            continue
         emp = by_code.get(p.user_id.strip())
         if emp is not None and not accepts(rules, emp.pk, device.pk):
             restricted += 1
@@ -398,7 +416,11 @@ def _process_device(
         "durationMs": data["ms"],
         "created": 0,
         "suspiciousDays": [],
+        "contractPunches": len(contract_rows),
+        "contractRecorded": 0,
     }
+    if run.mode == BiometricFetchRun.MODE_UPDATE and contract_rows:
+        result["contractRecorded"] = record_punches(contract_rows, source=contract_source, device=device)["recorded"]
     if run.mode == BiometricFetchRun.MODE_UPDATE and new:
         written = (writer or _ingest_punches)(new, None, source_tag)
         result["created"] = written["created"]
@@ -539,6 +561,8 @@ def execute_run(run_id: int) -> None:
         "unmatchedPunches": sum(r["unmatchedPunches"] for r in done),
         "restricted": sum(r.get("restricted", 0) for r in done),
         "outOfScope": sum(r.get("outOfScope", 0) for r in done),
+        "contractPunches": sum(r.get("contractPunches", 0) for r in done),
+        "contractRecorded": sum(r.get("contractRecorded", 0) for r in done),
         "unmatched": _merge_unmatched(done),
         "suspiciousDays": [d for r in done for d in r["suspiciousDays"]],
     }
@@ -630,7 +654,12 @@ def ingest_from_connector(
     data = {"punches": punches, "invalid": invalid, "total": total if total is not None else len(punches), "ms": 0}
     by_code = _light_lookup()
     result = _process_device(
-        SimpleNamespace(mode=BiometricFetchRun.MODE_UPDATE), device, data, by_code, writer=_bulk_writer(by_code)
+        SimpleNamespace(mode=BiometricFetchRun.MODE_UPDATE),
+        device,
+        data,
+        by_code,
+        writer=_bulk_writer(by_code),
+        contract_source="connector",
     )
     for row in result["unmatched"]:
         try:
@@ -644,7 +673,18 @@ def ingest_from_connector(
         record_unmatched_punch(row["userId"], device.serial_number or "", when)
     now = timezone.now()
     BiometricDevice.objects.filter(pk=device.pk).update(last_synced_at=now, last_reachable_at=now, last_sync_error="")
-    keep = ("inRange", "matched", "alreadyInHrms", "new", "created", "unmatchedPunches", "unmatchedIds", "restricted")
+    keep = (
+        "inRange",
+        "matched",
+        "alreadyInHrms",
+        "new",
+        "created",
+        "unmatchedPunches",
+        "unmatchedIds",
+        "restricted",
+        "contractPunches",
+        "contractRecorded",
+    )
     return {k: result[k] for k in keep}
 
 

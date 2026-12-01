@@ -350,9 +350,13 @@ def apply_rounding(item: I) -> bool:
         return True
     limit = Decimal(adv.earned_limit) if adv.earned_limit is not None else None
     rounded = rounded_for(requested_of(adv), limit)
-    if item.rounded_amount is not None and Decimal(item.rounded_amount) == rounded and (
-        (item.rounding_limit is None and limit is None)
-        or (item.rounding_limit is not None and limit is not None and Decimal(item.rounding_limit) == limit)
+    if (
+        item.rounded_amount is not None
+        and Decimal(item.rounded_amount) == rounded
+        and (
+            (item.rounding_limit is None and limit is None)
+            or (item.rounding_limit is not None and limit is not None and Decimal(item.rounding_limit) == limit)
+        )
     ):
         return False
     item.rounded_amount, item.rounding_limit = rounded, limit
@@ -372,7 +376,9 @@ def _round_open(batch: B) -> None:
     changed = []
     for item in batch.items.select_related("advance"):
         moved = apply_rounding(item)
-        stale = item.hr_action == "reduce" and item.hr_amount is not None and Decimal(item.hr_amount) >= base_amount(item)
+        stale = (
+            item.hr_action == "reduce" and item.hr_amount is not None and Decimal(item.hr_amount) >= base_amount(item)
+        )
         if stale:
             item.hr_action, item.hr_amount = "", None
         if moved or stale:
@@ -413,9 +419,7 @@ def set_hr_review(item: I, data) -> I:
         requested = base_amount(item)
         asked = "rounded amount" if item.rounded_amount is not None else "amount asked for"
         if action == "approve" and requested <= 0:
-            raise WorkflowError(
-                "This request rounds to ₹0 within the limit: reject it.", "rounds_to_zero"
-            )
+            raise WorkflowError("This request rounds to ₹0 within the limit: reject it.", "rounds_to_zero")
         if action == "reduce":
             amount = _money(data.get("amount"), "reduced amount")
             if amount >= requested:
@@ -517,7 +521,13 @@ def _snap_final(item: I, round_no: int, by: str = "") -> None:
 def _snap_auditor(item: I, round_no: int) -> None:
     if item.auditor_action or (item.auditor_remark or "").strip():
         _snap(
-            item, "auditor", round_no, item.auditor_action, item.auditor_amount, item.auditor_remark, AUDITOR_NAME,
+            item,
+            "auditor",
+            round_no,
+            item.auditor_action,
+            item.auditor_amount,
+            item.auditor_remark,
+            AUDITOR_NAME,
             item.auditor_at,
         )
 
@@ -619,9 +629,7 @@ def forward(batch: B, advance_ids, note, by: str) -> B:
         if not held:
             raise WorkflowError("There are no requests in this batch to forward.", "empty")
         _round_open(batch)  # frozen from here on
-        zero = [
-            i for i in batch.items.select_related("advance") if base_amount(i) <= 0 and i.hr_action != "reject"
-        ]
+        zero = [i for i in batch.items.select_related("advance") if base_amount(i) <= 0 and i.hr_action != "reject"]
         if zero:
             raise WorkflowError(
                 f"{len(zero)} request(s) round to ₹0 within the limit: reject them before forwarding to the MD.",
@@ -1374,7 +1382,14 @@ def resubmit_auditor(batch: B, note, request, by: str) -> B:
             _snap_auditor(i, batch.auditor_round)
             i.auditor_action, i.auditor_amount, i.auditor_remark, i.auditor_at = "", None, "", None
             i.save(
-                update_fields=["auditor_action", "auditor_amount", "auditor_remark", "auditor_at", "trail", "updated_at"]
+                update_fields=[
+                    "auditor_action",
+                    "auditor_amount",
+                    "auditor_remark",
+                    "auditor_at",
+                    "trail",
+                    "updated_at",
+                ]
             )
         batch.auditor_round += 1
         batch.stage = B.STAGE_AUDITOR_SEND
@@ -2301,7 +2316,8 @@ def batch_json(batch: B, *, viewer: str) -> dict:
             "canEditHrNotes": hr and st in (B.STAGE_HR_REVIEW, B.STAGE_MD_CHANGES),
             "canForward": hr and st == B.STAGE_HR_REVIEW and bool(items),
             # Rework (reopen a request HR decided) in every HR stage that decides requests (2026-11-27)
-            "canRework": hr and st in (B.STAGE_HR_REVIEW, B.STAGE_MD_CHANGES, B.STAGE_HR_FINAL, B.STAGE_AUDITOR_CHANGES),
+            "canRework": hr
+            and st in (B.STAGE_HR_REVIEW, B.STAGE_MD_CHANGES, B.STAGE_HR_FINAL, B.STAGE_AUDITOR_CHANGES),
             "canDecideMd": (not hr) and st == B.STAGE_MD_REVIEW,
             # the MD approves only a settlement without changes from HR's proposals; with changes they return it
             "canConfirmMd": (not hr)

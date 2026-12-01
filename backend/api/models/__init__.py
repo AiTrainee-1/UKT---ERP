@@ -30,6 +30,7 @@ Modules (each only imports from ones listed before it):
   onboarding   Staff Onboarding: candidates, their portal data and documents, corrections, employment, tasks, settings.
   offboarding  Staff Offboarding: handover, department clearance, exit interview, full & final settlement, tasks, settings.
   recruitment_plus Recruitment & Workforce: headcount positions + history, hiring requirements, interviews, settings.
+  contract_workforce Employees -> Contractor Employees: contractors, contract workers, their device ids, punches, days.
 """
 
 from .core import (
@@ -293,4 +294,32 @@ from .recruitment_plus import (
     HiringRequisition,
     Interview,
     RecruitmentSettings,
+)
+from .contract_workforce import (
+    ContractPresenceDay,
+    ContractPunch,
+    ContractWorker,
+    ContractWorkerDevice,
+    Contractor,
+)
+
+# Forms - employee data collection & verification (owner brief 2026-12-01, models/forms.py, api/forms_module/).
+from .forms import (
+    FormAccessAttempt,
+    FormDefinition,
+    FormField,
+    FormSection,
+    FormSubmission,
+    FormSubmissionValue,
+)
+
+# Employee Profile redesign + Documents (owner brief 2026-12-01, models/employee_profile.py; migration 0208).
+from .employee_profile import (
+    DocumentAccessLog,
+    DocumentShareLink,
+    EmployeeDocumentVersion,
+    EmployeeEducation,
+    EmployeeExperience,
+    EmployeeProfileChange,
+    EmployeeProfileDetail,
 )

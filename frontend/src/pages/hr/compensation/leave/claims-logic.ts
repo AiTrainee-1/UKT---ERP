@@ -234,6 +234,8 @@ export const LEDGER_SOURCE_OPTIONS = [
   { value: "birthday", label: "Birthday credit" },
   { value: "redemption", label: "Day off taken" },
   { value: "legacy_credit", label: "Earlier Alternative-Day credit" },
+  // the nightly expiry's debit (2026-12-01): the part of a credit not used in its claim window
+  { value: "expired", label: "Expired" },
 ];
 
 export const ENTRY_TYPE_OPTIONS = [
@@ -259,6 +261,8 @@ export function ledgerSourceText(row: {
       return row.type === "credit" ? "Earlier Alternative-Day credit" : "Earlier Alternative-Day credit used";
     case "redemption":
       return row.claim ? "Day off from the balance (request approved by the HOD)" : "Redeemed as a day off (by HR)";
+    case "expired":
+      return "Expired: not used in its claim window";
     default:
       return row.sourceLabel ?? (row.type === "credit" ? "Added" : "Used");
   }

@@ -27,6 +27,8 @@ from ..models import Department, DepartmentManager
 MD_DEPARTMENT_NAMES = ("md", "managing director")
 
 STATUSES = ("pending", "approved", "rejected", "all")
+# the kinds whose rows carry compDetail (compensation_detail.py)
+COMP_KINDS = ("holiday_work", "birthday_compensation")
 DECISIONS = ("approved", "rejected")
 GROUPS = ("leave", "permission", "other")
 
@@ -223,6 +225,10 @@ def _describe(kind: str, row: dict) -> tuple[str, str | None, str | None, str | 
         # credit, use of the balance
         claim_kind = row.get("kind") or "holiday_work"
         raised = " · raised by the employee" if row.get("raisedByRole") == "employee" else ""
+        if claim_kind in ("ot_allowance", "ot_shift") and row.get("useDate"):
+            # placed on a chosen date (OT claims v2, 2026-11-30): the day it is for, and what it gives
+            title = "OT late-in allowance" if claim_kind == "ot_allowance" else "OT shift compensation"
+            return title, row.get("useDate"), None, f"{row.get('what') or ''}{raised}".strip(" ·") or None
         if claim_kind == "ot_allowance":
             return "OT late-in allowance", row.get("workDate"), None, f"{row.get('minutes') or 0} min{raised}"
         if claim_kind != "holiday_work":
@@ -355,6 +361,9 @@ def item(kind: str, row: dict, hod: DepartmentManager) -> dict:
         "canApprove": can_approve and allowed,
         "canReject": can_reject and allowed,
         "blockedReason": blocked,
+        # the compensation kinds (2026-12-02): the request's complete details, the block the Department Head's own app
+        # shows (compensation_detail.py; null when it could not be built). Not sent for the other kinds.
+        **({"compDetail": row.get("compDetail")} if kind in COMP_KINDS else {}),
     }
 
 

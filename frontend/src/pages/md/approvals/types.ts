@@ -85,6 +85,9 @@ export type ApprovalItem = {
   canApprove: boolean;
   canReject: boolean;
   blockedReason: string | null;
+  /** A compensation request's full details (owner brief 2026-12-02, components/compensation-detail): additive, read
+   *  loosely; an older server sends none and the request shows as before. */
+  compDetail?: unknown;
 };
 
 export type HodRequestsResponse = {

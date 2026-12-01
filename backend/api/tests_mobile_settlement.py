@@ -134,6 +134,12 @@ class WindowTests(_Base):
             self.assertEqual(r.status_code, 201, (day, r.content))
             # one Term Loan may wait for HR at a time: decide it before the next day's application
             self.hr_put(r.json()["id"], {"status": "rejected", "decisionRemark": f"Test {n}"})
+            # the decision is stamped by the real clock; date it to a month before the pretend days, so the
+            # "rejected this month, apply again next month" rule (advance_rules) does not see it in December
+            # (this broke once the real calendar reached December 2026)
+            Advance.objects.filter(pk=r.json()["id"]).update(
+                decided_at=datetime(2026, 10, 15, 6, 30, tzinfo=dt_timezone.utc)
+            )
 
     def test_the_window_follows_the_factory_date_not_utc(self):
         class FakeDateTime(datetime):

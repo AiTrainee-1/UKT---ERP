@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { Link } from "wouter";
 import { ArrowRight, Cake, Check, Gift, Info, Loader2 } from "lucide-react";
+import { CompDetailToggle } from "@/components/compensation-detail";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
@@ -703,6 +704,8 @@ function UsesList({
                   </Button>
                 ))}
             </div>
+            {/* the whole request: the birthday worked, the day asked for, every punch, the approval trail */}
+            <CompDetailToggle row={u} testId={`bc-use-detail-${u.id}`} />
           </li>
         ))}
       </ul>

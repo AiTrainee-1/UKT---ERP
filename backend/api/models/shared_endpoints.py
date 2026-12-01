@@ -68,7 +68,8 @@ class SharedEndpointKey(models.Model):
     created_at = models.DateTimeField(default=timezone.now)
     #: the kind of employee this key may read: "staff" or "production" (Employee.employment_type), ENFORCED on every call
     #: (shared_datasets.apply_category). "" = a key made before categories existed: it stays unscoped (sees both) so no
-    #: running integration breaks, and HR is told to revoke and recreate it. New keys always carry one of the two.
+    #: running integration breaks, and HR is told to revoke and recreate it. New keys always carry one of the two, or
+    #: "contract" (2026-12-01): the only category that reads the contract workers' headcount, and it reads nothing else.
     #: db_default so the previous release (which does not know the column) can still insert a key during a rolling deploy.
     category = models.CharField(max_length=12, blank=True, default="", db_default="")
     #: NULL = a permanent key (never expires, until revoked); otherwise the moment it stops working

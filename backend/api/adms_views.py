@@ -159,6 +159,12 @@ def _handle_attlog(request: HttpRequest, sn: str) -> HttpResponse:
     # One lookup per employee code per push (a push carries many lines of the same people), without the photo column
     # (base64, up to MBs): only the id is needed here.
     employees_by_code: dict = {}
+    # Contract workers' device ids (Employees -> Contractor Employees) are looked up once for the whole push and checked
+    # BEFORE any employee: their punches are contract punches, never an AttendanceLog and never "no employee".
+    from .contract_workforce.ingest import contract_ids, record_punches
+
+    contract = contract_ids(line.split("\t", 1)[0].strip() for line in body.splitlines() if line.strip())
+    contract_rows = []
 
     for line in body.splitlines():
         if not line.strip():
@@ -172,6 +178,9 @@ def _handle_attlog(request: HttpRequest, sn: str) -> HttpResponse:
             newest_punch = parsed["dt"]
 
         code = parsed["user_id"]
+        if code in contract:
+            contract_rows.append((contract[code], parsed["dt"].date(), parsed["dt"].time().replace(microsecond=0)))
+            continue
         if code not in employees_by_code:
             employees_by_code[code] = Employee.objects.filter(employee_code=code).defer("photo_url").first()
         emp = employees_by_code[code]
@@ -215,10 +224,15 @@ def _handle_attlog(request: HttpRequest, sn: str) -> HttpResponse:
             # than error.
             duplicates += 1
 
+    contract_recorded = 0
+    if contract_rows:
+        contract_recorded = record_punches(contract_rows, source="adms", device_serial=sn)["recorded"]
+
     logger.warning(
         "ADMS ATTLOG result: SN=%s processed=%d duplicates=%d skipped_unparsable=%d skipped_no_employee=%d "
-        "skipped_restricted=%d",
+        "skipped_restricted=%d contract_workers=%d (new %d)",
         sn, processed, duplicates, skipped_unparsable, skipped_no_employee, skipped_restricted,
+        len(contract_rows), contract_recorded,
     )
     record_attlog_result(sn, processed=processed, last_punch_dt=newest_punch, unparsable=skipped_unparsable)
     return _ok()

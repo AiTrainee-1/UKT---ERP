@@ -62,6 +62,7 @@ import {
 import { idOf, useLeaveUrl, type LeaveUrl, type SetLeaveUrl } from "./leave-url";
 import { CLAIM_REASON_MAX, checkClaim, claimPayload, punchSummary, type ClaimSelection } from "./leave-logic";
 import { holidayWorkSource } from "./place-comp-logic";
+import { claimByLabel } from "../expiry-text";
 import { PlaceCompDialog, type PlaceCompTarget } from "./PlaceCompDialog";
 
 const PAUSED_MASTER = "Paused: the OT / Compensation features are switched off in Settings → Payroll";
@@ -407,6 +408,12 @@ function RaiseClaim({
               <strong>{dateLong(data.date)}</strong> ·{" "}
               {stripDayText({ kind: data.dayKind ?? "sunday", holidayName: data.holidayName })} · {data.counts.worked}{" "}
               worked, {data.counts.eligible} can be claimed for
+              {claimByLabel(data) && (
+                <span className="font-semibold text-amber-700" data-testid="claim-use-by">
+                  {" "}
+                  · {claimByLabel(data)}
+                </span>
+              )}
               {filtered && <span className="text-muted-foreground"> · {people.length} shown with the filters</span>}
             </p>
             <div className="flex flex-wrap items-center gap-2" {...{ [VIEW_SAFE_ATTR]: "" }}>
@@ -786,6 +793,11 @@ function DayButton({
       {!future && (
         <span className="text-[11px] text-slate-500" data-testid={`hw-day-${day.date}-claims`}>
           {counts.claims}
+        </span>
+      )}
+      {!future && claimByLabel(day) && (
+        <span className="text-[11px] font-semibold text-amber-700" data-testid={`hw-day-${day.date}-use-by`}>
+          {claimByLabel(day)}
         </span>
       )}
     </button>

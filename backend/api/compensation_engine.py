@@ -20,6 +20,11 @@ recomputed):
     day / a day of approved leave becomes paid birthday leave in attendance_final. Before it the old automatic rule
     ("old": present, 1.00, whatever the punches) stays.
 
+OT claims on a chosen date (owner brief 2026-11-30, ot_claims.py): from CompensationConfig.ot_claims_from no automatic
+Type 1 allowance applies to any arrival; an allowance is placed on a chosen date (an approved ot_allowance claim with
+use_date: CompContext.allowance_placed, loaded once with the context) and moves THAT day's limits by its minutes. A legacy
+approved claim without use_date keeps its next working day.
+
 Query discipline: a bulk caller (compute_month_records / compute_range_records) builds ONE CompContext for its employee
 and range - a fixed handful of queries whatever the number of days - and the day-level helpers below do no queries of
 their own on that path. A single-day caller gets the same context built for just that day. A loop over MANY employees
@@ -80,6 +85,10 @@ class CompContext:
     # {(employee_id, date): BirthdayUseDay} of the APPROVED Birthday Compensation uses dated in the range (2026-11-25): the
     # day (or half) the engine pays like a Casual Leave. Loaded by build_context (one query); follows the master switch only.
     birthday_uses: dict = field(default_factory=dict)
+    # {(employee_id, use_date): (allowance minutes, OT date, extra minutes)} of the APPROVED ot_allowance claims PLACED on a
+    # chosen date in the range (OT claims v2, 2026-11-30, ot_claims.py). Loaded by build_context (one query); a granted
+    # commitment, so it follows the master switch only.
+    allowance_placed: dict = field(default_factory=dict)
 
     @property
     def allowance_on(self) -> bool:
@@ -88,8 +97,11 @@ class CompContext:
     @property
     def allowance_possible(self) -> bool:
         """Can an arrival use a Type 1 allowance at all: the automatic rule is on (allowance_on), or an approved
-        allowance claim feeds the range (it follows the master switch only)."""
-        return bool(self.allowance_on or (self.master and self.config is not None and self.allowance_claims))
+        allowance claim feeds the range / is placed on a day of it (both follow the master switch only)."""
+        return bool(
+            self.allowance_on
+            or (self.master and self.config is not None and (self.allowance_claims or self.allowance_placed))
+        )
 
     @property
     def windows_on(self) -> bool:
@@ -214,6 +226,10 @@ def build_context(settings, date_from: date_type, date_to: date_type, employee_i
     # an APPROVED allowance claim is a granted commitment: it follows the master switch only, never the allowance switch
     # (turning Type 1 off later stops new allowances, not the ones a Department Head already granted; review 2026-11-19)
     ctx.allowance_claims = _approved_allowance_claims(config, date_from, date_to, employee_ids)
+    # an allowance placed on a chosen date (OT claims v2): the same commitment, read for the days of the range themselves
+    # (never dated before ot_claims_from: a range that ends before it costs no query)
+    if config.ot_claims_from is None or date_to >= config.ot_claims_from:
+        ctx.allowance_placed = placed_allowances(date_from, date_to, employee_ids)
     # an APPROVED Birthday Compensation use is a granted commitment too (the Department Head and HR approved it): the master
     # switch only, never the birthday switch
     if birthday_uses_possible(config, date_to):
@@ -227,7 +243,9 @@ def build_context(settings, date_from: date_type, date_to: date_type, employee_i
 def _approved_allowance_claims(config, date_from: date_type, date_to: date_type, employee_ids=None) -> dict:
     """{(employee_id, OT date): (minutes, extra)} of the approved ot_allowance claims whose OT date may feed an arrival in
     [date_from, date_to] (the previous working day lies up to LOOKBACK_DAYS back). One query; none at all when the whole
-    range is before claims_from (every arrival there follows the old automatic rule)."""
+    range is before claims_from (every arrival there follows the old automatic rule). Only the LEGACY claims (no use_date:
+    approved under the 2026-11-19 flow, they keep their next working day); a claim placed on a chosen date is
+    placed_allowances'."""
     from .models import HolidayWorkClaim
 
     if config.claims_from is not None and date_to <= config.claims_from:
@@ -235,6 +253,7 @@ def _approved_allowance_claims(config, date_from: date_type, date_to: date_type,
     rows = HolidayWorkClaim.objects.filter(
         kind=HolidayWorkClaim.KIND_OT_ALLOWANCE,
         status=HolidayWorkClaim.STATUS_APPROVED,
+        use_date__isnull=True,
         work_date__gte=date_from - timedelta(days=rules.LOOKBACK_DAYS + 1),
         work_date__lt=date_to,
     )
@@ -245,6 +264,33 @@ def _approved_allowance_claims(config, date_from: date_type, date_to: date_type,
         "employee_id", "work_date", "minutes", "overtime_record__allowance_minutes", "overtime_record__ot_minutes"
     ):
         out[(emp_id, day)] = (int(minutes or record_minutes or 0), int(extra or 0))
+    return out
+
+
+def placed_allowances(date_from: date_type, date_to: date_type, employee_ids=None) -> dict:
+    """{(employee_id, use_date): (minutes, OT date, extra minutes)} of the APPROVED ot_allowance claims placed on a chosen
+    day in [date_from, date_to] (OT claims v2, 2026-11-30). One query; at most one per employee and day (the database's
+    uniq_open_ot_allowance_per_day)."""
+    from .models import HolidayWorkClaim
+
+    rows = HolidayWorkClaim.objects.filter(
+        kind=HolidayWorkClaim.KIND_OT_ALLOWANCE,
+        status=HolidayWorkClaim.STATUS_APPROVED,
+        use_date__gte=date_from,
+        use_date__lte=date_to,
+    )
+    if employee_ids is not None:
+        rows = rows.filter(employee_id__in=list(employee_ids))
+    out: dict = {}
+    for emp_id, day, ot_date, minutes, record_minutes, extra in rows.values_list(
+        "employee_id",
+        "use_date",
+        "work_date",
+        "minutes",
+        "overtime_record__allowance_minutes",
+        "overtime_record__ot_minutes",
+    ):
+        out[(emp_id, day)] = (int(minutes or record_minutes or 0), ot_date, int(extra or 0))
     return out
 
 
@@ -386,8 +432,9 @@ def ot_extra_for_day(day_secs, shift, off_day: bool) -> int:
 @dataclass(frozen=True)
 class AllowanceGrant:
     minutes: int  # what the OT day earned
-    source_date: date_type  # the previous working day it was earned on
+    source_date: date_type  # the previous working day it was earned on (placed: the OT day it was earned on)
     extra: int  # that day's extra minutes
+    placed: bool = False  # True: an allowance placed on this chosen day (OT claims v2), not the next-day rule
 
 
 def previous_day_extra(emp, p: date_type, settings, prefetch, ctx: CompContext) -> int:
@@ -453,11 +500,21 @@ def allowance_for_arrival(emp, d: date_type, ctx: CompContext, settings, prefetc
     only: the allowance switch, its rules and its effective-from date (which switching it off and on again moves to that
     day) stop NEW automatic allowances, not granted ones (review 2026-11-19, correctness #11c). An earlier OT day keeps
     the old automatic rule: both days on or after the feature's effective-from date, the allowance its extra work earns,
-    where extra work beyond the Type 2 threshold is Type 2's."""
+    where extra work beyond the Type 2 threshold is Type 2's.
+
+    OT claims v2 (owner brief 2026-11-30), in this order: (1) an allowance PLACED on `d` (an approved ot_allowance claim
+    with use_date = d; ctx.allowance_placed) moves the limits by its minutes, whatever day it was earned on; (2) else a
+    legacy approved claim WITHOUT use_date for the previous working day, as above; (3) the automatic rule only for an
+    arrival before CompensationConfig.ot_claims_from (from that day on an allowance is a balance item placed on a chosen
+    date, never automatic)."""
     if not (ctx.master and ctx.config is not None):
         return None
-    if not ctx.allowance_on and not ctx.allowance_claims:
-        return None  # nothing granted in the range and the automatic rule is off: no query below
+    placed = ctx.allowance_placed.get((emp.pk, d))
+    if placed is not None and placed[0] > 0:
+        return AllowanceGrant(minutes=placed[0], source_date=placed[1], extra=placed[2], placed=True)
+    automatic = ctx.allowance_on and not ctx.config.ot_claims_apply_on(d)
+    if not automatic and not ctx.allowance_claims:
+        return None  # nothing granted for the range and no automatic rule for this arrival: no query below
     effective = ctx.config.allowance_effective_from
     assignments = (prefetch or {}).get("assignments")
     if effective and d < effective and not ctx.allowance_claims:
@@ -472,10 +529,11 @@ def allowance_for_arrival(emp, d: date_type, ctx: CompContext, settings, prefetc
         if claimed is None or claimed[0] <= 0:
             return None
         return AllowanceGrant(minutes=claimed[0], source_date=p, extra=claimed[1])
-    # the old automatic rule (an OT day before claims_from): its own switch, rules and effective-from date
+    # the old automatic rule (an OT day before claims_from): its own switch, rules and effective-from date, and only for
+    # an arrival before ot_claims_from
     if effective and (d < effective or p < effective):
         return None
-    if not ctx.allowance_on:
+    if not automatic:
         return None
     extra = previous_day_extra(emp, p, settings, prefetch, ctx)
     minutes = rules.allowance_minutes_for(extra, ctx.allowance_rules, max_extra=ctx.config.shift_min_extra_minutes)

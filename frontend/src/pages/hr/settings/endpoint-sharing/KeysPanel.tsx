@@ -5,6 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
 import {
+  SHARED_CATEGORY_LABEL,
   useCreateSharedKey,
   useRevokeSharedKey,
   useSharedKeys,
@@ -36,9 +37,20 @@ const STATUS: Record<SharedKey["status"], { label: string; tone: "good" | "bad" 
 const CATEGORIES: { id: SharedKeyCategory; label: string; hint: string }[] = [
   { id: "staff", label: "Staff", hint: "Only staff employees' data (monthly salaried staff)." },
   { id: "production", label: "Production", hint: "Only production employees' data (shift and piece workers)." },
+  {
+    id: "contract",
+    label: "Contract workers",
+    hint: "Only the contract workers' headcount (Contractor Employees). It reads no employee data at all.",
+  },
 ];
 
-const CATEGORY_LABEL: Record<SharedKeyCategory, string> = { staff: "Staff", production: "Production" };
+const CATEGORY_LABEL: Record<SharedKeyCategory, string> = SHARED_CATEGORY_LABEL;
+
+/** "Staff or Production" / "Contract workers": the categories a key of this endpoint can be made for, in words. */
+export function categoriesText(ids: readonly SharedKeyCategory[]): string {
+  const words = ids.map((id) => CATEGORY_LABEL[id]);
+  return words.length <= 1 ? (words[0] ?? "") : `${words.slice(0, -1).join(", ")} or ${words[words.length - 1]}`;
+}
 
 /** The expiry typed in the date and time box (`2027-03-31T14:30`), as the server reads it: factory (India) time. */
 export function expiryOf(value: string): string | null {
@@ -69,10 +81,13 @@ export function KeysPanel({
   endpointId,
   readOnly,
   maxLive,
+  categories = ["staff", "production"],
 }: {
   endpointId: number | null;
   readOnly: boolean;
   maxLive: number;
+  /** The categories that can read this endpoint's dataset (Staff and Production, or only Contract workers). */
+  categories?: readonly SharedKeyCategory[];
 }) {
   const { toast } = useToast();
   const keys = useSharedKeys(endpointId);
@@ -81,7 +96,11 @@ export function KeysPanel({
   const [label, setLabel] = useState("");
   const [expires, setExpires] = useState("");
   // Nothing is chosen for the person: a key is limited to Staff or Production, and says whether it expires, on purpose.
-  const [category, setCategory] = useState<SharedKeyCategory | "">("");
+  // A dataset only one category can read (the contract workers' headcount) has that one chosen already.
+  const offered = CATEGORIES.filter((c) => categories.includes(c.id));
+  const only = offered.length === 1 ? offered[0].id : "";
+  const [picked, setCategory] = useState<SharedKeyCategory | "">("");
+  const category: SharedKeyCategory | "" = offered.some((c) => c.id === picked) ? picked : only;
   const [expiry, setExpiry] = useState<"date" | "permanent">("date");
   const [problem, setProblem] = useState<string | null>(null);
   const [shown, setShown] = useState<SharedKeyCreated | null>(null);
@@ -102,7 +121,7 @@ export function KeysPanel({
     const name = label.trim();
     if (name === "") return setProblem("Give the key a label, so you know who it was made for.");
     if (name.length > 100) return setProblem("The label is too long: 100 characters at most.");
-    if (category === "") return setProblem("Choose which data the key may read: Staff or Production.");
+    if (category === "") return setProblem(`Choose which data the key may read: ${categoriesText(categories)}.`);
     if (expiry === "date") {
       if (expires === "") {
         return setProblem("Choose the date and time the key expires, or choose a permanent key.");
@@ -203,7 +222,7 @@ export function KeysPanel({
           <fieldset className="space-y-1.5" data-testid="key-category">
             <legend className="text-xs font-semibold text-gray-700">Which data can this key read?</legend>
             <div className="grid gap-2 sm:grid-cols-2">
-              {CATEGORIES.map((c) => (
+              {offered.map((c) => (
                 <label
                   key={c.id}
                   className={`flex cursor-pointer items-start gap-2 rounded-lg border p-2.5 text-[13px] ${
@@ -229,9 +248,10 @@ export function KeysPanel({
                 </label>
               ))}
             </div>
-            <p className="text-xs text-slate-500">
-              The choice is fixed for the life of the key and is enforced on every call: a Staff key never returns a
-              production employee's data, and a Production key never returns a staff employee's.
+            <p className="text-xs text-slate-500" data-testid="key-category-note">
+              {categories.includes("contract")
+                ? "This endpoint shares the contract workers' headcount, which only a Contract workers key can read. Such a key reads nothing else: no employee data."
+                : "The choice is fixed for the life of the key and is enforced on every call: a Staff key never returns a production employee's data, and a Production key never returns a staff employee's."}
             </p>
           </fieldset>
 

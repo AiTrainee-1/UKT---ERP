@@ -194,6 +194,14 @@ function oldCanViewRoute(p: Perms, path: string): boolean {
 const NEW_SINCE: Record<string, string> = {
   // Company Vehicle (2026-11-28): `vehicles` and its tabs follow recruitment until a role sets them
   "/hr/vehicles": "recruitment",
+  // Contractor Employees (2026-12-01): `employees.contract` and its tabs follow the Employees section until a role sets
+  // them; the owner's address is outside /hr/employees, so it had no key before (both of its addresses, in lower case)
+  "/hr/contracters-emp": "employees",
+  "/hr/contractor-employees": "employees",
+  // Forms (2026-12-01): `reports.forms` follows the Report Center until a role sets it; its addresses are outside
+  // /hr/reports, so they had no key before (the owner's address and the short one, in lower case)
+  "/hr/forms-creation": "reports",
+  "/hr/forms": "reports",
 };
 function newSinceKey(path: string): string | null {
   const where = path.toLowerCase();

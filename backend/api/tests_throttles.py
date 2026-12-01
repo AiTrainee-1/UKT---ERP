@@ -38,6 +38,8 @@ FACTORY_RATES = {
     # the public careers page (recruitment_plus/careers.py, 2026-11-30)
     "careers": "120/min",
     "careers_apply": "10/min",
+    # the public Forms link (forms_module/public.py, 2026-12-01)
+    "forms_public": "120/min",
 }
 BASE = Path(dj_settings.BASE_DIR)
 

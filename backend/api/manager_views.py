@@ -746,7 +746,7 @@ def manager_me(request: Request) -> Response:
             "employee_assignments__employee__designation",
         ).get(employee_id=token_emp_id, is_active=True)
     except DepartmentManager.DoesNotExist:
-        return Response({"isManager": False, "canSubmitLeave": False, "pendingApprovalsCount": 0})
+        return Response({"isManager": False, "canSubmitLeave": False, "pendingApprovalsCount": 0, "canMonitor": False})
 
     dept_ids, direct_ids = _get_manager_employee_ids(m)
     emp_filter = Q(employee_id__in=direct_ids)
@@ -771,6 +771,9 @@ def manager_me(request: Request) -> Response:
     return Response({
         "isManager": True,
         "canSubmitLeave": True,
+        # The HOD Employee Monitor (hod_monitor_views.py, 2026-11-30): every active Department Head may open it, whatever
+        # the can_approve_* switches below say (monitoring is not approving). The apps show its menu item from this.
+        "canMonitor": True,
         "canApproveResignations": m.can_approve_resignations,
         "canApproveAttendance": m.can_approve_attendance,
         "canApproveCasualLeave": m.can_approve_casual_leave,
@@ -901,7 +904,7 @@ def hod_requests(m: DepartmentManager, status_filter: str = "pending") -> dict:
 
     # Birthday Compensation days (2026-11-25): the Department Head's step comes first, then HR's. A withdrawn one is
     # never listed (it was never decided).
-    from .birthday_compensation import use_json as birthday_use_json
+    from .birthday_compensation import uses_json as birthday_uses_json
     from .models import BirthdayCompensationUse
     birthday_qs = BirthdayCompensationUse.objects.select_related(
         "employee__department", "employee__designation", "employee__branch"
@@ -983,10 +986,10 @@ def hod_requests(m: DepartmentManager, status_filter: str = "pending") -> dict:
         ],
         "casualLeaves": [_cl_dict(r, cfgs["casual_leave"]) for r in mine("casual_leave", casual_qs)],
         "holidayWorkClaims": compensation_claims_json(mine("holiday_work", holiday_qs), for_role="hod"),
-        "birthdayCompensationUses": [
-            birthday_use_json(u, for_role="hod", cfg=cfgs["birthday_compensation"])
-            for u in mine("birthday_compensation", birthday_qs)
-        ],
+        # each use with its compensation details (compDetail, 2026-12-02), read once for the whole list
+        "birthdayCompensationUses": birthday_uses_json(
+            mine("birthday_compensation", birthday_qs), for_role="hod", cfg=cfgs["birthday_compensation"]
+        ),
         "onDutySessions": [
             {**_on_duty_session_dict(s, cfg=cfgs["on_duty"]), "journeyId": on_duty_journeys.get(s.pk)}
             for s in on_duty_rows
@@ -1427,7 +1430,8 @@ def _claim_audit_tail(claim, entries) -> str:
 
     approved = claim.status == HolidayWorkClaim.STATUS_APPROVED
     if claim.kind == HolidayWorkClaim.KIND_OT_ALLOWANCE:
-        tail = f": {claim.minutes or 0} min late-in allowance" + (" for the next working day" if approved else "")
+        when = f" for {claim.use_date.isoformat()}" if claim.use_date else " for the next working day"
+        tail = f": {claim.minutes or 0} min late-in allowance" + (when if approved else "")
     elif claim.kind == HolidayWorkClaim.KIND_USE_BALANCE:
         tail = f": {claim.shifts:.2f} shift" + (" taken from the compensation balance" if approved else "")
     else:

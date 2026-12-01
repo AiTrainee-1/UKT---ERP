@@ -1,25 +1,54 @@
-import { useMemo, useState } from "react";
-import { Link } from "wouter";
-import { Moon, Send } from "lucide-react";
+import { useState } from "react";
+import { Link, useLocation } from "wouter";
+import { ArrowUpRight, CalendarPlus, Moon } from "lucide-react";
 import { EmptyNote, SectionCard } from "@/components/payroll/kit/parts";
 import { FilterSelect } from "@/components/payroll/panels/issues/panel-kit";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
-import type { OvertimeRow } from "@/lib/api-client/custom-hooks";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import type { OtItemType, OvertimeRow } from "@/lib/api-client/custom-hooks";
+import { cn } from "@/lib/utils";
 import { formatDuration } from "@/pages/hr/settings/compensation/time";
-import { compensationSettingsHref, dateShort, minutesText } from "../logic";
-import { CELL, Notice, PersonCell, Pager, StatusChip, TABLE_HEAD, usePaged } from "../ui";
-import { ClaimDialog } from "./ClaimDialog";
-import { ClaimCell, LastPunch } from "./parts";
+import { FIRST, LAST, PersonCell, RowAction, RowActions } from "@/pages/hr/settlement/table-kit";
+import { compensationSettingsHref, dateShort, dayMonth, minutesText } from "../logic";
+import { Pager, StatusChip, usePaged } from "../ui";
+import { AssignCompensationDialog } from "./AssignCompensationDialog";
+import { OtAssignDialog } from "./OtAssignDialog";
+import { LastPunch } from "./parts";
 import { AllowanceRules } from "./RulesExplain";
-import { TYPE1_STATUSES, canClaim, inClaimFlow, rowKey, type1State, type Pause } from "./ot-logic";
+import {
+  rowAssignBlock,
+  canAssignRow,
+  targetOfRow,
+  type1V2State,
+  type OtAssignTarget,
+  type Type1V2State,
+} from "./ot-assign-logic";
+import {
+  TYPE1_STATUSES,
+  TYPE1_V2_STATUSES,
+  claimChip,
+  claimHref,
+  inClaimFlow,
+  isV2Row,
+  raisedByText,
+  type1State,
+  type Pause,
+} from "./ot-logic";
+
+/** The standing of a row in the list's words: the server's v2 standing, else the claim workflow's (an older server). */
+function stateOf(row: OvertimeRow, claimsFrom: string | null, otClaimsFrom: string | null): Type1V2State {
+  if (isV2Row(row)) return type1V2State(row, otClaimsFrom);
+  const s = type1State(row, claimsFrom);
+  return { ...s, status: "other", sub: inClaimFlow(row, claimsFrom) ? null : "Automatic", text: s.text };
+}
 
 /**
- * Type 1: the next-day late-in allowance. From the claims date it is no longer automatic: each detected allowance is listed
- * as claimable until the employee (in the apps) or HR (here, "Claim for employee") claims it; the employee's Department
- * Head approves, and only then is it applied to the next working day after the OT date. An allowance nobody claims stays
- * here as a record. Days before the claims date were automatic and show whether they were used. (How it is worked out is
- * the other nested subtab: <Type1How>.)
+ * Type 1: the OT late-in allowance (owner brief 2026-11-30). From the OT claims date (1 Nov 2026) an allowance is no longer
+ * applied by itself: it is a balance item placed on a chosen day, where it moves that day's on-time limit by its minutes.
+ * The employee claims a day in the app (the Department Head approves); HR assigns one here with Assign date (it applies at
+ * once). Each detected allowance is listed with where it stands: Available, Waiting for HOD, Used on its day, or Automatic
+ * (earned before the OT claims date, the old rule). "Assign compensation" starts from an employee instead of a row. (How it
+ * is worked out is the other nested subtab: <Type1How>.)
  */
 export function Type1Section({
   rows,
@@ -27,7 +56,9 @@ export function Type1Section({
   loading,
   off,
   claimsFrom,
-  pause,
+  otClaimsFrom,
+  v2,
+  pauseFor,
   status,
   onStatus,
 }: {
@@ -40,88 +71,67 @@ export function Type1Section({
   off: boolean;
   /** The claim workflow's start date (null: not known, an older server). */
   claimsFrom: string | null;
-  /** Why claiming is paused right now, or null. */
-  pause: Pause;
+  /** The OT claims date: from it an allowance is placed on a chosen day (null: not known). */
+  otClaimsFrom: string | null;
+  /** The server sends v2 standings (OT claims on a chosen date). */
+  v2: boolean;
+  /** Why assigning an item of a type is paused right now, or null. */
+  pauseFor: (type: OtItemType) => Pause;
   /** The status filter (`ot1status`), "all" for every row. */
   status: string;
   onStatus: (value: string) => void;
 }) {
+  const [, navigate] = useLocation();
   const paged = usePaged(rows, `t1|${status}|${rows.length}`);
-  const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [claiming, setClaiming] = useState<OvertimeRow[] | null>(null);
+  const [assigning, setAssigning] = useState<OtAssignTarget | null>(null);
+  const [picking, setPicking] = useState(false);
+  const pause = pauseFor("allowance");
+  const statuses = v2 ? TYPE1_V2_STATUSES : TYPE1_STATUSES;
 
-  const claimable = useMemo(() => rows.filter(canClaim), [rows]);
-  const chosen = useMemo(() => claimable.filter((r) => selected.has(rowKey(r))), [claimable, selected]);
-  const anyClaimFlow = useMemo(() => rows.some((r) => inClaimFlow(r, claimsFrom)), [rows, claimsFrom]);
-  const showSelect = claimable.length > 0;
-  const allOn = claimable.length > 0 && chosen.length === claimable.length;
-
-  const toggle = (key: string) =>
-    setSelected((set) => {
-      const next = new Set(set);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
-  const toggleAll = () => setSelected(allOn ? new Set() : new Set(claimable.map(rowKey)));
-  const afterClaim = (keys: string[]) =>
-    setSelected((set) => {
-      const next = new Set(set);
-      for (const key of keys) next.delete(key);
-      return next;
-    });
-
-  const description = claimsFrom
-    ? `Unpaid. From ${dateShort(claimsFrom)} an allowance is given only after a claim (by the employee in the app, or by HR here) is approved by the employee's Department Head; it then applies to the next working day. Unclaimed allowances stay listed. Earlier days were automatic.`
-    : "Unpaid. Staff who work past their shift end may arrive later the next working morning, by the allowance in each row, once a claim for it is approved by their Department Head.";
+  const description = v2
+    ? `Unpaid. ${otClaimsFrom ? `From ${dateShort(otClaimsFrom)} an` : "An"} allowance is placed on a chosen day: on that day the on-time limit moves by its minutes. The employee claims a day in the app (the Department Head approves), or HR assigns one here with Assign date (it applies at once). Earlier allowances were automatic.`
+    : claimsFrom
+      ? `Unpaid. From ${dateShort(claimsFrom)} an allowance is given only after a claim is approved by the employee's Department Head; it then applies to the next working day. Earlier days were automatic.`
+      : "Unpaid. Staff who work past their shift end may arrive later the next working morning, by the allowance in each row.";
 
   return (
     <SectionCard
       testId="ot-type1"
       icon={Moon}
-      title="Type 1 · Next-day late-in allowance"
+      title="Type 1 · Late-in allowance"
       description={description}
       actions={
         <div className="flex flex-wrap items-center gap-2">
           <FilterSelect
             value={status === "all" ? "" : status}
             onChange={(v) => onStatus(v === "" ? "all" : v)}
-            options={TYPE1_STATUSES.map((s) => ({ value: s.value, label: s.label }))}
+            options={statuses.map((s) => ({ value: s.value, label: s.label }))}
             allLabel="Every status"
             label="Filter by status"
             testId="ot1-status"
             className="h-9 w-48"
           />
-          <StatusChip tone="accent">Claim · HOD approves</StatusChip>
+          <Button
+            type="button"
+            size="sm"
+            className="h-9 gap-1.5 rounded-xl"
+            disabled={!!pause && !!pauseFor("shift")}
+            title={
+              pause && pauseFor("shift")
+                ? pause.reason
+                : "Pick an employee, then an allowance or a shift value, then the day: it applies at once"
+            }
+            onClick={() => setPicking(true)}
+            data-testid="ot1-assign-comp"
+          >
+            <CalendarPlus size={14} aria-hidden />
+            Assign compensation
+          </Button>
         </div>
       }
       bodyClassName="space-y-3 px-0 pb-0"
     >
-      {showSelect && (
-        <div className="flex flex-wrap items-center justify-between gap-2 px-5">
-          <p className="text-xs text-muted-foreground">
-            {claimable.length === 1 ? "1 allowance" : `${claimable.length} allowances`} can be claimed. Tick the ones to
-            claim for the employees, or use Claim on a row.
-          </p>
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs text-muted-foreground" data-testid="ot1-selected">
-              {chosen.length} selected
-            </span>
-            <Button
-              type="button"
-              size="sm"
-              disabled={!!pause || chosen.length === 0}
-              title={pause?.reason ?? "Send claims for the ticked allowances to the employees' Department Heads"}
-              onClick={() => setClaiming(chosen)}
-              data-testid="ot1-claim"
-            >
-              <Send size={13} className="mr-1.5" />
-              Claim for employee{chosen.length > 0 ? ` (${chosen.length})` : ""}
-            </Button>
-          </div>
-        </div>
-      )}
-      {pause?.setting && showSelect && (
+      {pause?.setting && rows.some(canAssignRow) && (
         <p className="px-5 text-xs text-muted-foreground" data-testid="ot1-pause">
           {pause.reason}.{" "}
           <Link href={compensationSettingsHref(pause.setting)} className="font-semibold text-blue-700 hover:underline">
@@ -151,130 +161,116 @@ export function Type1Section({
         </div>
       ) : (
         <>
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[960px] text-sm" data-testid="ot-type1-table">
-              <thead className={TABLE_HEAD}>
-                <tr>
-                  {showSelect && (
-                    <th className="w-10 px-3 py-2.5 pl-5">
-                      <Checkbox
-                        checked={allOn}
-                        onCheckedChange={toggleAll}
-                        aria-label="Select every claimable allowance in the list"
-                        data-testid="ot1-select-all"
-                      />
-                    </th>
-                  )}
-                  <th className={`px-3 py-2.5 ${showSelect ? "" : "pl-5"}`}>Employee</th>
-                  <th className="px-3 py-2.5">OT date</th>
-                  <th className="px-3 py-2.5">Shift end</th>
-                  <th className="px-3 py-2.5">Last punch</th>
-                  <th className="px-3 py-2.5">Extra time</th>
-                  <th className="px-3 py-2.5">Allowance</th>
-                  <th className="px-3 py-2.5">Status</th>
-                  <th className="px-3 py-2.5">Claim</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {paged.rows.map((row) => {
-                  const state = type1State(row, claimsFrom);
-                  const id = `${row.employeeCode}-${row.date}`;
-                  const can = canClaim(row);
-                  return (
-                    <tr
-                      key={row.id}
-                      className={selected.has(rowKey(row)) && can ? "bg-indigo-50/50" : undefined}
-                      data-testid={`ot-type1-row-${id}`}
-                    >
-                      {showSelect && (
-                        <td className={`${CELL} pl-5`}>
-                          {can && (
-                            <Checkbox
-                              checked={selected.has(rowKey(row))}
-                              onCheckedChange={() => toggle(rowKey(row))}
-                              aria-label={`Select ${row.employeeName}, ${dateShort(row.date)}`}
-                              data-testid={`ot1-select-${id}`}
-                            />
-                          )}
-                        </td>
+          <Table data-testid="ot-type1-table">
+            <TableHeader>
+              <TableRow className="hover:bg-transparent">
+                <TableHead className={FIRST}>Employee</TableHead>
+                <TableHead className="hidden whitespace-nowrap sm:table-cell">OT date</TableHead>
+                <TableHead className="hidden whitespace-nowrap lg:table-cell">Last punch</TableHead>
+                <TableHead className="hidden whitespace-nowrap md:table-cell">Extra time</TableHead>
+                <TableHead className="hidden whitespace-nowrap sm:table-cell">Allowance</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead className={cn("text-right", LAST)}>Actions</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {paged.rows.map((row) => {
+                const state = stateOf(row, claimsFrom, otClaimsFrom);
+                const id = `${row.employeeCode}-${row.date}`;
+                const can = canAssignRow(row);
+                // the switches / the right first, then the server's own "not now" for this row
+                const blocked = pause?.reason ?? rowAssignBlock(row);
+                const claimId = row.claim?.id ?? row.claimId ?? null;
+                const raised = row.claim ? ` Raised ${raisedByText(row.claim)}.` : "";
+                return (
+                  <TableRow key={row.id} data-testid={`ot-type1-row-${id}`}>
+                    <TableCell className={cn("max-w-[16rem] py-3", FIRST)}>
+                      <PersonCell name={row.employeeName} code={row.employeeCode} department={row.department} />
+                      {/* phones: the OT day and the allowance go under the name */}
+                      <p className="mt-1 text-[11px] text-muted-foreground sm:hidden">
+                        OT {dayMonth(row.date)} · {minutesText(row.allowanceMinutes)}
+                      </p>
+                    </TableCell>
+                    <TableCell className="hidden whitespace-nowrap text-sm text-slate-700 sm:table-cell">
+                      {dateShort(row.date)}
+                    </TableCell>
+                    <TableCell className="hidden whitespace-nowrap text-sm text-slate-700 lg:table-cell">
+                      <LastPunch row={row} />
+                      <p className="text-[11px] text-muted-foreground">Shift end {row.shiftEndTime ?? "—"}</p>
+                    </TableCell>
+                    <TableCell className="hidden whitespace-nowrap text-sm font-semibold text-amber-700 md:table-cell">
+                      {formatDuration(row.otMinutes)}
+                    </TableCell>
+                    <TableCell className="hidden whitespace-nowrap text-sm font-semibold text-slate-900 sm:table-cell">
+                      {minutesText(row.allowanceMinutes)}
+                    </TableCell>
+                    <TableCell>
+                      <span
+                        className="inline-flex"
+                        data-testid={`ot-type1-use-${id}`}
+                        data-status={isV2Row(row) ? state.status : type1State(row, claimsFrom).status}
+                      >
+                        <StatusChip tone={state.tone} title={`${state.title}${raised}`}>
+                          {state.text}
+                        </StatusChip>
+                      </span>
+                      {state.sub && (
+                        <p
+                          className="mt-1 whitespace-nowrap text-[11px] text-muted-foreground"
+                          data-testid={`ot-type1-sub-${id}`}
+                        >
+                          {state.sub}
+                        </p>
                       )}
-                      <td className={`${CELL} ${showSelect ? "" : "pl-5"}`}>
-                        <PersonCell name={row.employeeName} code={row.employeeCode} department={row.department} />
-                      </td>
-                      <td className={`${CELL} whitespace-nowrap`}>{dateShort(row.date)}</td>
-                      <td className={`${CELL} text-gray-600`}>{row.shiftEndTime ?? "—"}</td>
-                      <td className={`${CELL} whitespace-nowrap text-gray-600`}>
-                        <LastPunch row={row} />
-                      </td>
-                      <td className={`${CELL} whitespace-nowrap font-semibold text-amber-700`}>
-                        {formatDuration(row.otMinutes)}
-                      </td>
-                      <td className={`${CELL} whitespace-nowrap font-semibold`}>{minutesText(row.allowanceMinutes)}</td>
-                      <td className={CELL}>
-                        <span data-testid={`ot-type1-use-${id}`} data-status={state.status}>
-                          <StatusChip tone={state.tone} title={state.title}>
-                            {state.text}
-                          </StatusChip>
-                        </span>
-                      </td>
-                      <td className={CELL}>
-                        {row.claim ? (
-                          <ClaimCell claim={row.claim} employeeId={row.employeeId} testId={`ot-type1-claim-${id}`} />
-                        ) : null}
+                    </TableCell>
+                    <TableCell className={cn("text-right", LAST)}>
+                      <RowActions>
                         {can && (
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            className={row.claim ? "mt-1.5 h-8" : "h-8"}
-                            disabled={!!pause}
-                            title={
-                              pause?.reason ??
-                              `Send a claim for this allowance of ${row.employeeName} to the Department Head`
+                          <RowAction
+                            label="Assign date"
+                            icon={<CalendarPlus size={15} aria-hidden />}
+                            color="blue"
+                            disabled={!!blocked}
+                            aria={
+                              blocked
+                                ? `Assign date for ${row.employeeName}, OT of ${dateShort(row.date)}: ${blocked}`
+                                : `Assign date: place ${row.employeeName}'s ${minutesText(row.allowanceMinutes)} allowance of ${dateShort(row.date)} on a day`
                             }
-                            onClick={() => setClaiming([row])}
-                            data-testid={`ot1-claim-${id}`}
-                          >
-                            Claim
-                          </Button>
+                            onClick={() => setAssigning(targetOfRow(row))}
+                            testId={`ot1-assign-${id}`}
+                          />
                         )}
-                        {!row.claim && !can && (
-                          <span className="text-xs text-muted-foreground">
-                            {inClaimFlow(row, claimsFrom) ? "—" : "Automatic"}
-                          </span>
+                        {claimId !== null && (
+                          <RowAction
+                            label={`Open claim #${claimId}`}
+                            icon={<ArrowUpRight size={15} aria-hidden />}
+                            color="violet"
+                            aria={`Claim #${claimId}${row.claim ? ` (${claimChip(row.claim).text}, raised ${raisedByText(row.claim)})` : ""}: open it in the Claims list`}
+                            onClick={() => navigate(claimHref({ id: claimId }, row.employeeId))}
+                            testId={`ot1-claim-link-${id}`}
+                          />
                         )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                      </RowActions>
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
           <Pager paged={paged} />
         </>
       )}
 
-      {!loading && anyClaimFlow && claimable.length === 0 && rows.length > 0 && (
-        <div className="px-5 pb-4">
-          <Notice accent="slate" testId="ot1-nothing-to-claim">
-            <p>Nothing on this page can be claimed now: every allowance is claimed, decided or too old to claim.</p>
-          </Notice>
-        </div>
-      )}
-
-      <ClaimDialog
-        open={claiming !== null}
-        onOpenChange={(open) => !open && setClaiming(null)}
-        kind="ot_allowance"
-        rows={claiming ?? []}
-        onClaimed={afterClaim}
-      />
+      <OtAssignDialog target={assigning} pause={pause} onClose={() => setAssigning(null)} />
+      <AssignCompensationDialog open={picking} onOpenChange={setPicking} defaultType="allowance" pauseFor={pauseFor} />
     </SectionCard>
   );
 }
 
-/** Type 1, how it is worked out: the claim workflow and the rules the page is using now (read from Settings). */
-export function Type1How({ claimsFrom }: { claimsFrom: string | null }) {
+/** Type 1, how it is worked out: placing an allowance on a chosen day, and the rules the page is using now (read from
+ *  Settings). */
+export function Type1How({ claimsFrom, otClaimsFrom }: { claimsFrom: string | null; otClaimsFrom?: string | null }) {
+  const from = otClaimsFrom ?? null;
   return (
     <SectionCard
       testId="ot-type1-how"
@@ -285,29 +281,32 @@ export function Type1How({ claimsFrom }: { claimsFrom: string | null }) {
     >
       <ol className="list-decimal space-y-1.5 pl-5 text-xs leading-relaxed text-gray-600" data-testid="ot1-how-steps">
         <li>
-          <strong>Detected.</strong> A staff member works past the shift end. The allowance comes from the table below
-          (more extra work than where Type 2 starts is Type 2&apos;s).
+          <strong>Detected.</strong> A staff member works past the shift end. The allowance (30 or 60 minutes) comes
+          from the table below (more extra work than where Type 2 starts is Type 2&apos;s).
         </li>
         <li>
-          <strong>Claimed.</strong> The employee claims it in the mobile app or on the web, or HR claims it here with
-          Claim for employee. Nothing is given before a claim.
+          <strong>Available.</strong> It waits in the employee&apos;s balance until it is placed on a day. Nothing is
+          applied by itself.
         </li>
         <li>
-          <strong>Approved by the Department Head.</strong> Only an approved claim counts. A rejected one gives nothing.
+          <strong>Placed on a chosen day.</strong> The employee picks a day in the app (Use it today or Choose date) and
+          the Department Head approves it; or HR picks the day here with Assign date, which applies at once. Only a late
+          day the allowance covers, or a day still to come, can be picked; one allowance per day.
         </li>
         <li>
-          <strong>Applied to the next working day after the OT date.</strong> If the employee arrives late{" "}
-          <strong>within</strong> the allowance, the morning is not marked Late: attendance marks it as{" "}
-          <strong>Compensation</strong> instead. Arriving on time leaves it unused. Whether to use it is the
-          employee&apos;s choice, and it is never paid.
+          <strong>On that day the on-time limit moves by its minutes.</strong> Arriving within it is not Late:
+          attendance marks the morning as <strong>Compensation</strong>. Arriving later still is Late by the normal
+          rules. A placed allowance counts as used even on a day it did not help, and it is never paid.
         </li>
       </ol>
       <p className="text-xs leading-relaxed text-gray-600" data-testid="ot1-how-before">
-        {claimsFrom
-          ? `This applies from ${dateShort(claimsFrom)}. Allowances earned before that were automatic: they applied to the next working day without a claim, and stay as they were.`
-          : "Allowances earned before the claim workflow started were automatic: they applied to the next working day without a claim, and stay as they were."}{" "}
-        An allowance that is approved after its day has passed corrects that day&apos;s attendance, unless the day was
-        edited by hand or its payroll month is locked (the approval is then refused with the reason).
+        {from
+          ? `This applies from ${dateShort(from)}. Allowances earned before that were automatic (they applied to the next working day) and stay as they were; an automatic one on a day from ${dateShort(from)} was undone and given back as available.`
+          : claimsFrom
+            ? `Allowances earned before ${dateShort(claimsFrom)} were automatic: they applied to the next working day without a claim, and stay as they were.`
+            : "Allowances earned before placing on a chosen day started were automatic: they applied to the next working day, and stay as they were."}{" "}
+        A day in the past is worked out again when its allowance is placed, unless it was edited by hand or its payroll
+        month is locked (the assignment is then refused with the reason).
       </p>
       <AllowanceRules defaultOpen />
     </SectionCard>

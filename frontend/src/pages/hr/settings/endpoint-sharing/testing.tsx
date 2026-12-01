@@ -211,7 +211,7 @@ export type ServerKey = {
   createdAt: string;
   expiresAt: string | null;
   permanent: boolean;
-  category: "staff" | "production" | null;
+  category: "staff" | "production" | "contract" | null;
   revokedAt: string | null;
   lastUsedAt: string | null;
   lastUsedIp: string | null;
@@ -465,7 +465,10 @@ export function installWorld(fetchMock: Mock): World {
         prefix: "wxyz9876",
         expiresAt: typeof body.expiresAt === "string" ? `${body.expiresAt}+05:30` : null,
         permanent: body.permanent === true,
-        category: body.category === "staff" || body.category === "production" ? body.category : null,
+        category:
+          body.category === "staff" || body.category === "production" || body.category === "contract"
+            ? body.category
+            : null,
         lastUsedAt: null,
         lastUsedIp: null,
       };

@@ -1,7 +1,7 @@
 """
 What the employee apps (mobile app, Employee Web App) show about compensation, and who the employee's Department Head is.
 
-    GET /api/employee/compensation    the employee's compensation page
+    GET /api/employee/compensation    the employee's compensation page (?month=YYYY-MM: the month filter, MONTH below)
     GET /api/employee/hod             the employee's assigned Department Head and what that HOD can approve
 
 Both answer ONLY about the signed-in employee (employee token; an HR token is refused: there is no "view as"). Both are
@@ -57,10 +57,21 @@ listed (`isStaff: false`). The Department Head card is for everybody, production
     `whatsappNumber` the international digits a wa.me link needs, `hasContact` is false until HR entered any way to reach
     them, `usesHrFallback` is always false here (it is true only for the support block of /api/support-contact).
 
-  What is shown: the employee's own OT records, holiday-work claims and balance redemptions of the last HISTORY_DAYS days;
-  the announced windows that cover them (from WINDOW_PAST_DAYS ago, and every upcoming one) while the Windows switch is on;
-  and their birthday leave (this year's, and next year's once this year's has passed) while the Birthday switch is on.
-  A feature switched off hides its own virtual items (windows, birthday) but never the records that already exist.
+  What is shown: the employee's own OT records, holiday-work claims and balance redemptions (and expiries); the announced
+  windows that cover them (and every upcoming one) while the Windows switch is on; and their birthday leave (this year's,
+  and next year's once this year's has passed) while the Birthday switch is on. A feature switched off hides its own
+  virtual items (windows, birthday) but never the records that already exist.
+
+  MONTH (2026-12-02, comp_month_view.py): ?month=YYYY-MM lists the items EARNED in that month (the OT day, the day worked,
+  the day used / announced, the birthday: `workDate`, else `date`), every status. No month = the default view: this
+  month's items (and anything dated later: upcoming windows, the next birthday) plus the previous month's items still
+  open (claimable / available / detected, or a claim still waiting) while today is on or before that month's claim
+  deadline. The reply adds `view` {month, label, isDefault, previous {month, label, claimBy, count} | null, months
+  [{key, label, count}]}; every item adds `earnedMonth` ("2026-11"); the OT / Sunday / holiday work items also carry
+  expiresOn = claimBy (the claim deadline), usableFrom / usableUntil (the days it may be used on) and expiryLabel
+  ("Claim by 8 Dec (for a November day)"). A Sunday / holiday worked whose claim deadline has passed is listed with
+  status `expired` (claimable false); an expired part of the balance (ledger source `expired`) is a `redemption` item
+  with status `expired`. A month that is not YYYY-MM: 400 {error, code: "invalid"}.
 
   CLAIMS (2026-11-19, additive): the employee claims compensation themselves (POST /api/employee/compensation/claims, see
   compensation_claims_views.py) and their Department Head decides. Every item also carries
@@ -124,6 +135,7 @@ from rest_framework.response import Response
 
 from . import approval_workflow as approval
 from . import compensation_claims as claims_mod
+from . import ot_claims
 from .auth import get_token_employee_id, require_auth
 from .clock import ist_today
 from .compensation_apply import balance_of
@@ -190,7 +202,11 @@ STATUS_LABELS = {
     # Birthday Compensation on a chosen date (2026-11-25)
     "placed": "Placed",
     "lapsed": "Lapsed",
+    # the claim deadline (2026-12-02): not claimed in time / the unused part of the balance taken out
+    "expired": "Expired",
 }
+# the statuses of an item still OPEN in the month view (comp_month_view): it can still be claimed, or a claim waits
+OPEN_STATUSES = ("claimable", "available", "detected", "pending", "pending_hod", "claim_pending")
 CLAIM_STATUS = {"pending": "claim_pending", "approved": "claim_approved", "rejected": "claim_rejected"}
 
 ASK_HR_TITLE = "Ask Request for Compensation"
@@ -285,10 +301,18 @@ def claim_brief(c: HolidayWorkClaim | None) -> dict | None:
         "reviewComment": c.review_comment,
         "createdAt": _iso(c.created_at),
         "workDate": _iso(c.work_date),
-        "useDate": _iso(c.work_date) if c.kind == HolidayWorkClaim.KIND_USE_BALANCE else None,
+        # the day a use request / a claim placed on a chosen date (OT claims v2, 2026-11-30) is for
+        "useDate": _iso(c.work_date) if c.kind == HolidayWorkClaim.KIND_USE_BALANCE else _iso(c.use_date),
+        "stage": ("hr" if c.hr_step and _hod_approved(c) else "hod") if pending else None,
         "overtime": claims_mod.overtime_json(c.overtime_record) if c.overtime_record_id else None,
         "canWithdraw": pending and c.raised_by_role == HolidayWorkClaim.RAISED_BY_EMPLOYEE,
     }
+
+
+def _hod_approved(c: HolidayWorkClaim) -> bool:
+    from . import compensation_placement
+
+    return compensation_placement.stage(c) == compensation_placement.STAGE_HR
 
 
 def _claim_fields(kind: str | None, *, claimable=False, claim=None, message=None, suggested=None) -> dict:
@@ -362,6 +386,20 @@ def _ot_items(
     ctx = ctx or claims_mod.context(for_employee=True, today=today)
     since = since if since is not None else today - timedelta(days=HISTORY_DAYS)
     records = list(OvertimeRecord.objects.filter(employee=emp, date__gte=since).order_by("-date"))
+    from . import comp_window
+
+    expiry_rules = comp_window.rules_for(cfg)
+
+    def expired_fields(r, kind: str) -> dict | None:
+        """{status, detail tail, statusLabel} of an OT item whose claim deadline has passed (2026-12-02), else None."""
+        if not expiry_rules.is_expired(r.date, today, kind):
+            return None
+        end = expiry_rules.claim_by(r.date, kind)
+        return {
+            "tail": f" It was not claimed by {date_text(end)}, so it has expired.",
+            "statusLabel": f"Expired on {comp_window.short(end)}",
+        }
+
     record_claims = claims_mod.latest_claims_for_records([r.id for r in records])
     allowance = [r for r in records if r.ot_type == OvertimeRecord.OT_TYPE_ALLOWANCE]
     markers: list = []
@@ -401,6 +439,10 @@ def _ot_items(
         worked_until = _hhmm(r.last_punch_out)
         claim = record_claims.get(r.id)
         new_rule = cfg.claims_apply_on(r.date)
+        # OT claims on a chosen date (2026-11-30): a record under those rules is claimed too, before claims_from as well
+        v2_record = ot_claims.is_v2_record(r, cfg, assignments)
+        placed_rule = r.ot_type == OvertimeRecord.OT_TYPE_ALLOWANCE and v2_record
+        new_rule = new_rule or v2_record
         if r.ot_type == OvertimeRecord.OT_TYPE_ALLOWANCE:
             later = [d for d in ot_dates if d > r.date]
             window_end = min([r.date + timedelta(days=ALLOWANCE_LOOKBACK_DAYS), *later[:1]])
@@ -429,7 +471,21 @@ def _ot_items(
                     f"You worked until {worked_until} ({extra_minutes} minutes past your shift end), which earns a "
                     f"{r.allowance_minutes}-minute late-in allowance for your next working day."
                 )
-                if approved:
+                if placed_rule:
+                    base = (
+                        f"You worked until {worked_until} ({extra_minutes} minutes past your shift end), which earns a "
+                        f"{r.allowance_minutes}-minute late-in allowance to place on a day you choose."
+                    )
+                if approved and claim.use_date:
+                    # placed on a chosen date (OT claims v2): used once that day has come (the date was chosen)
+                    status = "used" if claim.use_date <= today else "claim_approved"
+                    detail = base + f" Your Department Head approved it: it applies on {date_text(claim.use_date)}."
+                    if (
+                        claim.raised_by_role == HolidayWorkClaim.RAISED_BY_HR
+                        and claim.reviewed_by == claim.requested_by
+                    ):
+                        detail = base + f" HR placed it on {date_text(claim.use_date)}."
+                elif approved:
                     status = "used" if used is not None else "claim_approved"
                     detail = (
                         used.compensation_note
@@ -438,9 +494,15 @@ def _ot_items(
                     )
                 elif claim is not None and claim.status == HolidayWorkClaim.STATUS_PENDING:
                     status, detail = "claim_pending", base + " Your claim is waiting for your Department Head."
+                    if claim.use_date:
+                        detail = (
+                            base
+                            + f" Your claim to use it on {date_text(claim.use_date)} is waiting for your Department Head."
+                        )
                 else:
                     can, why, _shifts = _claimability(emp, HolidayWorkClaim.KIND_OT_ALLOWANCE, r, ctx)
                     fields = _claim_fields(HolidayWorkClaim.KIND_OT_ALLOWANCE, claimable=can, claim=claim, message=why)
+                    gone = None if can else expired_fields(r, comp_window.KIND_OT_ALLOWANCE)
                     if claim is not None:
                         status = "claim_rejected"
                         detail = (
@@ -450,6 +512,9 @@ def _ot_items(
                         )
                     elif can:
                         status, detail = "claimable", base + " Claim it: it applies once your Department Head approves."
+                    elif gone:
+                        status, detail = "expired", base + gone["tail"]
+                        fields["statusLabel"] = gone["statusLabel"]
                     elif why:
                         status, detail = "detected", base + f" {why}"
                     else:
@@ -474,8 +539,17 @@ def _ot_items(
             # a Type 2 day the employee (or HR for them) claimed: the claim says where it stands
             status = CLAIM_STATUS.get(claim.status, claim.status)
             detail = f"You worked until {worked_until} ({extra_minutes} minutes past your shift end)."
-            if claim.status == HolidayWorkClaim.STATUS_APPROVED:
+            if claim.status == HolidayWorkClaim.STATUS_APPROVED and claim.use_date:
+                detail += (
+                    f" Approved: {shifts_text(claim.shifts)} shift is given to you on {date_text(claim.use_date)}."
+                )
+            elif claim.status == HolidayWorkClaim.STATUS_APPROVED:
                 detail += f" Approved: {shifts_text(claim.shifts)} shift was added to your compensation balance."
+            elif claim.status == HolidayWorkClaim.STATUS_PENDING and claim.use_date:
+                detail += (
+                    f" Your claim for {shifts_text(claim.shifts)} shift on {date_text(claim.use_date)} is waiting for "
+                    + ("HR." if _hod_approved(claim) else "your Department Head.")
+                )
             elif claim.status == HolidayWorkClaim.STATUS_PENDING:
                 detail += f" Your claim for {shifts_text(claim.shifts)} shift is waiting for your Department Head."
             else:
@@ -564,6 +638,18 @@ def _ot_items(
                     HolidayWorkClaim.KIND_OT_SHIFT, claimable=can, claim=claim, message=why, suggested=suggested
                 )
                 title = "Extra hours detected: claim compensation"
+                gone = None if can else expired_fields(r, comp_window.KIND_OT_SHIFT)
+                if gone:
+                    # its claim deadline has passed (2026-12-02): history, nothing to claim
+                    status = "expired"
+                    detail = (
+                        f"You worked until {worked_until} ({extra_minutes} minutes past your shift end)"
+                        + (f", which earned {shifts_text(suggested)} shift" if suggested else "")
+                        + "."
+                        + gone["tail"]
+                    )
+                    fields["statusLabel"] = gone["statusLabel"]
+                    title = "Extra hours: not claimed"
             else:
                 suggested = r.suggested_shifts
                 status = "detected"
@@ -598,15 +684,41 @@ def _ot_items(
     today_allowance = tomorrow_allowance = None
     if master:
         tomorrow_on = next_working_day(emp, today, assignments)
+        # an allowance placed on a chosen date (OT claims v2, 2026-11-30): that day, whatever day it was earned on
+        for c in (
+            HolidayWorkClaim.objects.filter(
+                employee=emp,
+                kind=HolidayWorkClaim.KIND_OT_ALLOWANCE,
+                status=HolidayWorkClaim.STATUS_APPROVED,
+                use_date__in=[d for d in (today, tomorrow_on) if d is not None],
+            )
+            .select_related("overtime_record")
+            .order_by("id")
+        ):
+            minutes = int(c.minutes or getattr(c.overtime_record, "allowance_minutes", 0) or 0)
+            block = {
+                "date": c.use_date.isoformat(),
+                "minutes": minutes,
+                "workDate": c.work_date.isoformat(),
+                "onTimeUntil": _on_time_until(emp, c.use_date, minutes, assignments),
+                "note": (
+                    f"Your OT allowance earned on {date_text(c.work_date)} is placed on this day: you can arrive up to "
+                    f"{minutes} minutes later without being marked late."
+                ),
+            }
+            if c.use_date == today and today_allowance is None:
+                today_allowance = block
+            elif c.use_date == tomorrow_on and c.use_date > today and tomorrow_allowance is None:
+                tomorrow_allowance = block
         for r in allowance:
             # an allowance only applies on the next working day, so only a recent OT day can still be pending
             if not r.allowance_minutes or r.date < today - timedelta(days=ALLOWANCE_LOOKBACK_DAYS):
                 continue
-            granted = cfg.claims_apply_on(r.date)
+            granted = cfg.claims_apply_on(r.date) or ot_claims.is_v2_allowance(r, cfg, assignments)
             if granted:
                 claim = record_claims.get(r.id)
-                if claim is None or claim.status != HolidayWorkClaim.STATUS_APPROVED:
-                    continue
+                if claim is None or claim.status != HolidayWorkClaim.STATUS_APPROVED or claim.use_date is not None:
+                    continue  # (a placed one is listed above, on its own day)
             elif not cfg.allowance_enabled:
                 continue
             applies_on = next_working_day(emp, r.date, assignments)
@@ -794,8 +906,38 @@ def _claim_items(emp, today: date, holidays: dict, since: date | None = None, ct
         # the window with no claim: only the Department Head is left to check (create_claim checks it all again)
         why = ctx.hod_problem(emp) if emp.status == "active" else None
         can, suggested = emp.status == "active" and why is None, Decimal("1.00")
+        from . import comp_window
+
+        rules = comp_window.rules_for(ctx.cfg)
         for day in sorted(_worked_off_days(emp, start, today, holidays) - claimed, reverse=True):
             if not (can or why):
+                continue
+            if rules.is_expired(day, today, comp_window.KIND_HOLIDAY_WORK):
+                # its claim deadline has passed (comp_window, 2026-12-02): history, nothing to claim
+                end = rules.claim_by(day, comp_window.KIND_HOLIDAY_WORK)
+                kind = day_kind(day, holidays)
+                what = (
+                    "Sunday"
+                    if kind == "sunday"
+                    else (holidays.get(day) or "Holiday")
+                    if kind == "holiday"
+                    else "Off Saturday"
+                )
+                items.append(
+                    _item(
+                        f"hwd-{day.isoformat()}",
+                        "holiday_work",
+                        "detected",
+                        day,
+                        f"{what} work: not claimed",
+                        f"You worked on {date_text(day)}. It was not claimed by {date_text(end)}, so it has expired.",
+                        "expired",
+                        shifts=None,
+                        workDate=_iso(day),
+                        statusLabel=f"Expired on {comp_window.short(end)}",
+                        **_claim_fields(HolidayWorkClaim.KIND_HOLIDAY_WORK),
+                    )
+                )
                 continue
             kind = day_kind(day, holidays)
             what = (
@@ -846,24 +988,42 @@ def _redemption_detail(e: CompensationLedger) -> str:
 
 def _redemption_items(emp, today: date, since: date | None = None):
     since = since if since is not None else today - timedelta(days=HISTORY_DAYS)
-    return [
-        _item(
-            f"rd-{e.id}",
-            "redemption",
-            "balance",
-            e.date,
-            f"Compensation day taken: {shifts_text(e.shifts)} shift",
-            _redemption_detail(e),
-            "taken",
-            shifts=float(e.shifts),
-            **_claim_fields(HolidayWorkClaim.KIND_USE_BALANCE if e.claim_id else None, claim=e.claim),
-        )
-        for e in CompensationLedger.objects.filter(
-            employee=emp, entry_type=CompensationLedger.ENTRY_DEBIT, date__gte=since
-        )
+    out = []
+    for e in (
+        CompensationLedger.objects.filter(employee=emp, entry_type=CompensationLedger.ENTRY_DEBIT, date__gte=since)
         .select_related("claim", "claim__overtime_record")
         .order_by("-date", "-id")
-    ]
+    ):
+        if e.source == "expired":
+            # the unused part of a credit taken out at its claim deadline (comp_expiry): not a day taken
+            out.append(
+                _item(
+                    f"rd-{e.id}",
+                    "redemption",
+                    "balance",
+                    e.date,
+                    f"Compensation expired: {shifts_text(e.shifts)} shift",
+                    _stop(e.note) or f"{shifts_text(e.shifts)} shift of your balance expired on {date_text(e.date)}.",
+                    "expired",
+                    shifts=float(e.shifts),
+                    **_claim_fields(None),
+                )
+            )
+            continue
+        out.append(
+            _item(
+                f"rd-{e.id}",
+                "redemption",
+                "balance",
+                e.date,
+                f"Compensation day taken: {shifts_text(e.shifts)} shift",
+                _redemption_detail(e),
+                "taken",
+                shifts=float(e.shifts),
+                **_claim_fields(HolidayWorkClaim.KIND_USE_BALANCE if e.claim_id else None, claim=e.claim),
+            )
+        )
+    return out
 
 
 def _covers(ann: CompensationDayAnnouncement, emp) -> bool:
@@ -1158,10 +1318,18 @@ def _ask_hr(flags: dict, claims_on: bool = True) -> dict:
 
 def _use_balance_block(emp, ctx, problem: str | None) -> dict:
     """What "Use my balance" may do: the balance, what is already asked for and what is left to ask for."""
+    from . import comp_expiry
+
     figures = claims_mod.balance_figures([emp.id]).get(emp.id) or {}
     balance = Decimal(figures.get("balance", 0))
     pending = Decimal(figures.get("pending", 0))
     available = Decimal(figures.get("available", 0))
+    # the claim window (comp_expiry, 2026-12-01): only what can still be asked for today counts as usable now
+    from . import comp_window
+
+    credits = comp_expiry.credits_of(emp, comp_window.rules_for(ctx.cfg))
+    usable = sum((c.free for c in comp_expiry.open_credits(credits, ctx.today)), Decimal("0"))
+    available = min(available, usable)
     message = None
     if not ctx.master:
         message = "Compensation is switched off right now, so the balance cannot be used."
@@ -1181,7 +1349,51 @@ def _use_balance_block(emp, ctx, problem: str | None) -> dict:
         "pendingShifts": float(pending.quantize(Decimal("0.01"))),
         "availableShifts": float(max(available, Decimal("0")).quantize(Decimal("0.01"))),
         "message": message,
+        # added 2026-12-01: the next expiries of the balance [{shifts, expiresOn, label, credits}]
+        "expiring": comp_expiry.expiring(credits, ctx.today),
     }
+
+
+# the expiry rule kind of each item kind that can be claimed (comp_window, 2026-12-01)
+_EXPIRY_KINDS = {
+    "ot_allowance": "otAllowance",
+    "ot_shift": "otShift",
+    "holiday_work": "holidayWork",
+}
+
+
+def _earned(item: dict) -> date | None:
+    """The day an item was earned (the month filter's day): `workDate`, else `date`."""
+    from .comp_month_view import to_date
+
+    return to_date(item.get("workDate") or item.get("date"))
+
+
+def _add_expiry(items: list, cfg) -> None:
+    """In place: `earnedMonth` ("2026-11") on every item, and on every OT / Sunday / holiday work item the claim
+    deadline and the usable days (comp_window, Settings -> Compensation -> expiry; 2026-12-02): expiresOn = claimBy (ISO,
+    null = never expires), usableFrom / usableUntil (null = any day), expiryLabel ("Claim by 8 Dec (for a November day)")."""
+    from . import comp_window
+    from .comp_month_view import month_key
+
+    rules = comp_window.rules_for(cfg)
+    for item in items:
+        earned = _earned(item)
+        item["earnedMonth"] = month_key(earned)
+        kind = _EXPIRY_KINDS.get(item.get("kind"))
+        if kind is None:
+            continue
+        item.update(rules.expiry_json(earned, kind))
+
+
+def _in_view(item: dict, view, rules) -> bool:
+    """Is `item` listed in the month view (comp_month_view.MonthView.keep)? Open: claimable, or a status that is still
+    open (OPEN_STATUSES); never expires: a kind the claim deadline could cover, earned on a day it does not."""
+    earned = _earned(item)
+    rule_kind = _EXPIRY_KINDS.get(item.get("kind")) or ("balance" if item.get("kind") == "use_balance" else None)
+    never = rule_kind is not None and earned is not None and rules.claim_by(earned, rule_kind) is None
+    open_ = bool(item.get("claimable")) or item.get("status") in OPEN_STATUSES
+    return view.keep(earned, open_=open_, never_expires=never)
 
 
 def _disabled_payload(message: str) -> dict:
@@ -1206,7 +1418,9 @@ def _disabled_payload(message: str) -> dict:
             "pendingShifts": 0.0,
             "availableShifts": 0.0,
             "message": message,
+            "expiring": [],
         },
+        "balanceExpiring": [],
     }
 
 
@@ -1217,9 +1431,25 @@ def employee_compensation(request: Request) -> Response:
     if refusal is not None:
         return refusal
     if emp.employment_type != "staff":
-        return Response(_disabled_payload("Compensation is for staff employees only."))
+        from .comp_month_view import empty_view
+
+        return Response(
+            {
+                **_disabled_payload("Compensation is for staff employees only."),
+                "view": empty_view(ist_today(), request.query_params),
+            }
+        )
 
     today = ist_today()
+    cfg = CompensationConfig.get()
+    from . import comp_month_view as month_view
+    from . import comp_window
+
+    expiry_rules = comp_window.rules_for(cfg)
+    try:
+        view = month_view.MonthView.from_query(request.query_params, today, expiry_rules)
+    except month_view.MonthError as exc:
+        return Response({"error": str(exc), "code": "invalid"}, status=400)
     # The employee's own OT rows must exist without anybody opening HR's OT page: re-derive their recent stored days if
     # their punches are newer, then create / update their rows (never anybody else's, never a decided row, nothing
     # pruned). Best effort: a failure here must never take the page down.
@@ -1228,10 +1458,11 @@ def employee_compensation(request: Request) -> Response:
     except Exception:
         logger.exception("Refreshing the OT rows of employee %s failed", emp.pk)
     flags = switches()
-    cfg = CompensationConfig.get()
     assignments = list(EmployeeShiftAssignment.objects.filter(employee=emp).select_related("shift"))
     holiday_cache: dict = {}
-    holidays = holiday_names(today - timedelta(days=HISTORY_DAYS), today + timedelta(days=30))
+    # the month filter (2026-12-02): read from the oldest month the `months` list counts (or the month picked)
+    since = view.since
+    holidays = holiday_names(min(since, today - timedelta(days=HISTORY_DAYS)), today + timedelta(days=30))
 
     def holidays_for(day: date) -> dict:
         if day not in holiday_cache:
@@ -1240,13 +1471,18 @@ def employee_compensation(request: Request) -> Response:
 
     ctx = claims_mod.context(for_employee=True, today=today, cfg=cfg, master=flags["master"])
     ctx.remember_open_claims(emp)  # one query for every item's "already claimed?"
-    items, today_allowance, tomorrow_allowance = _ot_items(emp, today, cfg, flags["master"], assignments, ctx=ctx)
-    items += _claim_items(emp, today, holidays, ctx=ctx)
-    items += _redemption_items(emp, today)
+    items, today_allowance, tomorrow_allowance = _ot_items(
+        emp, today, cfg, flags["master"], assignments, since=since, ctx=ctx
+    )
+    items += _claim_items(emp, today, holidays, since=since, ctx=ctx)
+    items += _redemption_items(emp, today, since=since)
     if flags["windows"]:
-        items += _window_items(emp, today)
+        items += _window_items(emp, today, since=since)
     if flags["birthday"]:
         items += _birthday_items(emp, today, holidays_for, cfg, flags["master"], assignments, ctx=ctx)
+    _add_expiry(items, cfg)
+    counted = [_earned(i) for i in items]
+    items = [i for i in items if _in_view(i, view, expiry_rules)]
     items.sort(key=lambda i: (i["date"] or "", i["key"]), reverse=True)
     hod_problem = ctx.hod_problem(emp)
     claim_features = flags["holidayWork"] or flags["allowance"] or flags["shift"] or flags["birthday"]
@@ -1254,6 +1490,7 @@ def employee_compensation(request: Request) -> Response:
     use_balance = _use_balance_block(emp, ctx, hod_problem)
     return Response(
         {
+            "view": view.to_json(listed_earned=[_earned(i) for i in items], counted_earned=counted),
             "isStaff": True,
             "enabled": flags,
             # the same figure as balance_shifts / compensation_apply.balance_of, read with the use-balance block's queries
@@ -1268,6 +1505,8 @@ def employee_compensation(request: Request) -> Response:
             "claimMessage": hod_problem if (ctx.master and ctx.workflow_on and claim_features) else None,
             "claimWindowDays": claims_mod.CLAIM_WINDOW_DAYS,
             "useBalance": use_balance,
+            # the claim window (2026-12-01): the next expiries of the balance [{shifts, expiresOn, label, credits}]
+            "balanceExpiring": use_balance["expiring"],
         }
     )
 

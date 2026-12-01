@@ -219,6 +219,75 @@ describe("the drawer of a balance", () => {
     expect(must("ledger-credits-link").getAttribute("href")).toBe(`${HOLIDAY}/credits?lmonth=all&lemp=21`);
   });
 
+  it("lists each credit with its claim window, what can be used today, and the expiry's debit with its note (2026-12-01)", async () => {
+    world.ledgers[21] = {
+      ...world.ledgers[21],
+      usableNow: 0.5,
+      expiring: [{ shifts: 0.5, expiresOn: "2026-11-08", label: "Claim by 8 Nov (for an October day)" }],
+      credits: [
+        {
+          key: "ledger-2990",
+          label: "Sunday worked on Sun 4 Oct",
+          earnedOn: "2026-10-04",
+          usableFrom: "2026-10-01",
+          usableUntil: "2026-10-31",
+          expiresOn: "2026-11-08",
+          claimBy: "2026-11-08",
+          shifts: 1,
+          used: 0.5,
+          expired: 0,
+          reserved: 0,
+          left: 0.5,
+          free: 0.5,
+        },
+        {
+          key: "legacy-12",
+          label: "Earlier Alternative-Day credit of 9 Sep",
+          earnedOn: "2026-09-09",
+          usableFrom: "2026-09-01",
+          expiresOn: "2026-09-30",
+          shifts: 1,
+          used: 0,
+          expired: 1,
+          reserved: 0,
+          left: 0,
+          free: 0,
+        },
+      ],
+      entries: [
+        {
+          id: 4100,
+          type: "debit",
+          shifts: 1,
+          date: "2026-09-30",
+          source: "expired",
+          sourceLabel: "Expired",
+          expired: true,
+          note: "Expired: Alternative Day of 9 Sep, 1.00 shift not used by 30 Sep",
+          createdBy: "System (compensation expiry)",
+          createdAt: "2026-10-01T00:10:00+05:30",
+          counted: true,
+        },
+        ...world.ledgers[21].entries,
+      ],
+    };
+    await openBalance();
+    click(rowOf("balance-table", 21));
+    await waitFor(() => !!q("ledger-credits-table"), "the credits");
+    expect(text(q("ledger-usable-now"))).toContain("0.50 shifts can be used today.");
+    expect(text(q("ledger-usable-now"))).toContain("0.50 shifts to claim by 8 Nov (for an October day).");
+    const open = text(q("ledger-credit-ledger-2990"));
+    expect(open).toContain("Sunday worked on Sun 4 Oct");
+    expect(open).toContain("Claim by 8 Nov 2026");
+    expect(open).toContain("for an October day");
+    expect(open).toContain("0.50");
+    expect(text(q("ledger-credit-legacy-12"))).toContain("Expired on 30 Sep");
+    const expired = text(q("ledger-expired-4100"));
+    expect(expired).toContain("Expired: not used in its claim window");
+    expect(expired).toContain("Expired: Alternative Day of 9 Sep, 1.00 shift not used by 30 Sep");
+    expect(expired).toContain("−1");
+  });
+
   it("opens from a link on the employee, and says when there is no entry", async () => {
     await openBalance(`${BALANCE_PATH}?balemp=24`);
     await waitFor(() => !!q("ledger-empty"), "the empty entries");

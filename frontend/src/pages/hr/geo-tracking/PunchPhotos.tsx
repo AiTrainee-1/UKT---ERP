@@ -125,8 +125,8 @@ export default function PunchPhotosDialog({
           </DialogTitle>
           <DialogDescription className="text-xs">
             {verification
-              ? verification.description ??
-                `${verification.employeeName}, punch #${verification.punchNumber} (${verification.punchType === "IN" ? "check-in" : "check-out"}) at ${verification.punchTime.slice(0, 5)}`
+              ? (verification.description ??
+                `${verification.employeeName}, punch #${verification.punchNumber} (${verification.punchType === "IN" ? "check-in" : "check-out"}) at ${verification.punchTime.slice(0, 5)}`)
               : ""}
           </DialogDescription>
         </DialogHeader>

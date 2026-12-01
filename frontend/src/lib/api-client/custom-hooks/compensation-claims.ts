@@ -128,6 +128,9 @@ export type CompensationClaim = HolidayWorkClaim & {
   /** Approved credit claims only (else null): already placed from it / still to place. */
   placed?: number | null;
   leftToPlace?: number | null;
+  /** The claim's full details (owner brief 2026-12-02), kept as the server sent them and read by
+   *  components/compensation-detail; an older backend sends none. */
+  compDetail?: unknown;
 };
 
 export type ClaimsSummary = {
@@ -535,6 +538,14 @@ export type HolidayWorkMonthDay = {
   /** Of them, the ones who can still be claimed for. */
   eligible: number;
   claimed: { pending: number; approved: number };
+  /** The last day it can be claimed (2026-12-01); null = never expires or an older backend. */
+  expiresOn?: string | null;
+  usableFrom?: string | null;
+  /** The claim deadline (2026-12-02): the same day as `expiresOn`. */
+  claimBy?: string | null;
+  /** The last day it may be used on (the end of the earned month, or the carry-forward's day). */
+  usableUntil?: string | null;
+  expiryLabel?: string | null;
 };
 
 export type HolidayWorkMonthResponse = {
@@ -564,6 +575,11 @@ export const useHolidayWorkMonth = (params: HolidayWorkMonthParams) =>
           worked: num(d.worked),
           eligible: num(d.eligible),
           claimed: { pending: num(claimed.pending), approved: num(claimed.approved) },
+          expiresOn: str(d.expiresOn),
+          usableFrom: str(d.usableFrom),
+          claimBy: str(d.claimBy),
+          usableUntil: str(d.usableUntil),
+          expiryLabel: str(d.expiryLabel),
         };
       });
       return {

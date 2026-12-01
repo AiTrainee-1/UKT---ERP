@@ -72,7 +72,7 @@ from .audit_utils import _get_ip, log_action
 from .auth import require_hr
 from .branch_scope import get_branch_scope, scope_to_branch
 from .clock import FACTORY_TZ
-from .models import Employee, SmsMessageLog, SmsSettings, WhatsAppSettings
+from .models import Employee, SmsMessageLog, SmsSettings
 
 AUDIT_MODULE = "sms_control"
 TEST_LIMIT_PER_HOUR = 3

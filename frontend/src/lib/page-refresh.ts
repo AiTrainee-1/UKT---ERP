@@ -42,6 +42,8 @@ const PAGES_WITHOUT_REFRESH: (string | RegExp)[] = [
   "/hr/employees/productionemployee",
   // Factory Employees (drivers, housekeeping...): a list with its own dialogs and sheets, like Production Employees
   "/hr/employees/factory-emp",
+  // Contractor Employees (/hr/Contracters-emp, compared in lower case) puts the Refresh button in its title row
+  "/hr/contracters-emp",
   // Investigation (employees away 15 / 30+ days) puts the Refresh button in its title row
   "/hr/employees/investigation",
   // Compensation is five pages (CTC Breakdown, OT Detection, Compensation Leave, History, Reports) with subtabs in the path
@@ -54,6 +56,9 @@ const PAGES_WITHOUT_REFRESH: (string | RegExp)[] = [
   "/hr/salary-slip",
   // Missed Payroll puts the Refresh button in its title row, beside the month
   "/hr/missed-payroll",
+  // Forms (its tabs in the query, the builder and a submission's review in the path; /hr/forms redirects there): the
+  // title row has the Refresh button, and a refetch must never replace a builder HR is typing in
+  /^\/hr\/forms(-creation)?(\/|$)/,
   // Recruitment settings (letter / email templates, automation, email log) puts the Refresh button in its title row
   "/hr/recruitment/settings",
   // Staff Onboarding (its tabs and each candidate's page in the path) puts the Refresh button in its title row

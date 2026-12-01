@@ -43,12 +43,19 @@ export type SharedDataset = {
   filters: SharedCatalogFilter[];
   maxPageSize: number;
   defaultOrdering: string | null;
+  /** The key categories that can read it: Staff and Production for the employee datasets, only Contract workers for the
+   *  contract workers' headcount (2026-12-01). */
+  keyCategories: SharedKeyCategory[];
 };
 
 export type SharedLimits = { maxEndpoints: number; maxOriginsPerEndpoint: number; maxLiveKeysPerEndpoint: number };
 
+/** A category a key can be made for, and the datasets a key of it reads (the catalog's `categories`). */
+export type SharedCategoryInfo = { key: SharedKeyCategory; label: string; datasets: string[] };
+
 export type SharedCatalog = {
   datasets: SharedDataset[];
+  categories: SharedCategoryInfo[];
   /** What can never be shared from any dataset, as plain sentences for the screen. */
   hardExcluded: string[];
   limits: SharedLimits;
@@ -118,8 +125,33 @@ export type SharedEndpointInput = {
 
 export type SharedKeyStatus = "active" | "revoked" | "expired";
 
-/** Which employees' data a key may read. A key made before categories existed has none (`null`): it reads everything. */
-export type SharedKeyCategory = "staff" | "production";
+/** Which data a key may read: staff or production employees' data, or (2026-12-01) only the contract workers' headcount.
+ *  A key made before categories existed has none (`null`): it reads every employee dataset. */
+export type SharedKeyCategory = "staff" | "production" | "contract";
+
+export const SHARED_KEY_CATEGORIES: readonly SharedKeyCategory[] = ["staff", "production", "contract"];
+
+export const SHARED_CATEGORY_LABEL: Record<SharedKeyCategory, string> = {
+  staff: "Staff",
+  production: "Production",
+  contract: "Contract workers",
+};
+
+/** The one dataset only a Contract workers key reads (and that key reads nothing else). */
+export const CONTRACT_DATASET = "contract_headcount";
+
+export const isSharedKeyCategory = (v: unknown): v is SharedKeyCategory =>
+  v === "staff" || v === "production" || v === "contract";
+
+/** The key categories that can read a dataset: what the catalog says, else the rule (contract_headcount: Contract workers
+ *  only; every other dataset: Staff and Production). */
+export function keyCategoriesOf(
+  dataset: { key: string; keyCategories?: readonly string[] } | undefined,
+): SharedKeyCategory[] {
+  const sent = [...new Set((dataset?.keyCategories ?? []).filter(isSharedKeyCategory))];
+  if (sent.length) return sent;
+  return dataset?.key === CONTRACT_DATASET ? ["contract"] : ["staff", "production"];
+}
 
 export type SharedKey = {
   id: number;
@@ -290,11 +322,32 @@ export function readCatalog(raw: unknown): SharedCatalog {
         })),
       maxPageSize: num(d.maxPageSize, 200),
       defaultOrdering: strOrNull(d.defaultOrdering),
+      keyCategories: keyCategoriesOf({
+        key: str(d.key),
+        keyCategories: strings(first(d.keyCategories, d.categories)).concat(
+          d.categoryScope === "contract" || d.categoryRequired === "contract" ? ["contract"] : [],
+        ),
+      }),
+    }));
+  const categories = list(root.categories)
+    .filter(isObj)
+    .filter((c) => isSharedKeyCategory(c.key))
+    .map((c) => ({
+      key: c.key as SharedKeyCategory,
+      label: str(c.label, SHARED_CATEGORY_LABEL[c.key as SharedKeyCategory]),
+      datasets: strings(c.datasets),
     }));
   const excluded = first<unknown>(root.hardExcluded, root.excluded, root.neverShared);
   const limits = isObj(root.limits) ? root.limits : {};
   return {
     datasets,
+    categories: categories.length
+      ? categories
+      : SHARED_KEY_CATEGORIES.map((key) => ({
+          key,
+          label: SHARED_CATEGORY_LABEL[key],
+          datasets: datasets.filter((d) => d.keyCategories.includes(key)).map((d) => d.key),
+        })),
     hardExcluded:
       typeof excluded === "string"
         ? excluded
@@ -383,7 +436,7 @@ export function readKey(raw: unknown): SharedKey {
     lastUsedAt: strOrNull(r.lastUsedAt),
     lastUsedIp: strOrNull(r.lastUsedIp),
   };
-  const category = r.category === "staff" || r.category === "production" ? r.category : null;
+  const category = isSharedKeyCategory(r.category) ? r.category : null;
   return { ...base, permanent: base.expiresAt === null, category, status: keyStatus(base) };
 }
 

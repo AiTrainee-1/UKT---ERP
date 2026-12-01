@@ -167,28 +167,71 @@
               "type": "page",
               "help": "One employee's full details page.",
               "routePatterns": ["/hr/employees/\\d+"],
-              "enforce": "screen",
+              "enforce": "parts",
               "children": [
+                {
+                  "key": "employees.profile.personal",
+                  "label": "Personal",
+                  "type": "tab",
+                  "help": "Name, gender, date of birth, blood group, nationality, parents' names and the photo.",
+                  "enforce": "server"
+                },
+                {
+                  "key": "employees.profile.contact",
+                  "label": "Contact and emergency",
+                  "type": "tab",
+                  "help": "Phone, email, address and the emergency contact.",
+                  "enforce": "server"
+                },
+                {
+                  "key": "employees.profile.employment",
+                  "label": "Employment",
+                  "type": "tab",
+                  "help": "Code, type, department, designation, branch, reporting manager, joining and confirmation.",
+                  "enforce": "server"
+                },
+                {
+                  "key": "employees.profile.education",
+                  "label": "Education and experience",
+                  "type": "tab",
+                  "help": "Qualifications and previous employment.",
+                  "enforce": "server"
+                },
+                {
+                  "key": "employees.profile.family",
+                  "label": "Family",
+                  "type": "tab",
+                  "help": "Dependents, insurance nominee and health scheme.",
+                  "enforce": "server"
+                },
                 {
                   "key": "employees.profile.salary",
                   "label": "Salary and salary history",
                   "type": "feature",
                   "help": "Salary, its split and past salaries.",
-                  "enforce": "screen"
+                  "enforce": "server"
                 },
                 {
                   "key": "employees.profile.bank",
                   "label": "Bank and statutory details",
                   "type": "feature",
                   "help": "Bank account, PF, ESI, PAN and Aadhaar.",
-                  "enforce": "screen"
+                  "enforce": "server"
+                },
+                {
+                  "key": "employees.profile.government_ids",
+                  "label": "Government IDs and statutory numbers",
+                  "type": "feature",
+                  "help": "ID proof (Aadhaar / PAN), PF, ESI and UAN numbers. Until set, follows Bank and statutory details.",
+                  "inherits": "employees.profile.bank",
+                  "enforce": "server"
                 },
                 {
                   "key": "employees.profile.documents",
                   "label": "Uploaded documents",
                   "type": "feature",
-                  "help": "The documents uploaded for the employee.",
-                  "enforce": "screen"
+                  "help": "The employee's documents: view, upload, replace and share links.",
+                  "enforce": "server"
                 },
                 {
                   "key": "employees.profile.id_card",
@@ -268,6 +311,44 @@
               "help": "Drivers, housekeeping, chefs, security and other factory support staff: their labels, and the list. Editing, departments, designations, shifts and pay cycles there still need their own rights.",
               "routes": ["/hr/employees/factory-emp"],
               "enforce": "server"
+            },
+            {
+              "key": "employees.contract",
+              "label": "Contractor Employees",
+              "type": "page",
+              "help": "Contractors and their workers: the device user ID each worker is enrolled under and the daily present / absent headcount. Contract workers are not employees (no payroll, leave or attendance rules).",
+              "routes": ["/hr/Contracters-emp", "/hr/contractor-employees"],
+              "enforce": "server",
+              "children": [
+                {
+                  "key": "employees.contract.overview",
+                  "label": "Overview",
+                  "type": "tab",
+                  "help": "A day's headcount: registered, present, absent, not enrolled; by contractor and by unit.",
+                  "enforce": "server"
+                },
+                {
+                  "key": "employees.contract.workers",
+                  "label": "Contract Employees",
+                  "type": "tab",
+                  "help": "The contract workers: add, edit, enrol on a device or not, mark as left, their month.",
+                  "enforce": "server"
+                },
+                {
+                  "key": "employees.contract.contractors",
+                  "label": "Contractors",
+                  "type": "tab",
+                  "help": "The contractors: add, edit, deactivate.",
+                  "enforce": "server"
+                },
+                {
+                  "key": "employees.contract.presence",
+                  "label": "Daily Presence",
+                  "type": "tab",
+                  "help": "Who punched on a day (first and last punch) and the Excel export.",
+                  "enforce": "server"
+                }
+              ]
             },
             {
               "key": "employees.departments",
@@ -1891,6 +1972,14 @@
               "enforce": "server"
             },
             {
+              "key": "reports.forms",
+              "label": "Forms",
+              "type": "page",
+              "help": "Employee data collection forms: build them, share the link, review the answers and apply approved ones to profiles.",
+              "routes": ["/hr/Forms-creation", "/hr/forms"],
+              "enforce": "server"
+            },
+            {
               "key": "reports.md",
               "label": "Executive (MD)",
               "type": "tab",
@@ -3505,6 +3594,14 @@
       "description": "Set a bonus row to Approved or Paid.",
       "group": "bonus",
       "needsEdit": true
+    },
+    {
+      "key": "forms_verify",
+      "label": "Verify form submissions",
+      "module": "reports.forms",
+      "description": "Approve or reject the details employees sent on Forms, ask for corrections and apply approved ones to profiles.",
+      "group": "forms",
+      "needsEdit": true
     }
   ],
   "approvalGroups": [
@@ -3551,6 +3648,10 @@
     {
       "id": "bonus",
       "label": "Bonus"
+    },
+    {
+      "id": "forms",
+      "label": "Forms"
     }
   ],
   "approvalInfo": [

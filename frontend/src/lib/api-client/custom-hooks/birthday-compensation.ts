@@ -64,6 +64,9 @@ export type BirthdayCompUse = {
   /** HR: a pending use HR placed (the employee's own is rejected instead). */
   canWithdraw: boolean;
   approval: ApprovalProgress | null;
+  /** The use's full details (owner brief 2026-12-02), read by components/compensation-detail; an older backend sends
+   *  none. */
+  compDetail?: unknown;
 };
 
 /** A use in a few words (the Birthdays list's `birthdayCompensation.uses`). */

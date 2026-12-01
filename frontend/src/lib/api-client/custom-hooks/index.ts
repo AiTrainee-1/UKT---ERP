@@ -18,6 +18,9 @@ export * from "./compensation-claims";
 export * from "./birthday-compensation";
 // Compensation days on a date HR chooses (2026-11-28): Shift / OT / Sunday / Holiday work compensation or the balance
 export * from "./compensation-placement";
+// OT compensation on a chosen date (2026-11-30): Type 1 allowances and Type 2 shift values as one employee's balance items,
+// assigned by HR on a date (applies at once)
+export * from "./compensation-ot-balance";
 export * from "./documents";
 export * from "./gate";
 // Gate Pass / Visitors / Tea Break rebuild (2026-11-18): one file per slice, the record row the gate pages share
@@ -95,3 +98,6 @@ export * from "./recruitment-careers";
 // Recruitment & Workforce (Phase 4, 2026-11-30), part A: headcount (Required Roles), hiring requirements, job openings,
 // applicants with their screening and interviews, the start of Staff Onboarding and the dashboard's new figures
 export * from "./recruitment-workforce";
+// Employees -> Contractor Employees (2026-12-01): contractors, their workers (not employees), biometric enrolment and the
+// daily present / absent headcount (/api/contract-workforce/)
+export * from "./contract-workforce";

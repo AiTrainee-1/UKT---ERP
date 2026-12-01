@@ -28,6 +28,7 @@ import {
   fmtShifts,
 } from "../logic";
 import { claimLink } from "../leave/leave-url";
+import { expiredOnText } from "../expiry-text";
 
 // The rules of the OT Detection tab as pure functions: how the month's records are split into the Type 1 list, the Type 2
 // candidates and the history, the tiles, the filters, where each record stands in the claim workflow, and everything the
@@ -111,8 +112,49 @@ export function claimChip(claim: OvertimeClaim): ClaimChip {
   if (claim.status === "rejected") {
     return { text: "Claim rejected", tone: "danger", title: `${who}; rejected by ${hod}.` };
   }
+  if (claim.stage === "hr") {
+    return { text: "Waiting for HR", tone: "warning", title: `${who}; approved by ${hod}, waiting for HR to decide.` };
+  }
   return { text: "Claim pending", tone: "warning", title: `${who}; waiting for ${hod} to decide.` };
 }
+
+// ── OT claims on a chosen date (2026-11-30) ────────────────────────────────────
+// From the OT claims date a Type 1 allowance is a balance item placed on a day; the server says where each one stands
+// (`claimStatus`). A row without it comes from an older server and keeps the claim workflow's words below.
+
+/** A Type 1 row from a server that knows OT claims on a chosen date (it sends `claimStatus`). */
+export const isV2Row = (row: Pick<OvertimeRow, "claimStatus">): boolean =>
+  typeof row.claimStatus === "string" && row.claimStatus !== "";
+
+/** The four standings of a Type 1 allowance on the list (and the status filter's values). */
+export type Type1V2Key = "available" | "hod" | "used" | "auto" | "expired";
+
+const V2_KEY: Record<string, Type1V2Key> = {
+  available: "available",
+  rejected: "available",
+  pending: "hod",
+  pending_hod: "hod",
+  pending_hr: "hod",
+  used: "used",
+  placed: "used",
+  approved: "used",
+  auto: "auto",
+  // its claim window ended before it was placed (2026-12-01)
+  expired: "expired",
+};
+
+/** The standing of a v2 row (null for a word the page does not know: the list keeps the server's own). */
+export const type1V2Key = (row: Pick<OvertimeRow, "claimStatus">): Type1V2Key | null =>
+  V2_KEY[row.claimStatus ?? ""] ?? null;
+
+/** The status filter of the Type 1 list (`?ot1status=`) once the server sends standings. */
+export const TYPE1_V2_STATUSES: { value: Type1V2Key; label: string }[] = [
+  { value: "available", label: "Available" },
+  { value: "hod", label: "Waiting for HOD" },
+  { value: "used", label: "Used" },
+  { value: "auto", label: "Automatic (old rule)" },
+  { value: "expired", label: "Expired" },
+];
 
 export type OtGroups = {
   /** Type 1: every detected allowance (claimable, claimed, used ...). */
@@ -169,6 +211,10 @@ export type OtKpis = {
   /** Claim workflow: allowances that can be claimed now, and claims waiting for the Department Head. */
   allowanceClaimable: number;
   allowanceClaimPending: number;
+  /** True when the rows carry v2 standings (2026-11-30): "claimable" is then "available" (placed on a chosen date). */
+  allowanceV2?: boolean;
+  /** Type 1 allowances whose claim window ended before they were placed (2026-12-01). */
+  allowanceExpired?: number;
   waiting: number;
   waitingSuggestedShifts: number;
   /** Type 2 records still waiting whose claim is with the Department Head. */
@@ -213,10 +259,33 @@ export function otKpis(rows: OvertimeRow[], claimsFrom: string | null = null): O
   const creditedShifts: (number | null)[] = [];
   const suggested: (number | null)[] = [];
   for (const row of rows) {
-    if (row.otType === "allowance") {
+    if (row.otType === "allowance" && type1V2Key(row) !== null && type1V2Key(row) !== "auto") {
+      // a balance item (2026-11-30): available, waiting for the Department Head, or used on the day it was placed on
       kpis.allowanceEarned += 1;
       kpis.allowanceMinutes += row.allowanceMinutes ?? 0;
+      kpis.allowanceV2 = true;
+      const key = type1V2Key(row);
+      if (key === "available") kpis.allowanceClaimable += 1;
+      else if (key === "hod") kpis.allowanceClaimPending += 1;
+      else if (key === "expired") kpis.allowanceExpired = (kpis.allowanceExpired ?? 0) + 1;
+      else {
+        kpis.allowanceUsed += 1;
+        kpis.allowanceUsedMinutes += row.usedMinutes ?? row.allowanceMinutes ?? 0;
+      }
+    } else if (row.otType === "allowance") {
+      kpis.allowanceEarned += 1;
+      kpis.allowanceMinutes += row.allowanceMinutes ?? 0;
+      if (isV2Row(row)) kpis.allowanceV2 = true;
+      // an automatic one (before the OT claims date) keeps the old rule's standing
       const standing = allowanceStatusOf(row);
+      if (type1V2Key(row) === "auto") {
+        if (standing === "used") {
+          kpis.allowanceUsed += 1;
+          kpis.allowanceUsedMinutes += row.usedMinutes ?? 0;
+        } else if (standing === "pending") kpis.allowancePending += 1;
+        else kpis.allowanceNotUsed += 1;
+        continue;
+      }
       const claimed = inClaimFlow(row, claimsFrom);
       if (standing === "used") {
         kpis.allowanceUsed += 1;
@@ -305,12 +374,14 @@ export const TYPE1_STATUSES: { value: Type1Status; label: string }[] = [
   { value: "unclaimed", label: "Not claimed" },
 ];
 
-export const isType1Filter = (value: string): value is Type1Status => TYPE1_STATUSES.some((s) => s.value === value);
+export const isType1Filter = (value: string): value is Type1Status | Type1V2Key =>
+  TYPE1_STATUSES.some((s) => s.value === value) || TYPE1_V2_STATUSES.some((s) => s.value === value);
 
-/** The Type 1 rows of one status ("" or "all" = every row). */
+/** The Type 1 rows of one status ("" or "all" = every row). A v2 row (2026-11-30) is matched by its standing. */
 export function filterType1(rows: OvertimeRow[], status: string, claimsFrom: string | null): OvertimeRow[] {
   if (!isType1Filter(status)) return rows;
   return rows.filter((r) => {
+    if (isV2Row(r)) return type1V2Key(r) === status;
     const s = type1State(r, claimsFrom).status;
     return s === status || (status === "approved" && s === "pending");
   });
@@ -391,7 +462,7 @@ export function type1State(row: OvertimeRow, claimsFrom: string | null): Type1St
 }
 
 export type Type2ClaimState = {
-  status: "hr" | "claimable" | "claim_pending" | "rejected" | "unclaimed";
+  status: "hr" | "claimable" | "claim_pending" | "rejected" | "unclaimed" | "expired";
   text: string;
   tone: Tone;
   title: string;
@@ -399,6 +470,16 @@ export type Type2ClaimState = {
 
 /** Type 2 waiting: where the record stands in the claim workflow ("HR decides" for a record before the claims date). */
 export function type2ClaimState(row: OvertimeRow, claimsFrom: string | null): Type2ClaimState {
+  // its claim window ended before anybody claimed it (2026-12-01): nothing can be claimed or placed now
+  if (row.claimStatus === "expired") {
+    return {
+      status: "expired",
+      text: expiredOnText(row.expiresOn),
+      tone: "neutral",
+      title:
+        "Its claim window ended before it was claimed, so it expired: it can no longer be claimed or placed on a day.",
+    };
+  }
   if (!inClaimFlow(row, claimsFrom)) {
     return {
       status: "hr",

@@ -25,7 +25,7 @@ import {
   CalendarCheck, Bell, Award, TrendingUp, Gift, CreditCard,
   CalendarHeart, MessageCircle, UserCog, FolderOpen, MonitorSmartphone,
   Smartphone, Landmark, DoorOpen, Mail, Crown, Fingerprint, MessageSquareText, MapPinned, ClipboardList, Briefcase, BellRing, ReceiptText, CalendarX2,
-  Car,
+  Car, ClipboardCheck,
 } from 'lucide-react';
 
 // ── Types ─────────────────────────────────────────────────────────────────
@@ -72,6 +72,8 @@ export const navGroups: NavGroupData[] = [
           { path: '/hr/employees', label: 'All Employees' },
           { path: '/hr/employees/productionEmployee', label: 'Production Employees' },
           { path: '/hr/employees/factory-emp', label: 'Factory Employees' },
+          // contract workers (2026-12-01): not employees; the address is the one the owner gave
+          { path: '/hr/Contracters-emp', label: 'Contractor Employees' },
           { path: '/hr/departments', label: 'Departments' },
           { path: '/hr/designations', label: 'Designations' },
           { path: '/hr/branches', label: 'Manage Branch' },
@@ -172,6 +174,8 @@ export const navGroups: NavGroupData[] = [
       // employees the regular payroll missed for a month; Done adds them to its payroll (2026-11-23)
       { path: '/hr/missed-payroll', label: 'Missed Payroll', icon: CalendarX2 },
       { path: '/hr/reports', label: 'Reports', icon: BarChart3 },
+      // collect and verify employee details through a link; HR approves each field before it reaches the profile (2026-12-01)
+      { path: '/hr/Forms-creation', label: 'Forms', icon: ClipboardCheck },
     ],
   },
 

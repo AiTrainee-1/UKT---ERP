@@ -1,5 +1,6 @@
 import { useId, useState } from "react";
 import { AlertTriangle, Check, ChevronRight, FileText, Lock, X } from "lucide-react";
+import { CompDetailSummary } from "@/components/compensation-detail";
 import { toast } from "@/hooks/use-toast";
 import { describeMdError } from "@/lib/api-client/custom-hooks/md";
 import { cleanRejectRemark, rejectRemarkProblem } from "@/lib/reject-remark";
@@ -177,6 +178,8 @@ export default function RequestCard({
             {item.title}
             {item.detail && <span className="font-medium text-md-ink-soft"> · {item.detail}</span>}
           </p>
+          {/* a compensation request: the day it was earned and what it is worth (Details shows all of it) */}
+          <CompDetailSummary row={item} className="mt-1 text-md-ink-soft" testId="md-approval-comp-summary" />
           <dl
             className="mt-1.5 grid grid-cols-1 gap-x-4 gap-y-0.5 text-xs text-md-ink-soft @md:grid-cols-2"
             data-testid="md-approval-facts"

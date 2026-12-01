@@ -139,9 +139,73 @@ EMPLOYEES = N(
         "Employee profile",
         "page",
         "One employee's full details page.",
-        N("employees.profile.salary", "Salary and salary history", "feature", "Salary, its split and past salaries."),
-        N("employees.profile.bank", "Bank and statutory details", "feature", "Bank account, PF, ESI, PAN and Aadhaar."),
-        N("employees.profile.documents", "Uploaded documents", "feature", "The documents uploaded for the employee."),
+        # Profile sections (owner 2026-12-01, employee_profile.py): View shows a section, Edit adds its own Edit button.
+        # Unset, a section follows the page for View, and Edit needs "Edit employee" (what edited it before); the
+        # sensitive ones (Bank, Government IDs, Salary, Documents) show masked without View.
+        N(
+            "employees.profile.personal",
+            "Personal",
+            "tab",
+            "Name, gender, date of birth, blood group, nationality, parents' names and the photo.",
+            viewCheck=True,
+        ),
+        N(
+            "employees.profile.contact",
+            "Contact and emergency",
+            "tab",
+            "Phone, email, address and the emergency contact.",
+            viewCheck=True,
+        ),
+        N(
+            "employees.profile.employment",
+            "Employment",
+            "tab",
+            "Code, type, department, designation, branch, reporting manager, joining and confirmation.",
+            viewCheck=True,
+        ),
+        N(
+            "employees.profile.education",
+            "Education and experience",
+            "tab",
+            "Qualifications and previous employment.",
+            viewCheck=True,
+        ),
+        N(
+            "employees.profile.family",
+            "Family",
+            "tab",
+            "Dependents, insurance nominee and health scheme.",
+            viewCheck=True,
+        ),
+        N(
+            "employees.profile.salary",
+            "Salary and salary history",
+            "feature",
+            "Salary, its split and past salaries.",
+            viewCheck=True,
+        ),
+        N(
+            "employees.profile.bank",
+            "Bank and statutory details",
+            "feature",
+            "Bank account, PF, ESI, PAN and Aadhaar.",
+            viewCheck=True,
+        ),
+        N(
+            "employees.profile.government_ids",
+            "Government IDs and statutory numbers",
+            "feature",
+            "ID proof (Aadhaar / PAN), PF, ESI and UAN numbers. Until set, follows Bank and statutory details.",
+            inherits="employees.profile.bank",
+            viewCheck=True,
+        ),
+        N(
+            "employees.profile.documents",
+            "Uploaded documents",
+            "feature",
+            "The employee's documents: view, upload, replace and share links.",
+            viewCheck=True,
+        ),
         N("employees.profile.id_card", "ID card", "feature", "The employee's ID card and its download."),
         routePatterns=[r"/hr/employees/\d+"],
     ),
@@ -198,6 +262,45 @@ EMPLOYEES = N(
         " departments, designations, shifts and pay cycles there still need their own rights.",
         routes=["/hr/employees/factory-emp"],
         api=["employees/factory"],
+    ),
+    # Employees -> Contractor Employees (owner 2026-12-01): contract workers are NOT employees; until a role sets it, the
+    # page follows the Employees section
+    N(
+        "employees.contract",
+        "Contractor Employees",
+        "page",
+        "Contractors and their workers: the device user ID each worker is enrolled under and the daily present / absent"
+        " headcount. Contract workers are not employees (no payroll, leave or attendance rules).",
+        N(
+            "employees.contract.overview",
+            "Overview",
+            "tab",
+            "A day's headcount: registered, present, absent, not enrolled; by contractor and by unit.",
+            api=["contract-workforce/summary"],
+        ),
+        N(
+            "employees.contract.workers",
+            "Contract Employees",
+            "tab",
+            "The contract workers: add, edit, enrol on a device or not, mark as left, their month.",
+            api=["contract-workforce/workers"],
+        ),
+        N(
+            "employees.contract.contractors",
+            "Contractors",
+            "tab",
+            "The contractors: add, edit, deactivate.",
+            api=["contract-workforce/contractors"],
+        ),
+        N(
+            "employees.contract.presence",
+            "Daily Presence",
+            "tab",
+            "Who punched on a day (first and last punch) and the Excel export.",
+            api=["contract-workforce/presence", "contract-workforce/export"],
+        ),
+        routes=["/hr/Contracters-emp", "/hr/contractor-employees"],
+        api=["contract-workforce"],
     ),
     N(
         "employees.departments",
@@ -1377,6 +1480,19 @@ REPORTS = N(
     *(
         N(f"reports.{k}", label, "tab", help, viewCheck=True, **_REPORT_EXTRA.get(k, {}))
         for k, label, help in _REPORT_GROUPS
+    ),
+    # Forms - employee data collection & verification (2026-12-01; api/forms_module/): its own page right after Reports
+    # (/hr/Forms-creation, /hr/forms redirects). Follows Reports until a role sets it. GET = view, the rest = edit;
+    # deciding, asking for a correction and "Apply to profile" also need the approval right forms_verify. The employee's
+    # link (/api/public/forms/...) needs no login.
+    N(
+        "reports.forms",
+        "Forms",
+        "page",
+        "Employee data collection forms: build them, share the link, review the answers and apply approved ones to "
+        "profiles.",
+        routes=["/hr/Forms-creation", "/hr/forms"],
+        api=["forms"],
     ),
     N(
         "reports.md",

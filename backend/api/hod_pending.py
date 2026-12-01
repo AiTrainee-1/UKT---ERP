@@ -194,9 +194,14 @@ def _holiday_work(r) -> tuple[str, str]:
     shifts = float(r.shifts)
     amount = f"{shifts:g} shift{'' if shifts <= 1 else 's'}"
     kind = getattr(r, "kind", "holiday_work") or "holiday_work"
+    use_date = getattr(r, "use_date", None)  # placed on a chosen date (OT claims v2, 2026-11-30)
     if kind == "ot_allowance":
+        if use_date:
+            return day_text(use_date), f"OT late-in allowance · {r.minutes or 0} min (earned {day_text(r.work_date)})"
         return day_text(r.work_date), f"OT late-in allowance · {r.minutes or 0} min"
     if kind == "ot_shift":
+        if use_date:
+            return day_text(use_date), f"OT shift · {amount} (overtime of {day_text(r.work_date)})"
         return day_text(r.work_date), f"OT shift credit · {amount}"
     if kind == "birthday":
         return day_text(r.work_date), f"Birthday credit · {amount}"

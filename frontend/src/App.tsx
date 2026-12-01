@@ -121,6 +121,8 @@ const ProductionPayrollBiweekly = lazy(() => import("@/pages/hr/ProductionPayrol
 const ProductionPayrollMonthly = lazy(() => import("@/pages/hr/ProductionPayrollMonthly"));
 const ProductionEmployees = lazy(() => import("@/pages/hr/ProductionEmployees"));
 const FactoryEmployees = lazy(() => import("@/pages/hr/FactoryEmployees"));
+// Employees -> Contractor Employees (2026-12-01): contractors, their workers, device enrolment, daily present / absent
+const ContractorEmployees = lazy(() => import("@/pages/hr/ContractorEmployees"));
 const EmployeeInvestigation = lazy(() => import("@/pages/hr/EmployeeInvestigation"));
 const Settlement = lazy(() => import("@/pages/hr/Settlement"));
 const SalarySlipCenter = lazy(() => import("@/pages/hr/SalarySlipCenter"));
@@ -128,6 +130,8 @@ const MissedPayroll = lazy(() => import("@/pages/hr/MissedPayroll"));
 const Compensation = lazy(() => import("@/pages/hr/Compensation"));
 const Reports = lazy(() => import("@/pages/hr/Reports"));
 const CustomReportBuilder = lazy(() => import("@/pages/hr/report-center/customise/CustomReportBuilderPage"));
+// Forms - employee data collection & verification (2026-12-01): the tabs, the builder and a submission's review
+const FormsCreation = lazy(() => import("@/pages/hr/forms-creation/FormsCreationPage"));
 const UserManagement = lazy(() => import("@/pages/hr/UserManagement"));
 const ManagerDetail = lazy(() => import("@/pages/hr/ManagerDetail"));
 const AccountManagement = lazy(() => import("@/pages/hr/AccountManagement"));
@@ -165,6 +169,8 @@ const SettlementReviewPortal = lazy(() => import("@/pages/offboarding-portal/Set
 // the public careers pages (Phase 4, 2026-11-30): published job openings and their apply form, no sign-in
 const CareersPage = lazy(() => import("@/pages/careers/CareersPage"));
 const CareerOpeningPage = lazy(() => import("@/pages/careers/CareerOpeningPage"));
+// an employee's data form (2026-12-01): the link's token, then the employee code + date of birth, no sign-in
+const PublicFormPage = lazy(() => import("@/pages/public-form/PublicFormPage"));
 
 // Employee pages
 const EmployeeDashboard = lazy(() => import("@/pages/employee/Dashboard"));
@@ -369,6 +375,8 @@ function Router() {
         {/* the careers page (Settings -> Recruitment switches it on / off) and one opening with its apply form */}
         <Route path="/careers" component={CareersPage} />
         <Route path="/careers/:slug" component={CareerOpeningPage} />
+        {/* an employee's data form (HR -> Forms): the token in the address, then employee code + date of birth */}
+        <Route path="/f/:token" component={PublicFormPage} />
         <Route path="/verify/:code" component={VerifyEmployee} />
         {/* the auditor's review of a Loan & Advance settlement: the token in the address is the key, no sign-in */}
         <Route path="/auditor-review/:token" component={AuditorReview} />
@@ -416,6 +424,13 @@ function Router() {
         </Route>
         <Route path="/hr/employees/factory-emp">
           {() => <ProtectedRoute component={FactoryEmployees} allowedRoles={["hr"]} />}
+        </Route>
+        {/* Contractor Employees: the address the owner gave, and a plain one that redirects to it (with its ?tab=...) */}
+        <Route path="/hr/Contracters-emp">
+          {() => <ProtectedRoute component={ContractorEmployees} allowedRoles={["hr"]} />}
+        </Route>
+        <Route path="/hr/contractor-employees">
+          {() => <Redirect to={`/hr/Contracters-emp${window.location.search}`} replace />}
         </Route>
         <Route path="/hr/employees/investigation">
           {() => <ProtectedRoute component={EmployeeInvestigation} allowedRoles={["hr"]} />}
@@ -574,6 +589,12 @@ function Router() {
         <Route path="/hr/reports/customise/:id/edit">
           {() => <ProtectedRoute component={CustomReportBuilder} allowedRoles={["hr"]} />}
         </Route>
+        {/* Forms (2026-12-01, owner's exact address): ?tab= Forms | Submissions | Not responded, /new and /<id>/edit (the
+          builder), /submissions/<id> (a review); gated by `reports.forms`; /hr/forms is the short address */}
+        <Route path="/hr/Forms-creation/*?">
+          {() => <ProtectedRoute component={FormsCreation} allowedRoles={["hr"]} />}
+        </Route>
+        <Route path="/hr/forms">{() => <Redirect to={`/hr/Forms-creation${window.location.search}`} replace />}</Route>
         <Route path="/hr/user-management">
           {() => <ProtectedRoute component={UserManagement} allowedRoles={["hr"]} />}
         </Route>

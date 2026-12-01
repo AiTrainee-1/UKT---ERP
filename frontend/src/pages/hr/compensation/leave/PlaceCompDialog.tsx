@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { Link } from "wouter";
 import { ArrowRight, CalendarPlus, Check, ChevronLeft, ChevronRight, Info, Loader2 } from "lucide-react";
+import { CompDetailToggle } from "@/components/compensation-detail";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
@@ -18,6 +19,7 @@ import {
 import { cn } from "@/lib/utils";
 import { StatusChip as KitChip } from "@/pages/hr/outpass-visitors/kit";
 import { dateLong, errorMessage } from "../logic";
+import { claimByLabel } from "../expiry-text";
 import { ErrorNotice, Notice, ShiftsPicker, useSingleFlight } from "../ui";
 import { useClaimRight } from "../visible";
 import {
@@ -391,6 +393,14 @@ function SourceBlock({
           </p>
         )}
       </div>
+      {claimByLabel(source) && (
+        <p className="text-[11px] font-semibold text-amber-700" data-testid="pc-source-use-by">
+          {claimByLabel(source)}
+          {source.usableFrom && source.usableUntil
+            ? `: it can be placed on a day from ${dateLong(source.usableFrom)} to ${dateLong(source.usableUntil)}.`
+            : "."}
+        </p>
+      )}
       {choosesCredit && (
         <div className="space-y-1">
           <p className="text-xs font-semibold text-slate-700">Credit for the day worked</p>
@@ -415,6 +425,37 @@ const REFUSED = "border-transparent bg-slate-100 text-slate-400";
 const PICKED = "border-sky-600 bg-sky-600 text-white shadow-md shadow-sky-900/20";
 const NAV_BUTTON = "size-11 sm:size-8";
 
+/** The calendar's own legend: what each colour means. */
+const LEGEND: readonly (readonly [string, string])[] = [
+  ["bg-white ring-1 ring-slate-300", "Still to come"],
+  ["bg-rose-400", "Absent"],
+  ["bg-violet-400", "On Leave"],
+  ["bg-amber-400", "Half Day"],
+  ["bg-sky-600", "Picked"],
+  ["bg-slate-300", "Cannot be chosen (press it to see why)"],
+];
+
+/**
+ * How a calendar other than a shifts placement reads its days (the OT assign dialog, 2026-11-30: a Type 1 allowance is
+ * placed on a late day it covers, a Type 2 value only on a day that takes it whole). Every rule left out keeps the
+ * placement's own: a day is picked by the amounts it takes within `cap`.
+ */
+export type MonthGridRules = {
+  /** Can this day be picked? */
+  selectable?: (day: PlacementDay) => boolean;
+  /** Why a day cannot be picked (its tooltip and screen-reader words). */
+  problem?: (day: PlacementDay) => string | null;
+  /** The short word under a day's number. */
+  mark?: (day: PlacementDay) => string;
+  /** The colours of a day that can be picked (by its status when left out). */
+  tone?: (day: PlacementDay) => string | undefined;
+  /** The word on the picked day (its amount when left out). */
+  pickedMark?: string;
+  /** More words for a screen reader ("late by 12 minutes"). */
+  describe?: (day: PlacementDay) => string | null;
+  legend?: readonly (readonly [string, string])[];
+};
+
 /** The month, Monday first, with the months before / after while they are in the window. */
 export function MonthGrid({
   cal,
@@ -423,6 +464,7 @@ export function MonthGrid({
   fetching,
   onDay,
   onMonth,
+  rules,
 }: {
   cal: PlacementCalendar;
   cap: number;
@@ -430,7 +472,10 @@ export function MonthGrid({
   fetching: boolean;
   onDay: (day: PlacementDay) => void;
   onMonth: (key: string | null) => void;
+  rules?: MonthGridRules;
 }) {
+  const isOk = rules?.selectable ?? ((day: PlacementDay) => canPick(day, cap));
+  const whyNot = rules?.problem ?? ((day: PlacementDay) => dayProblem(day, cap));
   return (
     <div className="rounded-2xl border border-slate-100 bg-white p-2.5 shadow-sm" data-testid="pc-calendar">
       <div className="flex items-center justify-between gap-2 pb-2">
@@ -476,11 +521,18 @@ export function MonthGrid({
             {week.map((day, i) => {
               if (!day) return <span key={`blank-${w}-${i}`} />;
               const n = Number(day.date.slice(8, 10));
-              const ok = canPick(day, cap);
+              const ok = isOk(day);
               const on = pick?.date === day.date ? pick.amount : null;
               const placed = placedMark(day);
-              const mark = on !== null ? shiftNumber(on) : (placed ?? DAY_MARK[day.status] ?? "");
-              const why = ok ? null : dayProblem(day, cap);
+              const mark =
+                on !== null
+                  ? (rules?.pickedMark ?? shiftNumber(on))
+                  : rules?.mark
+                    ? rules.mark(day)
+                    : (placed ?? DAY_MARK[day.status] ?? "");
+              const why = ok ? null : whyNot(day);
+              const more = rules?.describe?.(day) ?? null;
+              const picked = on !== null ? (rules?.pickedMark ? "picked" : `${shiftWord(on)} picked`) : null;
               return (
                 <button
                   key={day.date}
@@ -488,11 +540,15 @@ export function MonthGrid({
                   onClick={() => onDay(day)}
                   aria-pressed={ok ? on !== null : undefined}
                   aria-disabled={ok ? undefined : true}
-                  aria-label={`${dateLong(day.date)}, ${day.label}${placed ? ", compensation placed" : ""}${on !== null ? `, ${shiftWord(on)} picked` : ""}${why ? `. Cannot be chosen: ${why}` : ""}`}
-                  title={why ?? day.label}
+                  aria-label={`${dateLong(day.date)}, ${day.label}${more ? `, ${more}` : ""}${placed ? ", compensation placed" : ""}${picked ? `, ${picked}` : ""}${why ? `. Cannot be chosen: ${why}` : ""}`}
+                  title={why ?? (more ? `${day.label}, ${more}` : day.label)}
                   className={cn(
                     "relative flex aspect-[5/4] flex-col items-center justify-center rounded-lg border-2 text-xs font-bold tabular-nums transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400",
-                    on !== null ? PICKED : ok ? (CELL[day.status] ?? CELL.future) : cn(REFUSED, "cursor-not-allowed"),
+                    on !== null
+                      ? PICKED
+                      : ok
+                        ? (rules?.tone?.(day) ?? CELL[day.status] ?? CELL.future)
+                        : cn(REFUSED, "cursor-not-allowed"),
                     cal.today === day.date && on === null && "ring-1 ring-sky-400",
                   )}
                   data-testid={`pc-day-${day.date}`}
@@ -522,14 +578,7 @@ export function MonthGrid({
         ))}
       </div>
       <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 border-t border-slate-50 pt-2 text-[10px] text-slate-500">
-        {[
-          ["bg-white ring-1 ring-slate-300", "Still to come"],
-          ["bg-rose-400", "Absent"],
-          ["bg-violet-400", "On Leave"],
-          ["bg-amber-400", "Half Day"],
-          ["bg-sky-600", "Picked"],
-          ["bg-slate-300", "Cannot be chosen (press it to see why)"],
-        ].map(([dot, label]) => (
+        {(rules?.legend ?? LEGEND).map(([dot, label]) => (
           <span key={label} className="inline-flex items-center gap-1">
             <span className={cn("h-2 w-2 rounded-full", dot)} aria-hidden />
             {label}
@@ -540,9 +589,22 @@ export function MonthGrid({
   );
 }
 
-/** The day picked (or pressed): what it is, its punches, and why it cannot be chosen or why only some amounts. */
-export function DayInfo({ day, cap, refused }: { day: PlacementDay; cap: number; refused: boolean }) {
-  const why = refused ? dayProblem(day, cap) : day.reason;
+/** The day picked (or pressed): what it is, its punches, and why it cannot be chosen or why only some amounts. `reason`
+ *  (when given) says why instead of the placement's own words, and `note` adds a line (a late day's minutes). */
+export function DayInfo({
+  day,
+  cap,
+  refused,
+  reason,
+  note,
+}: {
+  day: PlacementDay;
+  cap: number;
+  refused: boolean;
+  reason?: string | null;
+  note?: string | null;
+}) {
+  const why = reason !== undefined ? reason : refused ? dayProblem(day, cap) : day.reason;
   return (
     <div
       className={cn(
@@ -558,6 +620,7 @@ export function DayInfo({ day, cap, refused }: { day: PlacementDay; cap: number;
           {dateLong(day.date)} · {day.label}
           {day.firstPunch ? ` (${day.firstPunch}${day.lastPunch ? ` - ${day.lastPunch}` : ""})` : ""}
         </p>
+        {note && <p data-testid="pc-day-note">{note}</p>}
         {why && <p data-testid="pc-day-reason">{why}</p>}
       </div>
     </div>
@@ -724,6 +787,8 @@ function PlacementsList({ placements, employeeName }: { placements: PlacementIte
                   ))}
               </div>
             )}
+            {/* the whole request: the day earned and why, the day asked for, every punch, the approval trail */}
+            <CompDetailToggle row={p} testId={`pc-placement-detail-${p.id}`} />
           </li>
         ))}
       </ul>

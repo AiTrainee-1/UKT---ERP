@@ -1637,12 +1637,22 @@ def compute_day_record(emp, d: date_type, punch_logs=None, settings=None,
                         limits = allowed_limits
                         effective_shift, applied_morning, applied_evening = _effective_shift_for_day(
                             shift_day, comp_day, day_perms)
+                        if candidate.placed:
+                            # OT claims v2 (2026-11-30): an allowance placed on this chosen day
+                            covered = (
+                                f"covered by the {candidate.minutes} min OT allowance earned on "
+                                f"{candidate.source_date.strftime('%d %b')}, placed on this day"
+                            )
+                        else:
+                            covered = (
+                                f"covered by the {candidate.minutes} min late-in allowance earned from "
+                                f"{comp_rules.describe_duration(candidate.extra)} of extra work on "
+                                f"{candidate.source_date.strftime('%d %b')}"
+                            )
                         marks.append((
                             comp.KIND_OT_ALLOWANCE, used,
                             f"OT allowance: first punch {arrival_hhmm(first_s)} is after the on-time limit "
-                            f"{plain_deadline}; covered by the {candidate.minutes} min late-in allowance earned from "
-                            f"{comp_rules.describe_duration(candidate.extra)} of extra work on "
-                            f"{candidate.source_date.strftime('%d %b')}",
+                            f"{plain_deadline}; {covered}",
                         ))
             if (
                 win_late is not None and not comp_day and zone_real is not None

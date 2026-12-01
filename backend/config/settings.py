@@ -288,10 +288,12 @@ CORS_URLS_REGEX = r"^/(?!api/shared/).*$"
 # server-chosen filename of a downloaded report/export (Vercel and Railway are different origins).
 CORS_EXPOSE_HEADERS = ["X-Truncated", "Content-Disposition", "Idempotent-Replayed"]
 # The Employee Web App sends an Idempotency-Key with every write it may retry after a dropped connection
-# (api/idempotency.py); a browser only sends a custom header the preflight allows.
+# (api/idempotency.py); a browser only sends a custom header the preflight allows. X-Form-Session: the session of a public
+# Forms link (api/forms_module/public.py).
 from corsheaders.defaults import default_headers as _cors_default_headers  # noqa: E402
 
-CORS_ALLOW_HEADERS = (*_cors_default_headers, "idempotency-key")
+# custom headers the public portals send: Forms (x-form-session), onboarding / exit portals (x-portal-session)
+CORS_ALLOW_HEADERS = (*_cors_default_headers, "idempotency-key", "x-form-session", "x-portal-session")
 
 REST_FRAMEWORK = {
     "DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"],
@@ -326,6 +328,9 @@ REST_FRAMEWORK = {
         # application (a resume upload, so kept low per address).
         "careers": "120/min",
         "careers_apply": "10/min",
+        # The public Forms link (api/forms_module/public.py, 2026-12-01): the form, the identity check (employee code + date
+        # of birth; the per-code / per-address lockout there is the real guard) and the answers.
+        "forms_public": "120/min",
     },
 }
 

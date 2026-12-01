@@ -159,7 +159,7 @@ def employee_birthday_compensation_uses(request: Request) -> Response:
         rows = list(qs.order_by("-created_at", "-id")[:500])
         return Response(
             {
-                "items": [rules.use_json(u, for_role="employee", cfg=cfg) for u in rows],
+                "items": rules.uses_json(rows, for_role="employee", cfg=cfg),
                 "total": len(rows),
                 "isStaff": True,
             }
@@ -325,7 +325,7 @@ def _list(request: Request) -> Response:
     chunk = rows[(page - 1) * size : page * size]
     return Response(
         {
-            "items": [rules.use_json(u, for_role="hr", cfg=cfg) for u in chunk],
+            "items": rules.uses_json(chunk, for_role="hr", cfg=cfg),
             "total": len(rows),
             "page": page,
             "pageSize": size,

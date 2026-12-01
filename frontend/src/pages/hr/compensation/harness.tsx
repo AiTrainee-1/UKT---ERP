@@ -79,6 +79,8 @@ export type World = {
   birthdayComp: Record<number, BirthdayCompEntitlement>;
   /** The calendar of compensation days on a chosen date (GET /placements/calendar?employeeId=&month=&source=). */
   placement: (qs: URLSearchParams) => PlacementCalendar;
+  /** One employee's OT items (GET /compensation/ot/balance?employeeId=, 2026-11-30): read from `ot` by default. */
+  otBalance: (employeeId: number) => Record<string, unknown>;
   report: (qs: URLSearchParams) => CompensationReport;
   departments: { id: number; name: string }[];
   branches: { id: number; name: string }[];
@@ -134,6 +136,7 @@ export function installWorld(fetchMock: Mock, over: Partial<World> = {}): World 
     birthdayEnabled: true,
     birthdayComp: { 31: malaEntitlement() },
     placement: (qs) => placementOf(world, qs),
+    otBalance: (employeeId) => otBalanceOf(world, employeeId),
     report: (qs) => reportOf(qs),
     departments: DEPARTMENTS,
     branches: BRANCHES,
@@ -188,6 +191,26 @@ export function installWorld(fetchMock: Mock, over: Partial<World> = {}): World 
         return copy(world.branches);
       case GET && path === "/api/compensation":
         return { results: copy(CTC_ROWS), count: CTC_ROWS.length };
+      case GET && path === "/api/compensation/ot/balance":
+        return copy(world.otBalance(Number(qs.get("employeeId"))));
+      case GET && path === "/api/employees": {
+        // the staff list of "Assign compensation": every employee of the month's OT records
+        const seen = new Map<number, Record<string, unknown>>();
+        for (const r of world.ot) {
+          if (seen.has(r.employeeId)) continue;
+          const [firstName, ...rest] = r.employeeName.split(" ");
+          seen.set(r.employeeId, {
+            id: r.employeeId,
+            employeeCode: r.employeeCode,
+            firstName,
+            lastName: rest.join(" "),
+            departmentName: r.department,
+            employmentType: "staff",
+            status: "active",
+          });
+        }
+        return [...seen.values()];
+      }
       case GET && path === "/api/compensation/ot": {
         const inMonth = qs.get("month") === "10" && qs.get("year") === "2026";
         const results = inMonth ? world.ot : [];
@@ -198,6 +221,9 @@ export function installWorld(fetchMock: Mock, over: Partial<World> = {}): World 
           config: world.otConfig,
         });
       }
+      case method === "POST" && path === "/api/compensation/ot/assign" && typeof body.source === "string":
+        // HR assigns one OT item on a date (2026-11-30): approved at once, the row reads used / credited
+        return assignOnDate(world, body);
       case method === "POST" && path === "/api/compensation/ot/assign": {
         // every record goes through, as the server would: assigned, with the shifts and the date it was given
         const results: OvertimeRow[] = [];
@@ -578,6 +604,26 @@ export function installWorld(fetchMock: Mock, over: Partial<World> = {}): World 
   return world;
 }
 
+/** The claim window of an OT record's source (2026-12-01): its dates, and a refusal once it has expired. */
+function windowOf(row: OvertimeRow) {
+  const expired = row.claimStatus === "expired";
+  return {
+    expiresOn: row.expiresOn ?? null,
+    usableFrom: row.usableFrom ?? null,
+    // the claim deadline (2026-12-02): the same day as expiresOn, and the last day it can be used on
+    claimBy: row.claimBy ?? row.expiresOn ?? null,
+    usableUntil: row.usableUntil ?? null,
+    ...(expired
+      ? {
+          canPlace: false,
+          canClaim: false,
+          refusal: "The claim window of this overtime has closed, so it has expired.",
+          refusalCode: "expired",
+        }
+      : {}),
+  };
+}
+
 /** The calendar the fake server answers for a source: the employee's balance, a credit claim, a Type 2 OT record or a
  *  day off worked, read from the world (October 2026 unless `month` says otherwise). */
 function placementOf(world: World, qs: URLSearchParams): PlacementCalendar {
@@ -619,7 +665,28 @@ function placementOf(world: World, qs: URLSearchParams): PlacementCalendar {
       total: credit,
       left: credit,
       placesAtOnce: true,
+      ...windowOf(row),
     });
+  } else if (type === "allowance") {
+    // a Type 1 allowance placed on a chosen date (2026-11-30): late days with their minutes, days to come selectable
+    const row = world.ot.find((r) => r.id === Number(value));
+    if (!row)
+      throw apiError(404, { error: "That overtime record was not found for this employee.", code: "not_found" });
+    source = placementSource({
+      type: "allowance",
+      id: row.id,
+      compType: "shift",
+      compTypeLabel: "OT allowance",
+      title: `OT allowance of ${row.date}`,
+      workDate: row.date,
+      overtimeRecordId: row.id,
+      total: 0,
+      left: 0,
+      minutes: row.allowanceMinutes,
+      placesAtOnce: true,
+      ...windowOf(row),
+    });
+    return allowanceCalendar(placementCalendar(source, month, { placements: [] }), row.allowanceMinutes);
   } else if (type === "relaxation") {
     // Type 2 Assign -> Relaxation "Choose date" (2026-11-28): the OT month, the row's shifts
     const row = world.ot.find((r) => r.id === Number(value));
@@ -660,6 +727,162 @@ function placementOf(world: World, qs: URLSearchParams): PlacementCalendar {
     });
   }
   return placementCalendar(source, month);
+}
+
+/**
+ * A Type 1 allowance's month (2026-11-30): on 8 Oct the employee was late by 12 min (the allowance covers it), on 9 Oct by
+ * 45 min (more than it covers), the other days worked were on time; today and the days to come can take it. Nothing else
+ * can.
+ */
+function allowanceCalendar(cal: PlacementCalendar, minutes: number): PlacementCalendar {
+  const LATE: Record<string, number> = { "2026-10-08": 12, "2026-10-09": 45 };
+  cal.days = cal.days.map((d) => {
+    const day = { ...d, amounts: [], suggested: null, room: 0 };
+    const late = LATE[d.date];
+    if (late !== undefined && d.status === "present") {
+      return {
+        ...day,
+        // as ot_claims.AllowanceDay sends it: a past day stays "present", the label says how late
+        status: "present",
+        label: `Late ${late} min`,
+        isLate: true,
+        lateMinutes: late,
+        firstPunch: late === 12 ? "09:12" : "09:45",
+        selectable: late <= minutes,
+        reason: late <= minutes ? null : `Late by ${late} min: more than the ${minutes} min allowance covers.`,
+      };
+    }
+    if (d.status === "today" || d.status === "future") return { ...day, selectable: true, reason: null };
+    if (d.status === "present")
+      return { ...day, selectable: false, reason: "On time: there is nothing for the allowance to cover." };
+    return { ...day, selectable: false };
+  });
+  return cal;
+}
+
+/** One employee's OT items as GET /compensation/ot/balance answers them, read from the month's rows. */
+function otBalanceOf(world: World, employeeId: number): Record<string, unknown> {
+  const mine = world.ot.filter((r) => r.employeeId === employeeId);
+  const allowance = mine
+    .filter((r) => r.otType === "allowance")
+    .map((r) => ({
+      recordId: r.id,
+      type: "allowance",
+      workDate: r.date,
+      extraMinutes: r.otMinutes,
+      lastPunch: r.lastPunchOut,
+      minutes: r.allowanceMinutes,
+      status: r.claimStatus ?? "auto",
+      statusLabel: null,
+      canClaim: r.claimStatus === "available",
+      canUseToday: false,
+      claim: null,
+    }));
+  const shift = mine
+    .filter((r) => r.otType === "shift" && r.status === "detected")
+    .map((r) => ({
+      recordId: r.id,
+      type: "shift",
+      workDate: r.date,
+      extraMinutes: r.otMinutes,
+      lastPunch: r.lastPunchOut,
+      shifts: r.creditShifts ?? r.suggestedShifts,
+      status: r.claimable && !r.claim ? "available" : r.claim?.status === "approved" ? "placed" : "pending_hod",
+      statusLabel: null,
+      canClaim: r.claimable === true && !r.claim,
+      canUseToday: false,
+      claim: null,
+    }));
+  const count = (items: { status: string }[], status: string) => items.filter((i) => i.status === status).length;
+  const who = mine[0];
+  return {
+    employee: who
+      ? {
+          employeeId,
+          employeeCode: who.employeeCode,
+          employeeName: who.employeeName,
+          department: who.department,
+        }
+      : null,
+    isStaff: true,
+    enabled: true,
+    otClaimsFrom: world.otConfig.otClaimsFrom ?? null,
+    hod: { name: "Suresh Raj", canApprove: true, problem: null },
+    allowance: {
+      available: count(allowance, "available"),
+      availableMinutes: allowance.filter((i) => i.status === "available").reduce((t, i) => t + i.minutes, 0),
+      pending: count(allowance, "pending"),
+      used: count(allowance, "used"),
+      items: allowance,
+    },
+    shift: {
+      available: count(shift, "available"),
+      availableShifts: shift.filter((i) => i.status === "available").reduce((t, i) => t + (i.shifts ?? 0), 0),
+      pending: count(shift, "pending_hod"),
+      placed: count(shift, "placed"),
+      items: shift,
+    },
+  };
+}
+
+/** POST /compensation/ot/assign with a source (2026-11-30): the item approved at once on the day, as HR's claim. */
+function assignOnDate(world: World, body: Record<string, unknown>) {
+  const [type, value = ""] = String(body.source).split(":");
+  const row = world.ot.find((r) => r.id === Number(value) && r.employeeId === Number(body.employeeId));
+  if (!row) throw apiError(404, { error: "That overtime record was not found for this employee.", code: "not_found" });
+  const useDate = String(body.useDate);
+  const id = 3600 + world.writes.length;
+  if (type === "allowance") {
+    Object.assign(row, {
+      claimStatus: "used",
+      useDate,
+      claimId: id,
+      canAssign: false,
+      claimable: false,
+      claim: {
+        id,
+        kind: "ot_allowance",
+        status: "approved",
+        shifts: null,
+        minutes: row.allowanceMinutes,
+        raisedByRole: "hr",
+      },
+    });
+  } else {
+    const shifts = row.creditShifts ?? row.suggestedShifts ?? 0;
+    Object.assign(row, {
+      claimable: false,
+      claim: {
+        id,
+        kind: "ot_shift",
+        status: "approved",
+        shifts,
+        minutes: null,
+        raisedByRole: "hr",
+        useDate,
+        useShifts: shifts,
+      },
+    });
+  }
+  const claim = {
+    ...copy(CLAIMS[0]),
+    id,
+    employeeId: row.employeeId,
+    kind: type === "allowance" ? "ot_allowance" : "ot_shift",
+    status: "approved",
+    workDate: row.date,
+    useDate,
+    overtimeRecordId: row.id,
+    reason: String(body.reason ?? ""),
+  };
+  return {
+    claim,
+    // the server's own wording (ot_claims.created_message)
+    message:
+      type === "allowance"
+        ? `Applied: the ${row.allowanceMinutes} min OT allowance of ${row.employeeName} is placed on ${useDate}.`
+        : `Applied: the OT shift of ${row.employeeName} is placed on ${useDate}.`,
+  };
 }
 
 // ── mounting ──

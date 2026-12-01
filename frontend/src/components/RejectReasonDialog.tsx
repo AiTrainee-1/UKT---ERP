@@ -28,6 +28,7 @@ export function RejectReasonDialog({
   onCancel,
   onConfirm,
   testIdPrefix = "reject-reason",
+  details,
 }: {
   open: boolean;
   title?: string;
@@ -41,6 +42,9 @@ export function RejectReasonDialog({
   /** Called with the cleaned reason, only when it is long enough. */
   onConfirm: (reason: string) => void;
   testIdPrefix?: string;
+  /** What is being rejected, in full (a compensation request's details, components/compensation-detail), shown above
+   *  the reason; the dialog then scrolls inside itself. */
+  details?: ReactNode;
 }) {
   const [reason, setReason] = useState("");
   const [tried, setTried] = useState(false);
@@ -68,7 +72,10 @@ export function RejectReasonDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => !next && !busy && onCancel()}>
-      <DialogContent className="max-w-md" data-testid={`${testIdPrefix}-dialog`}>
+      <DialogContent
+        className={cn("max-w-md", details && "max-h-[90vh] overflow-y-auto")}
+        data-testid={`${testIdPrefix}-dialog`}
+      >
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>
@@ -76,6 +83,7 @@ export function RejectReasonDialog({
             {description ? " " : ""}A reason is required; the employee sees it.
           </DialogDescription>
         </DialogHeader>
+        {details && <div data-testid={`${testIdPrefix}-details`}>{details}</div>}
         <div className="space-y-1.5">
           <label htmlFor={id} className="text-sm font-semibold text-gray-800">
             Reason for rejecting <span className="font-normal text-red-600">(required)</span>

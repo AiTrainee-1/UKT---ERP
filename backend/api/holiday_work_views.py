@@ -39,6 +39,7 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 
 from . import approval_workflow as approval
+from . import comp_window
 from .audit_utils import log_action
 from .auth import get_hr_display_name, require_hr
 from .branch_scope import scope_to_branch
@@ -219,7 +220,25 @@ def date_problem(work_date, today) -> str | None:
         return f"{date_text(work_date)} has not happened yet."
     if work_date < today - timedelta(days=MAX_CLAIM_AGE_DAYS):
         return f"A claim can only be raised for work done in the last {MAX_CLAIM_AGE_DAYS} days."
+    # the claim window (comp_window, Settings -> Compensation -> expiry; 2026-12-01)
+    rules = comp_window.rules_for()
+    if rules.is_expired(work_date, today, comp_window.KIND_HOLIDAY_WORK):
+        return rules.expired_text(work_date, comp_window.KIND_HOLIDAY_WORK, "this Sunday / holiday work")
     return None
+
+
+def expires_on(work_date) -> str | None:
+    """The last day a claim for the work of `work_date` may be raised (ISO, the claim deadline), or None (it never
+    expires)."""
+    end = comp_window.rules_for().expires_on(work_date, comp_window.KIND_HOLIDAY_WORK)
+    return end.isoformat() if end else None
+
+
+def expiry_fields(work_date, rules=None) -> dict:
+    """{expiresOn, claimBy, usableFrom, usableUntil, expiryLabel} of the work of `work_date` (comp_window, 2026-12-02):
+    raise it by claimBy (= expiresOn), place / use it on a day from usableFrom to usableUntil; null = no rule."""
+    rules = rules or comp_window.rules_for()
+    return rules.expiry_json(work_date, comp_window.KIND_HOLIDAY_WORK)
 
 
 def holiday_day_kind(work_date, holidays: dict | None = None) -> str | None:
@@ -661,6 +680,9 @@ def holiday_work_eligible(request: Request) -> Response:
         "holidayName": holidays.get(work_date),
         "claimable": message is None,
         "message": message,
+        # the claim deadline (2026-12-02): raise it by expiresOn (= claimBy), use it on a day from usableFrom to
+        # usableUntil (null = it never expires / any day)
+        **expiry_fields(work_date),
         "maxAgeDays": MAX_CLAIM_AGE_DAYS,
         "earliestDate": (today - timedelta(days=MAX_CLAIM_AGE_DAYS)).isoformat(),
         "enabled": _enabled_block(request),

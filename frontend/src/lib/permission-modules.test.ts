@@ -172,3 +172,14 @@ describe("moduleForPath", () => {
     expect(moduleForPath("/")).toBeNull();
   });
 });
+
+describe("Forms (2026-12-01)", () => {
+  it("gates the page and its short address by reports.forms, which follows the Report Center until a role sets it", () => {
+    expect(moduleForPath("/hr/Forms-creation")).toBe("reports.forms");
+    expect(moduleForPath("/hr/forms-creation/12/edit")).toBe("reports.forms");
+    expect(moduleForPath("/hr/Forms-creation/submissions/7")).toBe("reports.forms");
+    expect(moduleForPath("/hr/forms")).toBe("reports.forms");
+    expect(resolvePermission({ reports: "view" }, "reports.forms")).toBe("view");
+    expect(resolvePermission({ reports: "edit", "reports.forms": "hidden" }, "reports.forms")).toBe("hidden");
+  });
+});

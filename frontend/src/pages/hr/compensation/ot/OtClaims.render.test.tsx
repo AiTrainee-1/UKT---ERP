@@ -1,10 +1,8 @@
 import type { ReactNode } from "react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OvertimeClaim, OvertimeRow } from "@/lib/api-client/custom-hooks";
-import { lockMutatingControls } from "@/lib/view-only-lock";
 import { ot } from "../fixtures";
 import {
-  apiError,
   bodiesOf,
   click,
   freezeClock,
@@ -211,8 +209,11 @@ const button = (id: string) => must(id) as HTMLButtonElement;
 const reason = () => must("claim-reason") as HTMLTextAreaElement;
 const status = (id: string) => must(`ot-type1-use-${id}`);
 
-describe("Type 1 under the claim workflow", () => {
-  it("shows each allowance's status: automatic before the claims date, then claimable, pending, approved for its day", async () => {
+// From the OT claims date (2026-11-30) HR no longer claims a Type 1 allowance for the Department Head: it assigns it on a
+// date (OtAssign.render.test.tsx). A server that sends no standings (`claimStatus`) still reads in the claim workflow's
+// words, with nothing to tick or claim.
+describe("Type 1 from a server without OT claims on a chosen date", () => {
+  it("shows each allowance's status in the claim workflow's words, with no Claim, tick box or Assign date", async () => {
     await open(T1);
     expect(status("E21-2026-10-01").getAttribute("data-status")).toBe("used");
     expect(text(must("ot-type1-row-E21-2026-10-01"))).toContain("Automatic");
@@ -220,23 +221,18 @@ describe("Type 1 under the claim workflow", () => {
     expect(text(status("E23-2026-10-08"))).toBe("Claim pending");
     expect(text(status("E24-2026-10-13"))).toBe("Approved · applies on 15 Oct 2026");
     // the claim of a record, who raised it, and a link to it in the Claims list
-    const pending = must("ot-type1-claim-E23-2026-10-08");
-    expect(text(pending)).toContain("Raised by the employee");
-    expect(pending.querySelector("a")!.getAttribute("href")).toBe(
-      "/hr/compensation/compensation-leave/holiday-work/claims?hmonth=all&hemp=23&hclaim=701",
+    expect(must("ot1-claim-link-E23-2026-10-08").getAttribute("aria-label")).toBe(
+      "Claim #701 (Claim pending, raised by the employee): open it in the Claims list",
     );
-    // only a claimable row has a Claim button and a tick box
-    expect(q("ot1-claim-E22-2026-10-06")).not.toBeNull();
-    expect(q("ot1-claim-E23-2026-10-08")).toBeNull();
-    expect(q("ot1-select-E23-2026-10-08")).toBeNull();
-    expect(q("ot1-select-E21-2026-10-01")).toBeNull();
-    // the description says it is no longer automatic, and from when
-    expect(text(q("ot-type1"))).toContain("From 5 Oct 2026 an allowance is given only after a claim");
-    // the tile counts what can be claimed and what is with the HOD
+    const card = must("ot-type1");
+    expect(card.querySelectorAll('button[role="checkbox"]')).toHaveLength(0);
+    expect(card.querySelectorAll('[data-testid^="ot1-assign-E"]')).toHaveLength(0);
+    expect(q("ot1-claim")).toBeNull();
+    // the tile still counts what can be claimed and what is with the HOD
     expect(text(q("ot-kpi-earned"))).toContain("2 claimable · 1 with the HOD");
   });
 
-  it("filters by status, keeps it in the address, and Reset clears it", async () => {
+  it("filters by the claim workflow's statuses, keeps it in the address, and Reset clears it", async () => {
     await open(T1);
     pickOption(must("ot1-status"), "Claimable");
     expect(params().ot1status).toBe("claimable");
@@ -251,86 +247,13 @@ describe("Type 1 under the claim workflow", () => {
     expect(document.body.querySelectorAll('[data-testid^="ot-type1-row-"]')).toHaveLength(5);
   });
 
-  it("claims one allowance for the employee: a reason first, then the request, then it waits for the HOD", async () => {
-    await open(T1);
-    click(must("ot1-claim-E22-2026-10-06"));
-    await waitFor(() => !!q("claim-dialog"), "the Claim dialog");
-    expect(text(q("claim-dialog"))).toContain("next working day after the OT date");
-    expect(text(q("claim-row-E22-2026-10-06"))).toContain("30 min");
-    // no reason: nothing is sent, and the dialog says why
-    click(must("claim-submit"));
-    await settle();
-    expect(bodiesOf(world, "POST", CLAIMS)).toEqual([]);
-    expect(text(q("claim-dialog"))).toContain("Give a reason");
-    typeInto(reason(), "Stock count after the shift");
-    click(must("claim-submit"));
-    await waitFor(() => bodiesOf(world, "POST", CLAIMS).length === 1, "the request");
-    expect(bodiesOf(world, "POST", CLAIMS)[0]).toEqual({
-      kind: "ot_allowance",
-      date: "2026-10-06",
-      reason: "Stock count after the shift",
-      items: [{ employeeId: 22, overtimeRecordId: 22 }],
-    });
-    await waitFor(() => !q("claim-dialog"), "the dialog to close");
-    expect(h.toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Sent 1 claim to the Department Head" }));
-    await waitFor(() => text(status("E22-2026-10-06")) === "Claim pending", "the row to read Claim pending");
-    expect(must("ot-type1-claim-E22-2026-10-06").querySelector("a")!.getAttribute("href")).toContain("hclaim=900");
-    expect(q("ot1-claim-E22-2026-10-06")).toBeNull();
-  });
-
-  it("claims several at once, one request per OT date, and keeps a date the server refuses with its reason", async () => {
-    world.on.set(`POST ${CLAIMS}`, (call) => {
-      const body = call.body as { date: string };
-      if (body.date === "2026-10-09") {
-        return apiError(409, { error: "Vel Murugan has no Department Head to approve it.", code: "no_hod" });
-      }
-      return acceptClaims(call);
-    });
-    await open(T1);
-    click(must("ot1-select-all"));
-    expect(text(q("ot1-selected"))).toBe("2 selected");
-    click(must("ot1-claim"));
-    await waitFor(() => !!q("claim-dialog"), "the Claim dialog");
-    typeInto(reason(), "Month-end audit");
-    click(must("claim-submit"));
-    await waitFor(() => !!q("claim-problem-E25-2026-10-09"), "the refusal");
-    expect(bodiesOf(world, "POST", CLAIMS).map((b) => b.date)).toEqual(["2026-10-06", "2026-10-09"]);
-    expect(text(q("claim-problem-E25-2026-10-09"))).toBe("Vel Murugan has no Department Head to approve it.");
-    expect(text(q("claim-error"))).toContain("no Department Head");
-    // the claimed one left the dialog; the refused one stays
-    expect(q("claim-row-E22-2026-10-06")).toBeNull();
-    expect(h.toast).toHaveBeenCalledWith(
-      expect.objectContaining({ title: "Sent 1; 1 could not be claimed", variant: "destructive" }),
-    );
-  });
-
-  it("pauses claiming while Type 1 is switched off, with the reason on the buttons", async () => {
-    world.otConfig.allowanceEnabled = false;
-    await open(T1);
-    expect(button("ot1-claim-E22-2026-10-06").disabled).toBe(true);
-    expect(button("ot1-claim-E22-2026-10-06").title).toMatch(/Type 1 .* switched off in Settings → Compensation/);
-    expect(must("ot1-pause").querySelector("a")!.getAttribute("href")).toBe(
-      "/hr/settings?tab=compensation#allowance-enabled",
-    );
-  });
-
-  it("locks claiming for a View Only role and leaves the filters alone", async () => {
-    await open(T1);
-    click(must("ot1-select-E22-2026-10-06"));
-    lockMutatingControls(document.body);
-    await settle();
-    expect(button("ot1-claim").disabled).toBe(true);
-    expect(button("ot1-claim-E22-2026-10-06").disabled).toBe(true);
-    expect((must("ot1-status") as HTMLButtonElement).disabled).toBe(false);
-  });
-
-  it("explains the workflow and the date it started under How it is worked out", async () => {
+  it("explains placing on a chosen day, and the date the old rule stopped, under How it is worked out", async () => {
     await open(T1_HOW);
     const how = text(q("ot-type1-how"));
-    expect(how).toContain("Claimed.");
-    expect(how).toContain("Approved by the Department Head.");
-    expect(how).toContain("Applied to the next working day after the OT date.");
-    expect(text(q("ot1-how-before"))).toContain("This applies from 5 Oct 2026");
+    expect(how).toContain("Available.");
+    expect(how).toContain("Placed on a chosen day.");
+    expect(how).toContain("On that day the on-time limit moves by its minutes.");
+    expect(text(q("ot1-how-before"))).toContain("Allowances earned before 5 Oct 2026 were automatic");
   });
 });
 
@@ -345,28 +268,18 @@ describe("Claim for employee needs Edit on Leave > Holiday work > Claims", () =>
     };
   };
 
-  it("greys out Type 1's Claim buttons, naming the right, for a role that may only view Claims", async () => {
-    viewClaimsOnly();
-    await open(T1);
-    click(must("ot1-select-E22-2026-10-06"));
-    expect(button("ot1-claim").disabled).toBe(true);
-    expect(button("ot1-claim").title).toBe(NEEDS);
-    expect(button("ot1-claim-E22-2026-10-06").disabled).toBe(true);
-    expect(button("ot1-claim-E22-2026-10-06").title).toBe(NEEDS);
-    click(must("ot1-claim-E22-2026-10-06"));
-    await settle();
-    expect(q("claim-dialog")).toBeNull();
-  });
-
-  it("greys out Type 2's Claim buttons the same way, and leaves Pay to HR's own right", async () => {
+  it("greys out Type 2's Claim buttons, naming the right, and leaves Pay to HR's own right", async () => {
     viewClaimsOnly();
     await open(T2);
     click(must("ot2-select-E32-2026-10-09"));
     expect(button("ot2-claim").disabled).toBe(true);
     expect(button("ot2-claim").title).toBe(NEEDS);
     expect(button("ot2-claim-E32-2026-10-09").disabled).toBe(true);
-    expect(button("ot2-claim-E32-2026-10-09").title).toBe(NEEDS);
+    expect(button("ot2-claim-E32-2026-10-09").getAttribute("aria-label")).toBe(NEEDS);
     expect(button("ot2-assign").disabled).toBe(false);
+    click(must("ot2-claim-E32-2026-10-09"));
+    await settle();
+    expect(q("claim-dialog")).toBeNull();
   });
 
   it("keeps them for a role with Edit on Claims (set on the key itself or inherited)", async () => {
@@ -379,12 +292,12 @@ describe("Claim for employee needs Edit on Leave > Holiday work > Claims", () =>
         "compensation.leave.holiday_work.claims": "edit",
       },
     };
-    await open(T1);
-    expect(button("ot1-claim-E22-2026-10-06").disabled).toBe(false);
+    await open(T2);
+    expect(button("ot2-claim-E32-2026-10-09").disabled).toBe(false);
     unmountPage();
     h.user.current = { role: "hr", employeeId: null, permissions: { compensation: "edit" } };
-    await open(T1);
-    expect(button("ot1-claim-E22-2026-10-06").disabled).toBe(false);
+    await open(T2);
+    expect(button("ot2-claim-E32-2026-10-09").disabled).toBe(false);
   });
 });
 

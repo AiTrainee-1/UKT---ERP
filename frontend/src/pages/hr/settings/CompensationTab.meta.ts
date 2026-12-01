@@ -3,6 +3,7 @@ import type { SettingMeta } from "./kit/catalog";
 /** Section headings, so the blocks and this list cannot drift apart. */
 export const COMPENSATION_SECTIONS = {
   claims: "How compensation is claimed",
+  expiry: "Claim window & expiry",
   type1: "OT Detection - Type 1: next-day late-in allowance",
   type2: "OT Detection - Type 2: shift-based compensation",
   windows: "Compensation Leave - A. Company-announced late-in / early-out",
@@ -39,6 +40,98 @@ const BLOCKS: Omit<SettingMeta, "tab">[] = [
     purpose:
       "The day the claim workflow started. From it, Type 1 allowances, Type 2 credits and birthday credits are given only after an approved claim, and staff OT is counted in quarters of the shift. Days before it keep the old rules, even when worked out again.",
     keywords: ["claims from", "effective date", "start date", "old rules", "history", "claim"],
+  },
+  // ── Claim window & expiry (owner brief 2026-12-01) ──
+  {
+    id: "expiry-enabled",
+    section: S.expiry,
+    title: "Automatic expiry",
+    purpose:
+      "When on, compensation can be requested and used only inside its claim window. What is not requested by the end of its window expires automatically every night; a credit in the balance is taken out with an 'Expired' entry.",
+    keywords: ["expiry", "expire", "expired", "lapse", "claim window", "deadline", "use by", "switch"],
+  },
+  {
+    id: "expiry-validity",
+    section: S.expiry,
+    title: "Claim validity period",
+    purpose:
+      "How long compensation can be claimed after the day it was earned: by the claim deadline after the month it was earned (the owner's rule), or within a number of days after that day. Either way it is used on a day of the earned month.",
+    keywords: ["validity", "valid", "period", "month", "days", "window", "use by", "deadline", "expiry"],
+  },
+  {
+    id: "expiry-claim-until",
+    section: S.expiry,
+    title: "Claim deadline",
+    purpose:
+      "Compensation earned in a month can be requested until this day of the next month (8 by default: the 8th), and it is used on a day of the month it was earned. 0 = it must be requested by the end of the month it was earned in. After the deadline it expires.",
+    keywords: ["claim deadline", "claim by", "deadline", "8th", "next month", "request until", "expiry", "0"],
+  },
+  {
+    id: "expiry-carry",
+    section: S.expiry,
+    title: "Month-end carry-forward",
+    purpose:
+      "With the month rule, compensation is used on a day of the month it was earned. When on, something earned on one of the last days of a month can also be used on the first days of the next month. Off by default.",
+    keywords: ["carry forward", "month end", "month-end", "grace", "next month", "29", "30", "31", "expiry"],
+  },
+  {
+    id: "expiry-carry-from",
+    section: S.expiry,
+    title: "Month-end = earned on or after day",
+    purpose:
+      "The day of the month from which an earning counts as a month-end one and carries into the next month. With 29, something earned on the 29th, 30th or 31st carries forward; a February without that day never does.",
+    keywords: ["month end", "day", "29", "carry forward", "from day", "expiry"],
+  },
+  {
+    id: "expiry-carry-until",
+    section: S.expiry,
+    title: "Usable until day of the next month",
+    purpose:
+      "With the carry-forward on, how far into the next month a month-end earning can be used: up to and including this day. With 2, compensation earned on 30 Nov can also be used on 1 and 2 Dec.",
+    keywords: ["carry forward", "next month", "until", "2nd", "grace", "deadline", "expiry"],
+  },
+  {
+    id: "expiry-use-day",
+    section: S.expiry,
+    title: "The day it is used on must be inside the window too",
+    purpose:
+      "When on, the day the compensation is used on (the late day an OT allowance covers, the day an OT shift, Sunday or holiday credit is placed on, the day off taken from the balance) must also fall inside its window. Off: only the request date is checked.",
+    keywords: ["used day", "use day", "placed", "day off", "calendar", "window", "expiry"],
+  },
+  {
+    id: "expiry-pending",
+    section: S.expiry,
+    title: "Requests sent in time stay valid until decided",
+    purpose:
+      "When on, a request sent inside the window and still waiting for the Department Head or HR when the window ends stays valid; it can still be approved afterwards (a rejection then returns nothing). Off: the nightly job cancels it, with a note.",
+    keywords: ["pending", "waiting", "request", "hod", "approval", "after window", "cancel", "expiry"],
+  },
+  {
+    id: "expiry-types",
+    section: S.expiry,
+    title: "Applies to",
+    purpose:
+      "The kinds of compensation that expire: OT allowance (Type 1), OT shift (Type 2), Sunday / holiday work, and every credit in the compensation balance (each by its own earned day). Birthday Compensation keeps its own rule, the birthday month.",
+    keywords: [
+      "type 1",
+      "type 2",
+      "ot allowance",
+      "ot shift",
+      "sunday",
+      "holiday",
+      "balance",
+      "credit",
+      "kinds",
+      "expiry",
+    ],
+  },
+  {
+    id: "expiry-applies-from",
+    section: S.expiry,
+    title: "Applies to compensation earned from",
+    purpose:
+      "Only compensation earned on or after this date can expire; anything earned before it never does. Leave it empty to apply the rule to everything, whenever it was earned.",
+    keywords: ["applies from", "earned from", "start date", "old compensation", "history", "expiry"],
   },
   {
     id: "allowance-enabled",

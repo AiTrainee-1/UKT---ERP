@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Loader2, Table2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
+  keyCategoriesOf,
   usePreviewSharedEndpoint,
   type SharedDataset,
   type SharedEndpoint,
@@ -10,6 +11,12 @@ import {
 import { saveErrorText } from "../payroll/form";
 import { FilterValueBox } from "./LockedFilters";
 import { Notice, ScrollTable, TD, TH } from "./ui";
+
+const PREVIEW_AS: Record<SharedKeyCategory, string> = {
+  staff: "A Staff key (staff employees only)",
+  production: "A Production key (production employees only)",
+  contract: "A Contract workers key (the contract headcount only)",
+};
 
 function cell(value: unknown): string {
   if (value === null || value === undefined) return "-";
@@ -82,8 +89,11 @@ export function PreviewPanel({
           data-testid="preview-category"
         >
           <option value="">The endpoint as saved (no key limit)</option>
-          <option value="staff">A Staff key (staff employees only)</option>
-          <option value="production">A Production key (production employees only)</option>
+          {keyCategoriesOf(dataset).map((c) => (
+            <option key={c} value={c}>
+              {PREVIEW_AS[c]}
+            </option>
+          ))}
         </select>
         <p className="text-xs text-slate-500">
           A key only ever reads the category it was made for. Pick one to see exactly what that key would receive.

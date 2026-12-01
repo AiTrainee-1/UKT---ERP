@@ -386,8 +386,8 @@ export default function OtpTab({ access, go }: { access: WaAccess; go: (tab: WaT
                 Employee code and password sign-in is <b className={VALUE_TINT.good}>always ON</b>.
               </p>
               <p className="mt-1 text-xs text-muted-foreground">
-                It is the default way to sign in to the mobile app. Sign-in codes by WhatsApp and SMS are offered next to
-                it as extra options; one that is switched off shows as locked in the app.
+                It is the default way to sign in to the mobile app. Sign-in codes by WhatsApp and SMS are offered next
+                to it as extra options; one that is switched off shows as locked in the app.
               </p>
             </div>
             <Switch

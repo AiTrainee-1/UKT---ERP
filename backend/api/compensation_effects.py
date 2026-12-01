@@ -5,7 +5,8 @@ What a compensation claim does to attendance, and the attendance-side rules the 
                                      ot_allowance approved -> re-derive the stored day of the next working day after the
                                        OT date (the allowance now applies to it, exactly like the old automatic allowance;
                                        compensation_engine reads the approved claim), unless that day is in the future
-                                       (it is judged when it comes), set by hand, or in a locked / Payroll Done month
+                                       (it is judged when it comes), set by hand, or in a locked / Payroll Done month;
+                                       an allowance placed on a chosen date (use_date, OT claims v2 2026-11-30): that day
                                      use_balance approved  -> relax the used date (compensation_apply.apply_relaxation; the
                                        ledger debit BE-1 wrote is what the engine tops the day up from)
                                      holiday_work / ot_shift / birthday / a rejection -> nothing (a balance credit only)
@@ -119,7 +120,8 @@ def _apply_allowance(claim: HolidayWorkClaim) -> None:
     from .models import PayrollSettings
 
     emp = claim.employee
-    day = next_working_day(emp, claim.work_date)
+    # placed on a chosen date (OT claims v2, 2026-11-30): that day; else the legacy next working day
+    day = claim.use_date or next_working_day(emp, claim.work_date)
     if day is None or day > ist_today() or month_locked(day):
         return
     compute_range_records(emp, day, day, PayrollSettings.get())
@@ -166,6 +168,11 @@ def _allowance_problem(claim: HolidayWorkClaim) -> str | None:
     from .clock import ist_today
     from .models import AttendanceDayRecord
 
+    if claim.use_date is not None:
+        # placed on a chosen date (OT claims v2, 2026-11-30): the calendar's own rule for that day, the claim left out
+        from .ot_claims import allowance_approval_problem
+
+        return allowance_approval_problem(claim)
     emp = claim.employee
     day = next_working_day(emp, claim.work_date)
     if day is None:

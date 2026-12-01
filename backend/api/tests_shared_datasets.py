@@ -91,6 +91,7 @@ class CatalogTests(SimpleTestCase):
                 "leave-requests",
                 "holidays",
                 "payroll-summary",
+                "contract_headcount",
             },
         )
 
@@ -154,7 +155,7 @@ class CatalogTests(SimpleTestCase):
                     self.assertIsInstance(f.sample, kinds[f.type], f"{ds.key}.{f.key}")
 
     def test_every_column_is_a_real_column_and_none_is_a_known_secret(self):
-        for ds in sd.DATASETS.values():
+        for ds in sd.employee_datasets().values():  # contract_headcount is computed: tests_contract_workforce
             model = ds.base().model
             for f in ds.fields:
                 for column in f.columns:
@@ -165,7 +166,7 @@ class CatalogTests(SimpleTestCase):
 
     def test_hr_user_models_are_never_reachable(self):
         hr_models = {"HRUser", "Role", "LoginSession", "AuditLog", "HrLoginAttempt"}
-        for ds in sd.DATASETS.values():
+        for ds in sd.employee_datasets().values():  # contract_headcount is computed: tests_contract_workforce
             model = ds.base().model
             self.assertNotIn(model.__name__, hr_models)
             for f in ds.fields:
@@ -244,8 +245,9 @@ class CatalogTests(SimpleTestCase):
             for flt in d["filters"]:
                 self.assertEqual(set(flt), {"key", "label", "type", "required", "description", "values", "default"})
         self.assertEqual(set(body["sensitivityLevels"]), {"basic", "personal", "financial"})
+        scopes = {"holidays": "neutral", "contract_headcount": "contract"}
         for d in body["datasets"]:
-            self.assertEqual(d["categoryScope"], "neutral" if d["key"] == "holidays" else "employee", d["key"])
+            self.assertEqual(d["categoryScope"], scopes.get(d["key"], "employee"), d["key"])
 
     def test_sensitivity_of_the_spec_fields(self):
         emp = sd.field_map(sd.EMPLOYEES)
@@ -610,7 +612,7 @@ class Seeded(TestCase):
 
 class GetterTests(Seeded):
     def test_every_dataset_returns_exactly_the_declared_fields_and_no_canary(self):
-        for ds in sd.DATASETS.values():
+        for ds in sd.employee_datasets().values():  # contract_headcount is computed: tests_contract_workforce
             with self.subTest(dataset=ds.key):
                 rows = self.rows(ds, self.full_filters(ds), {"status": "all"} if ds.key == "employees" else None)
                 self.assertTrue(rows, ds.key)
@@ -643,7 +645,7 @@ class GetterTests(Seeded):
                     self._s.add("__".join(path))
                 return value
 
-        for ds in sd.DATASETS.values():
+        for ds in sd.employee_datasets().values():  # contract_headcount is computed: tests_contract_workforce
             fields = [f.key for f in ds.fields]
             values = sd.parse_filters(ds, self.full_filters(ds), {"status": "all"} if ds.key == "employees" else {})
             objs = list(sd.build_queryset(ds, values, fields))
@@ -668,7 +670,7 @@ class GetterTests(Seeded):
             "datetime": (str, type(None)),
             "time": (str, type(None)),
         }
-        for ds in sd.DATASETS.values():
+        for ds in sd.employee_datasets().values():  # contract_headcount is computed: tests_contract_workforce
             rows = self.rows(ds, self.full_filters(ds), {"status": "all"} if ds.key == "employees" else None)
             for f in ds.fields:
                 for row in rows:
@@ -759,7 +761,7 @@ class GetterTests(Seeded):
             "notes",
             "initial_salary",
         ]
-        for ds in sd.DATASETS.values():
+        for ds in sd.employee_datasets().values():  # contract_headcount is computed: tests_contract_workforce
             fields = [f.key for f in ds.fields]
             values = sd.parse_filters(ds, self.full_filters(ds), {})
             sql = str(sd.build_queryset(ds, values, fields).query)
@@ -833,13 +835,13 @@ class QueryCountTests(Seeded):
 
     def test_a_page_costs_the_same_number_of_queries_for_one_row_and_for_sixty(self):
         before = {}
-        for ds in sd.DATASETS.values():
+        for ds in sd.employee_datasets().values():  # contract_headcount is computed: tests_contract_workforce
             fields = [f.key for f in ds.fields]
             q, rows = self.count_queries(ds, fields)
             self.assertGreaterEqual(rows, 1, ds.key)
             before[ds.key] = (q, rows)
         self.grow(60)
-        for ds in sd.DATASETS.values():
+        for ds in sd.employee_datasets().values():  # contract_headcount is computed: tests_contract_workforce
             fields = [f.key for f in ds.fields]
             q, rows = self.count_queries(ds, fields)
             self.assertGreaterEqual(rows, 30, ds.key)
@@ -943,7 +945,7 @@ class FilterSemanticsTests(Seeded):
         self.assertNotIn(self.CANARY, repr(self.rows(sd.BRANCHES)) + repr(self.rows(sd.DEPARTMENTS)))
 
     def test_ordering_is_deterministic_with_ties(self):
-        for ds in sd.DATASETS.values():
+        for ds in sd.employee_datasets().values():  # contract_headcount is computed: tests_contract_workforce
             self.assertTrue(ds.ordering[-1] in ("id", "-id"), f"{ds.key} has a unique tie-breaker")
 
 

@@ -3,7 +3,7 @@ import { act } from "react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ApprovalProgress } from "@/lib/approval-workflow";
 import { lockMutatingControls } from "@/lib/view-only-lock";
-import { claim, ot, placementCalendar, placementSource } from "../fixtures";
+import { claim, placementCalendar, placementSource } from "../fixtures";
 import {
   apiError,
   bodiesOf,
@@ -336,71 +336,8 @@ describe("Choose date on a day off worked (Raise a claim)", () => {
   });
 });
 
-describe("Choose date on a Type 2 OT record (OT Detection)", () => {
-  it("is offered next to Claim where the record can be claimed, and asks for the record as the source", async () => {
-    world.ot = [
-      ot(41, {
-        employeeId: 21,
-        employeeCode: "E21",
-        employeeName: "Fara Khan",
-        date: "2026-10-09",
-        otType: "shift",
-        lastPunchOut: "21:30",
-        otMinutes: 240,
-        allowanceMinutes: 0,
-        suggestedShifts: 0.5,
-        creditShifts: 0.5,
-        creditRule: "quarters",
-        status: "detected",
-        statusLabel: "Detected",
-        allowanceUsed: null,
-        canAssign: true,
-        claimable: true,
-        claim: null,
-      }),
-      ot(42, {
-        employeeId: 22,
-        employeeCode: "E22",
-        employeeName: "Gopal Das",
-        date: "2026-10-10",
-        otType: "shift",
-        otMinutes: 240,
-        allowanceMinutes: 0,
-        creditShifts: 0.5,
-        creditRule: "quarters",
-        status: "detected",
-        statusLabel: "Detected",
-        allowanceUsed: null,
-        canAssign: true,
-        claimable: false,
-        claim: null,
-      }),
-    ];
-    mountPage("/hr/compensation/ot-detection/type-2/waiting");
-    await waitFor(() => !!q("ot-type2-table"), "the Type 2 records");
-    expect(q("ot2-claim-E21-2026-10-09")).not.toBeNull();
-    expect(q("ot2-place-E22-2026-10-10")).toBeNull();
-    // one line: Claim and Choose date side by side
-    expect(must("ot2-place-E21-2026-10-09").parentElement).toBe(must("ot2-claim-E21-2026-10-09").parentElement);
-    expect(button("ot2-place-E21-2026-10-09").title).toContain("send it to the Department Head, then HR");
-    click(must("ot2-place-E21-2026-10-09"));
-    await waitFor(() => !!q("pc-calendar"), "the calendar");
-    expect(calendarAsks()).toEqual([{ employeeId: "21", source: "overtime:41" }]);
-    expect(text(q("pc-title"))).toBe("Shift compensation for Fara Khan");
-    expect(text(q("pc-source-figures"))).toBe("Total 0.50 · placed 0.00 · left 0.50");
-    expect(q("pc-credit")).toBeNull();
-    click(must("pc-day-2026-10-15"));
-    expect(must("pc-amount-0.50").getAttribute("aria-checked")).toBe("true");
-    click(must("pc-send"));
-    await waitFor(() => bodiesOf(world, "POST", PLACE).length === 1, "the request");
-    expect(bodiesOf(world, "POST", PLACE)[0]).toEqual({
-      employeeId: 21,
-      source: { type: "overtime", id: 41 },
-      useDate: "2026-10-15",
-      shifts: 0.5,
-    });
-  });
-});
+// "Choose date" on a Type 2 OT record (OT Detection) no longer places through this dialog: since 2026-11-30 HR assigns
+// the whole shift value at once (OtAssignDialog, covered by ot/OtAssign.render.test.tsx).
 
 const twoSteps = (hrTurn: boolean): ApprovalProgress => ({
   workflow: "compensation_placement",

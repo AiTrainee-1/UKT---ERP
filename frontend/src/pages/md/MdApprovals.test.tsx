@@ -3,6 +3,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 const { toast } = vi.hoisted(() => ({ toast: vi.fn() }));
 vi.mock("@/hooks/use-toast", () => ({ toast, useToast: () => ({ toast }) }));
 
+import { OT_SHIFT_DETAIL } from "@/components/compensation-detail/fixtures";
 import MdLayout from "@/components/md/MdLayout";
 import { preloadMdShell } from "@/components/md/shell/loader";
 import { HODS, PENDING, hod, item } from "./approvals/fixtures";
@@ -363,6 +364,49 @@ describe("HOD Approvals", () => {
     expect(sheet?.textContent).toContain("Request date");
     expect(sheet?.textContent).toContain("Submitted at");
     expect(sheet?.querySelector('[data-testid="md-approval-details-reason"]')?.textContent).toBe("Moving away");
+  });
+
+  it("a compensation request with its full details: the day earned on the card, everything in Details", async () => {
+    const comp = item({
+      key: "holiday_work-61",
+      kind: "holiday_work",
+      kindLabel: "Compensation",
+      group: "other",
+      id: 61,
+      title: "OT shift compensation",
+      detail: "0.50 shift",
+      requested: { from: "2026-12-03", to: null, note: null, label: "Day off on" },
+      reason: "Stock count after the shift",
+      compDetail: OT_SHIFT_DETAIL,
+    });
+    page = await renderMdPage(
+      MdApprovals,
+      data({ "/api/md/approvals/hods/5": { ...PENDING, items: [comp, ...PENDING.items] } }),
+      { path: "/md/approvals/5" },
+    );
+    const card = byTestId(page, "md-approval-holiday_work-61")!;
+    expect(card.querySelector('[data-testid="md-approval-comp-summary"]')?.textContent).toBe(
+      "Earned: OT on Mon 16 Nov 2026 · 0.50 shift",
+    );
+    // any other request has no such line
+    expect(
+      byTestId(page, "md-approval-leave-14")?.querySelector('[data-testid="md-approval-comp-summary"]'),
+    ).toBeNull();
+    await page.click('[data-testid="md-approval-holiday_work-61"] [data-testid="md-approval-details"]');
+    const sheet = document.body.querySelector('[data-testid="md-approval-details-sheet"]')!;
+    const panel = sheet.querySelector('[data-testid="md-approval-comp-detail"]')!;
+    expect(panel.querySelector('[data-testid="md-approval-comp-detail-type"]')?.textContent).toBe(
+      "OT shift compensation (Type 2)",
+    );
+    expect(panel.querySelector('[data-testid="md-approval-comp-detail-why"]')?.textContent).toContain(
+      "2 h 40 min past the shift end",
+    );
+    expect(panel.querySelectorAll('[data-testid="md-approval-comp-detail-earned-day-punches"] li')).toHaveLength(3);
+    expect(panel.querySelector('[data-testid="md-approval-comp-detail-trail-1"]')?.textContent).toContain("Suresh Raj");
+    // the employee stays; the general facts are not drawn twice
+    expect(sheet.textContent).toContain("Surya M");
+    expect(sheet.querySelector('[data-testid="md-approval-details-reason"]')).toBeNull();
+    expect(sheet.querySelector('[data-testid="md-approval-details-steps"]')).toBeNull();
   });
 
   it("a rejected request shows who rejected it and the reason", async () => {

@@ -4,8 +4,9 @@ import { EmptyNote, KpiTile, SkeletonKpis } from "@/components/payroll/kit/parts
 import { FilterSelect, LoadError, ResetButton, SearchField } from "@/components/payroll/panels/issues/panel-kit";
 import { errorDetail } from "@/components/payroll/panels/issues/lists";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { canApprove, useAuth } from "@/contexts/AuthContext";
 import { useDraft } from "@/hooks/use-debounced";
-import { useCompensationConfig, useOvertimeList } from "@/lib/api-client/custom-hooks";
+import { useCompensationConfig, useOvertimeList, type OtItemType } from "@/lib/api-client/custom-hooks";
 import { VIEW_SAFE_ATTR } from "@/lib/view-only-lock";
 import { formatDuration } from "@/pages/hr/settings/compensation/time";
 import { SubtabBar } from "@/components/ui/subtab-nav";
@@ -27,6 +28,7 @@ import { SwitchOffNotice } from "../ui";
 import { LegacySection } from "./LegacySection";
 import { Type1How, Type1Section } from "./Type1Section";
 import { Type2Section, type Type2View } from "./Type2Section";
+import { otAssignPause } from "./ot-assign-logic";
 import {
   assignModes,
   claimPause,
@@ -35,6 +37,7 @@ import {
   filterType1,
   groupOt,
   isType1Filter,
+  isV2Row,
   otDepartments,
   otKpis,
   type2Pause,
@@ -79,9 +82,19 @@ export default function OtTab({
   // with the quarters rule on, the threshold decides only the days before the claims date (and days with the rule off)
   const quarterRule = rules.data?.shift?.quarterRule === true;
   const claimsFromText = claimsFrom ? dateShort(claimsFrom) : (rules.data?.claims?.fromText ?? null);
+  // OT claims on a chosen date (2026-11-30): from this day a Type 1 allowance / a Type 2 value is placed on a chosen day
+  // (the list's rows carry it, the Compensation settings say it under claims)
+  const otClaimsFrom = claimsFromOf(
+    config?.otClaimsFrom,
+    rows.find((r) => r.otClaimsFrom)?.otClaimsFrom,
+    rules.data?.claims?.otClaimsFrom,
+    rules.data?.otClaimsFrom,
+  );
 
   const groups = useMemo(() => groupOt(rows), [rows]);
   const kpis = useMemo(() => otKpis(rows, claimsFrom), [rows, claimsFrom]);
+  // the server sends Type 1 standings (available / waiting for the HOD / used / automatic)
+  const v2 = otClaimsFrom !== null || groups.allowance.some(isV2Row);
   // The box shows every letter; the address (and the lists filtered from it) changes once typing pauses, so the page is
   // not re-rendered per keystroke.
   const [searchDraft, setSearchDraft] = useDraft(url.otq, (otq) => setUrl({ otq }));
@@ -100,8 +113,11 @@ export default function OtTab({
   const pause = type2Pause(config, featuresOff);
   // "Claim for employee" needs Edit on Leave > Holiday work > Claims (the server's POST /compensation/claims checks it)
   const claimRight = useClaimRight();
-  const pause1 = claimPause(config, featuresOff, 1, claimRight.reason);
   const pause2 = claimPause(config, featuresOff, 2, claimRight.reason);
+  // HR's assignment on a date applies at once, so it is an approval of its own (compensation_ot, as Type 2's Assign)
+  const { user } = useAuth();
+  const mayApprove = canApprove(user, "compensation_ot");
+  const pauseFor = (type: OtItemType) => otAssignPause(config, featuresOff, type, mayApprove);
   const loading = query.isLoading;
   const masterOn = !featuresOff && config?.masterEnabled !== false;
   const filtersOn = (url.otq ? 1 : 0) + (url.otdept ? 1 : 0) + (sub === "type-1" && type1Status !== "all" ? 1 : 0);
@@ -195,9 +211,9 @@ export default function OtTab({
                 value={kpis.allowanceEarned}
                 sub={`${minutesText(kpis.allowanceMinutes)} allowed in all${
                   kpis.allowanceClaimable + kpis.allowanceClaimPending > 0
-                    ? ` · ${kpis.allowanceClaimable} claimable · ${kpis.allowanceClaimPending} with the HOD`
+                    ? ` · ${kpis.allowanceClaimable} ${kpis.allowanceV2 ? "available" : "claimable"} · ${kpis.allowanceClaimPending} with the HOD`
                     : ""
-                }`}
+                }${(kpis.allowanceExpired ?? 0) > 0 ? ` · ${kpis.allowanceExpired} expired` : ""}`}
                 icon={Moon}
                 tone="bg-slate-100 text-slate-800"
               />
@@ -270,7 +286,7 @@ export default function OtTab({
                 ])}
               >
                 {nested === "how" ? (
-                  <Type1How claimsFrom={claimsFrom} />
+                  <Type1How claimsFrom={claimsFrom} otClaimsFrom={otClaimsFrom} />
                 ) : (
                   <Type1Section
                     rows={allowance}
@@ -278,7 +294,9 @@ export default function OtTab({
                     loading={loading}
                     off={config?.allowanceEnabled === false}
                     claimsFrom={claimsFrom}
-                    pause={pause1}
+                    otClaimsFrom={otClaimsFrom}
+                    v2={v2}
+                    pauseFor={pauseFor}
                     status={type1Status}
                     onStatus={(v) => setUrl({ ot1status: v })}
                   />
@@ -340,6 +358,7 @@ export default function OtTab({
                   onHistoryStatus={(v) => setUrl({ otstatus: v })}
                   claimsFrom={claimsFrom}
                   claimPause={pause2}
+                  pauseFor={pauseFor}
                 />
               </NestedTabs>
             </>
@@ -370,8 +389,9 @@ export default function OtTab({
               {quarterRule
                 ? `, used only for days before ${claimsFromText ?? "the claims date"} or with the quarters rule off; from then Type 2 starts at a quarter of the employee's shift`
                 : ""}
-              .{claimsFrom ? ` Claims apply from ${dateShort(claimsFrom)}; earlier days keep the old rules.` : ""} Staff
-              only: production employees are never listed.
+              .{claimsFrom ? ` Claims apply from ${dateShort(claimsFrom)}; earlier days keep the old rules.` : ""}
+              {otClaimsFrom ? ` OT is placed on a chosen day from ${dateShort(otClaimsFrom)}.` : ""} Staff only:
+              production employees are never listed.
             </p>
           )}
         </>

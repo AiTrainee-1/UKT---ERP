@@ -113,6 +113,13 @@ export type OvertimeClaim = {
   raisedByRole: string;
   /** The Department Head who decides it (optional: a newer backend may send it). */
   hodName?: string | null;
+  // ── OT claims on a chosen date (2026-11-30): additive, an older backend sends none ──
+  /** "hod" = waiting for the Department Head, "hr" = waiting for HR (a Type 2 claim); null once decided. */
+  stage?: "hod" | "hr" | null;
+  /** The day the claim places the allowance / the shift value on. */
+  useDate?: string | null;
+  /** ot_shift: the shifts placed on `useDate` (the whole value). */
+  useShifts?: number | null;
 };
 
 export type OvertimeRow = {
@@ -175,6 +182,35 @@ export type OvertimeRow = {
   appliesOn?: string | null;
   /** Type 2: the working shift the credit is measured against, in minutes (end - start - lunch). Optional. */
   shiftMinutes?: number | null;
+  // ── OT claims on a chosen date (2026-11-30, Type 1 rows): additive, an older backend sends none ──
+  /**
+   * Type 1: where the allowance stands as a balance item: available | pending (the Department Head decides) | used
+   * (placed on `useDate`) | auto (before the OT claims date: the old automatic rule). A rejected claim is available again.
+   */
+  claimStatus?: string | null;
+  /** The server's words for `claimStatus` ("Used on 3 Dec 2026"). */
+  claimStatusLabel?: string | null;
+  /** The day the allowance is placed on (a pending or used claim). */
+  useDate?: string | null;
+  claimId?: number | null;
+  /** "hod" | "hr" while the claim waits; null otherwise. */
+  stage?: "hod" | "hr" | null;
+  /** HR can assign it on a date now (POST compensation/ot/assign, applies at once): an available item of an active staff
+   *  employee with its type switched on. */
+  canAssignDate?: boolean;
+  /** The OT claims date (the same on every row). */
+  otClaimsFrom?: string | null;
+  // ── the claim window (2026-12-01): additive ──
+  /** The last day it can be requested / used (YYYY-MM-DD); null = never expires. `claimStatus` "expired" once passed. */
+  expiresOn?: string | null;
+  /** The first day it may be used on; null = any day. */
+  usableFrom?: string | null;
+  /** The claim deadline (2026-12-02): the same day as `expiresOn`. */
+  claimBy?: string | null;
+  /** The last day it may be used on (the end of the earned month, or the carry-forward's day). */
+  usableUntil?: string | null;
+  /** The server's "Claim by 8 Dec (for a November day)". */
+  expiryLabel?: string | null;
 };
 
 /** What the OT list says is switched on (the server's own reading of the master switch and the Settings -> Compensation tab). */
@@ -187,6 +223,8 @@ export type OvertimeConfig = {
   shiftMinExtraMinutes: number;
   /** The claim workflow's start date (YYYY-MM-DD): optional, the page also reads it from the Compensation settings. */
   claimsFrom?: string | null;
+  /** From this day (1 Nov 2026) OT is placed on a chosen date and Type 1 is no longer automatic. Optional. */
+  otClaimsFrom?: string | null;
 };
 
 export type OvertimeListResponse = {
@@ -292,7 +330,45 @@ export type BalanceEntry = {
   claim?: { id: number; kind: string; status?: string | null } | null;
   /** The OT record behind an ot_shift credit. Optional. */
   overtimeRecordId?: number | null;
+  // ── the claim window (2026-12-01): additive ──
+  /** "Expired" for the debit the nightly expiry writes (source "expired"). */
+  sourceLabel?: string | null;
+  /** True for that debit. */
+  expired?: boolean;
+  /** The credit an expired debit takes the remainder of. */
+  expiresEntryId?: number | null;
+  expiresLegacyCreditId?: number | null;
 };
+
+/** One credit of the balance with its claim window (2026-12-01): what is left of it and until when. */
+export type BalanceCredit = {
+  key: string;
+  ledgerEntryId?: number | null;
+  legacyCreditId?: number | null;
+  claimId?: number | null;
+  source?: string | null;
+  label: string;
+  earnedOn: string | null;
+  usableFrom: string | null;
+  /** null = never expires (the claim deadline from 2026-12-02). */
+  expiresOn: string | null;
+  /** The claim deadline (2026-12-02): the same day as `expiresOn`. */
+  claimBy?: string | null;
+  /** The last day it may be used on (the end of the earned month, or the carry-forward's day). */
+  usableUntil?: string | null;
+  expiryLabel?: string | null;
+  shifts: number;
+  used: number;
+  expired: number;
+  /** Held by requests still waiting. */
+  reserved: number;
+  left: number;
+  /** What can still be asked for (left - reserved). */
+  free: number;
+};
+
+/** The next expiries: how much expires on a day. */
+export type BalanceExpiring = { shifts: number; expiresOn: string; label?: string | null; credits?: string[] };
 
 export type BalanceRow = {
   employeeId: number;
@@ -314,6 +390,11 @@ export type BalanceDetail = {
   /** Asked to use and still waiting for the Department Head. */
   pending?: number;
   available?: number;
+  // ── the claim window (2026-12-01): additive ──
+  credits?: BalanceCredit[];
+  expiring?: BalanceExpiring[];
+  /** What can be used today (only credits whose window is open). */
+  usableNow?: number;
 };
 
 export const getBalancesQueryKey = () => ["/api/compensation/balance", "all"] as const;
@@ -617,9 +698,18 @@ export type HolidayWorkEligibleResponse = {
   /** "Sunday" | "Holiday" | "Off Saturday": the server's own word for the day. Absent on an older backend. */
   kindLabel?: string | null;
   holidayName: string | null;
-  /** False for a weekday, a future date or one older than `maxAgeDays`: `message` says why and `employees` is empty. */
+  /** False for a weekday, a future date or one older than `maxAgeDays` (or past its claim window, 2026-12-01): `message`
+   *  says why and `employees` is empty. */
   claimable: boolean;
   message: string | null;
+  /** The last day the day worked can be claimed (2026-12-01); null = never expires. Absent on an older backend. */
+  expiresOn?: string | null;
+  usableFrom?: string | null;
+  /** The claim deadline (2026-12-02): the same day as `expiresOn`. */
+  claimBy?: string | null;
+  /** The last day it may be used on (the end of the earned month, or the carry-forward's day). */
+  usableUntil?: string | null;
+  expiryLabel?: string | null;
   maxAgeDays: number;
   earliestDate: string;
   enabled: HolidayWorkEnabled;

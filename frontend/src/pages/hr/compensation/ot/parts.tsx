@@ -2,6 +2,7 @@ import { Link } from "wouter";
 import { ArrowUpRight, MoonStar } from "lucide-react";
 import type { OvertimeClaim, OvertimeRow } from "@/lib/api-client/custom-hooks";
 import { StatusChip } from "../ui";
+import { dayText, placementRequestsLink, shiftWord } from "../leave/place-comp-logic";
 import { claimChip, claimHref, raisedByText } from "./ot-logic";
 
 // Small cells the Type 1 and Type 2 tables share: the last punch (a punch on the next morning says so in words, not only by
@@ -25,7 +26,8 @@ export function LastPunch({ row }: { row: Pick<OvertimeRow, "lastPunchOut" | "la
   );
 }
 
-/** A record's claim: its status chip, who raised it, and a link to it in the Claims list. */
+/** A record's claim: its status chip, the day it is placed on (2026-11-30), who raised it, and a link to it in the Claims
+ *  list (and to Requests while it waits for HR). */
 export function ClaimCell({
   claim,
   employeeId,
@@ -36,11 +38,29 @@ export function ClaimCell({
   testId?: string;
 }) {
   const chip = claimChip(claim);
+  // a Type 2 value is placed whole: the claim's shifts are the day's when the server does not say useShifts
+  const dayShifts = claim.useShifts ?? (claim.kind === "ot_shift" ? claim.shifts : null);
   return (
     <div className="space-y-1" data-testid={testId} data-status={claim.status}>
       <StatusChip tone={chip.tone} title={chip.title}>
         {chip.text}
       </StatusChip>
+      {claim.useDate && (
+        <p className="text-[11px] font-medium text-slate-700" data-testid={testId ? `${testId}-day` : undefined}>
+          Day off on {dayText(claim.useDate)}
+          {dayShifts != null ? ` · ${shiftWord(dayShifts)}` : ""}
+        </p>
+      )}
+      {claim.status === "pending" && claim.stage === "hr" && (
+        <Link
+          href={placementRequestsLink(claim.id)}
+          className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-indigo-700 hover:underline"
+          data-testid={testId ? `${testId}-decide` : undefined}
+        >
+          Decide it in Requests
+          <ArrowUpRight size={11} aria-hidden="true" />
+        </Link>
+      )}
       <p className="text-[11px] text-muted-foreground">
         Raised {raisedByText(claim)} ·{" "}
         <Link

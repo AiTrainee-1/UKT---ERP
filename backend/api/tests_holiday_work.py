@@ -100,7 +100,11 @@ class HolidayWorkBase(TestCase):
         settings = PayrollSettings.get()
         settings.compensation_feature_enabled = True
         settings.save()
-        CompensationConfig.objects.update_or_create(pk=1, defaults={"holiday_work_enabled": True})
+        # the claim window / expiry (2026-12-01) is off here: these tests raise claims for days weeks back
+        # (tests_comp_expiry covers the window)
+        CompensationConfig.objects.update_or_create(
+            pk=1, defaults={"holiday_work_enabled": True, "expiry_enabled": False}
+        )
 
         self.ho = Branch.objects.create(name="HW Head Office", code="HWHO", is_head_office=True)
         self.u2 = Branch.objects.create(name="HW Unit 2", code="HWU2")

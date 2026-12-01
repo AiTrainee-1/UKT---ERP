@@ -63,7 +63,11 @@ SOURCE_BALANCE = "balance"
 # the calendar only helps HR pick the granted date in the OT month (owner 2026-11-28); the write stays Assign's own
 # (compensation_views.overtime_assign), so POST placements refuses this source.
 SOURCE_RELAXATION = "relaxation"
-SOURCES = (SOURCE_OVERTIME, SOURCE_HOLIDAY_WORK, SOURCE_CLAIM, SOURCE_BALANCE, SOURCE_RELAXATION)
+# A Type 1 OT late-in allowance placed on a chosen date (OT claims v2, 2026-11-30, ot_claims.py): the calendar shows its
+# own days (late days and their minutes); HR assigns it with POST compensation/ot/assign (applies at once), so POST
+# placements refuses this source.
+SOURCE_ALLOWANCE = "allowance"
+SOURCES = (SOURCE_OVERTIME, SOURCE_HOLIDAY_WORK, SOURCE_CLAIM, SOURCE_BALANCE, SOURCE_RELAXATION, SOURCE_ALLOWANCE)
 
 # What the owner calls each compensation (the dialog's title, the Claims list's chip)
 TYPE_SHIFT = "shift"
@@ -72,6 +76,7 @@ TYPE_SUNDAY = "sunday"
 TYPE_HOLIDAY = "holiday"
 TYPE_BIRTHDAY = "birthday"
 TYPE_BALANCE = "balance"
+TYPE_ALLOWANCE = "allowance"
 TYPE_LABELS = {
     TYPE_SHIFT: "Shift compensation",
     TYPE_OVERTIME: "Overtime compensation",
@@ -79,6 +84,7 @@ TYPE_LABELS = {
     TYPE_HOLIDAY: "Holiday work compensation",
     TYPE_BIRTHDAY: "Birthday credit",
     TYPE_BALANCE: "Compensation balance",
+    TYPE_ALLOWANCE: "OT late-in allowance",
 }
 
 STAGE_HOD = "hod"
@@ -246,11 +252,27 @@ class Source:
     credit_fixed: bool = True  # False: HR chooses the credit (holiday work placed at once)
     refusal: str | None = None  # why nothing can be placed from it (shown, the calendar stays readable)
     refusal_code: str | None = None
+    minutes: int | None = None  # a Type 1 allowance: its minutes (OT claims v2)
+    assign_at_once: bool = False  # OT claims v2: HR assigns it with POST compensation/ot/assign (applies at once)
+    # the claim window it follows (comp_window, 2026-12-01): the rule kind and the day it was earned (None: no window,
+    # e.g. the balance as a whole, whose window is per credit) and the stored rules
+    rule_kind: str | None = None
+    rules: object | None = None
+
+    def window(self):
+        if self.rule_kind is None or self.work_date is None or self.rules is None:
+            return None
+        return self.rules.window(self.work_date, self.rule_kind)
+
+    def use_range(self):
+        if self.rule_kind is None or self.work_date is None or self.rules is None:
+            return None
+        return self.rules.use_range(self.work_date, self.rule_kind)
 
     def key(self) -> dict:
         if self.type == SOURCE_CLAIM:
             return {"type": self.type, "id": getattr(self.claim, "pk", None)}
-        if self.type in (SOURCE_OVERTIME, SOURCE_RELAXATION):
+        if self.type in (SOURCE_OVERTIME, SOURCE_RELAXATION, SOURCE_ALLOWANCE):
             return {"type": self.type, "id": getattr(self.record, "pk", None)}
         if self.type == SOURCE_HOLIDAY_WORK:
             return {"type": self.type, "date": self.work_date.isoformat() if self.work_date else None}
@@ -272,10 +294,22 @@ class Source:
             "placesAtOnce": self.type in (SOURCE_OVERTIME, SOURCE_HOLIDAY_WORK),
             # True: the calendar only picks a date for Type 2 Assign -> Relaxation (nothing is sent from it)
             "assignOnly": self.type == SOURCE_RELAXATION,
-            "canPlace": self.refusal is None and self.left > 0,
+            "canPlace": self.refusal is None and (self.left > 0 or bool(self.minutes)),
             "refusal": self.refusal,
             "refusalCode": self.refusal_code,
+            # OT claims v2 (2026-11-30), additive: a Type 1 allowance's minutes, and whether HR assigns the source with
+            # POST compensation/ot/assign (applies at once; the whole value on one day) instead of POST placements
+            "minutes": self.minutes,
+            "assignAtOnce": self.assign_at_once,
+            # the claim deadline (2026-12-02): request it by expiresOn (= claimBy), use it on a day from usableFrom to
+            # usableUntil; expiryLabel "Claim by 8 Dec (for a November day)" (all null: no rule, e.g. the whole balance)
+            **self.expiry_json(),
         }
+
+    def expiry_json(self) -> dict:
+        if self.rule_kind is None or self.work_date is None or self.rules is None:
+            return {"expiresOn": None, "claimBy": None, "usableFrom": None, "usableUntil": None, "expiryLabel": None}
+        return self.rules.expiry_json(self.work_date, self.rule_kind)
 
 
 def _day_title(d: dt.date) -> str:
@@ -288,16 +322,18 @@ def parse_source(raw) -> dict:
     if isinstance(raw, str):
         kind, _, value = raw.partition(":")
         raw = {"type": kind}
-        if kind in (SOURCE_CLAIM, SOURCE_OVERTIME, SOURCE_RELAXATION):
+        if kind in (SOURCE_CLAIM, SOURCE_OVERTIME, SOURCE_RELAXATION, SOURCE_ALLOWANCE):
             raw["id"] = value
         elif kind == SOURCE_HOLIDAY_WORK:
             raw["date"] = value
     if raw is None:
         raw = {"type": SOURCE_BALANCE}
     if not isinstance(raw, dict) or raw.get("type") not in SOURCES:
-        raise PlacementError("invalid", "source must be overtime, holiday_work, claim, balance or relaxation.")
+        raise PlacementError(
+            "invalid", "source must be overtime, holiday_work, claim, balance, relaxation or allowance."
+        )
     out = {"type": raw["type"]}
-    if raw["type"] in (SOURCE_CLAIM, SOURCE_OVERTIME, SOURCE_RELAXATION):
+    if raw["type"] in (SOURCE_CLAIM, SOURCE_OVERTIME, SOURCE_RELAXATION, SOURCE_ALLOWANCE):
         try:
             out["id"] = int(raw.get("id"))
         except (TypeError, ValueError):
@@ -314,12 +350,48 @@ def resolve_source(emp, raw: dict, *, ctx=None, figures: dict | None = None) -> 
     """The Source of `raw` (parse_source) for `emp`. Raises PlacementError(not_found) for a claim / record that is not
     this employee's; any other reason nothing can be placed is Source.refusal (the dialog shows it)."""
     from . import compensation_claims as claims
-    from .models import HolidayWorkClaim, OvertimeRecord
 
     ctx = ctx or claims.context()
     if figures is None:
         figures = claims.balance_figures([emp.id]).get(emp.id) or {}
     available = max(ZERO, Decimal(figures.get("available", ZERO)))
+    kind = raw["type"]
+    src = _resolve_source(emp, raw, ctx, available)
+    # the claim window (comp_window, Settings -> Compensation -> expiry; 2026-12-01)
+    from . import comp_window
+
+    src.rules = comp_window.rules_for(ctx.cfg)
+    src.rule_kind = {
+        SOURCE_CLAIM: comp_window.KIND_BALANCE,
+        SOURCE_OVERTIME: comp_window.KIND_OT_SHIFT,
+        SOURCE_RELAXATION: comp_window.KIND_OT_SHIFT,
+        SOURCE_ALLOWANCE: comp_window.KIND_OT_ALLOWANCE,
+        SOURCE_HOLIDAY_WORK: comp_window.KIND_HOLIDAY_WORK,
+    }.get(kind)
+    if (
+        src.refusal is None
+        and src.window() is not None
+        and src.rules.is_expired(src.work_date, ctx.today, src.rule_kind)
+    ):
+        src.refusal = src.rules.expired_text(src.work_date, src.rule_kind, src.title.lower())
+        src.refusal_code = "expired"
+        src.left = ZERO
+    if kind == SOURCE_CLAIM and src.refusal is None:
+        # what is left of THIS credit by the balance's own bookkeeping (comp_expiry: other uses may have consumed it)
+        from . import comp_expiry
+
+        credit = comp_expiry.credit_of_claim(comp_expiry.credits_of(emp, src.rules), src.claim.pk)
+        if credit is not None:
+            src.left = min(src.left, credit.free)
+            if src.left <= 0:
+                src.refusal, src.refusal_code = "Nothing of this credit is left to place.", "nothing_left"
+    return src
+
+
+def _resolve_source(emp, raw: dict, ctx, available: Decimal) -> Source:
+    from . import compensation_claims as claims
+    from .models import HolidayWorkClaim, OvertimeRecord
+
     kind = raw["type"]
 
     if kind == SOURCE_BALANCE:
@@ -377,6 +449,9 @@ def resolve_source(emp, raw: dict, *, ctx=None, figures: dict | None = None) -> 
     if kind == SOURCE_RELAXATION:
         return _relaxation_source(emp, raw["id"], ctx)
 
+    if kind == SOURCE_ALLOWANCE:
+        return _allowance_source(emp, raw["id"], ctx)
+
     if kind == SOURCE_OVERTIME:
         record = OvertimeRecord.objects.filter(pk=raw["id"], employee=emp).first()
         if record is None:
@@ -389,6 +464,19 @@ def resolve_source(emp, raw: dict, *, ctx=None, figures: dict | None = None) -> 
             record=record,
             claim_kind=HolidayWorkClaim.KIND_OT_SHIFT,
         )
+        from . import ot_claims
+
+        if ot_claims.is_v2_shift(record, ctx.cfg):
+            # OT claims v2 (2026-11-30): its value is placed WHOLE on one day, and HR assigns it at once
+            src.assign_at_once = True
+            refused = ot_claims.record_refusal(emp, record, ot_claims.SOURCE_OVERTIME, ctx.cfg, today=ctx.today)
+            if refused is None and (found := claims.open_claim_for_record(record.id)) is not None:
+                refused = ot_claims.already_error(found, for_employee=False)
+            if refused is not None:
+                src.refusal, src.refusal_code = refused.message, refused.code
+                return src
+            src.total = src.left = ot_claims.shift_value(record)
+            return src
         found = claims.eligibility(emp, HolidayWorkClaim.KIND_OT_SHIFT, record, ctx=ctx)
         if not found["eligible"]:
             src.refusal, src.refusal_code = found["message"], found["code"]
@@ -412,6 +500,34 @@ def resolve_source(emp, raw: dict, *, ctx=None, figures: dict | None = None) -> 
         src.refusal, src.refusal_code = found["message"], found["code"]
         return src
     src.total = src.left = ONE
+    return src
+
+
+def _allowance_source(emp, record_id: int, ctx) -> Source:
+    """A Type 1 OT late-in allowance placed on a chosen date (OT claims v2, ot_claims.py): its minutes; HR assigns it with
+    POST compensation/ot/assign."""
+    from . import compensation_claims as claims
+    from . import ot_claims
+    from .models import OvertimeRecord
+
+    record = OvertimeRecord.objects.filter(pk=record_id, employee=emp).first()
+    if record is None:
+        raise PlacementError("not_found", "That overtime record was not found for this employee.", 404)
+    src = Source(
+        SOURCE_ALLOWANCE,
+        TYPE_ALLOWANCE,
+        f"OT allowance earned on {_day_title(record.date)}",
+        work_date=record.date,
+        record=record,
+        claim_kind="ot_allowance",
+        minutes=int(record.allowance_minutes or 0),
+        assign_at_once=True,
+    )
+    refused = ot_claims.record_refusal(emp, record, ot_claims.SOURCE_ALLOWANCE, ctx.cfg, today=ctx.today)
+    if refused is None and (found := claims.open_claim_for_record(record.id)) is not None:
+        refused = ot_claims.already_error(found, for_employee=False)
+    if refused is not None:
+        src.refusal, src.refusal_code = refused.message, refused.code
     return src
 
 
@@ -450,8 +566,11 @@ def _relaxation_source(emp, record_id: int, ctx) -> Source:
 
 
 def relaxation_window(source: Source) -> tuple[dt.date, dt.date]:
-    """The days a Type 2 relaxation may be granted on: the month of its OT day (compensation_views._assign_one)."""
-    return month_bounds(source.work_date)
+    """The days a Type 2 relaxation may be granted on: the usable days of its OT day when the expiry rule covers it
+    (comp_window: the month it was earned in; with the carry forward on, + its first days of the next), else the month of
+    its OT day
+    (compensation_views._assign_one)."""
+    return source.use_range() or month_bounds(source.work_date)
 
 
 # ─────────────────────────── the calendar ───────────────────────────
@@ -552,10 +671,16 @@ def day_options(
     left: Decimal | None = None,
     exclude_claim_id: int | None = None,
     window_range: tuple[dt.date, dt.date] | None = None,
+    use_range: tuple[dt.date, dt.date] | None = None,
+    use_text=None,
+    day_caps: dict | None = None,
 ) -> list[DayOption]:
     """Every day of [first, last] (one month) with the amounts it can take (see the module docstring). `left` limits the
     amounts to what is still to place (None: judge the day only). `exclude_claim_id` leaves one claim out of what is
-    already placed (the one being approved). A handful of queries for the whole month."""
+    already placed (the one being approved). A handful of queries for the whole month. The claim window (2026-12-01):
+    `use_range` (first, last) = the only days the source may be used on (status `outside_window`, reason `use_text(d)`);
+    `day_caps` {date: shifts} = at most this much on that day (the balance as a whole: only credits whose window allows the
+    day count; 0 = status `outside_window`)."""
     from django.db.models import Sum
 
     from . import cl_balance
@@ -664,6 +789,15 @@ def day_options(
         ):
             opt.status, opt.label = "off_day", "Off Saturday"
             refused = "Saturday is a day off on the employee's shift: choose a working day."
+        elif use_range is not None and not use_range[0] <= d <= use_range[1]:
+            opt.status, opt.label = "outside_window", "Outside its window"
+            refused = use_text(d) if use_text else "This day is outside the claim window of this compensation."
+        elif day_caps is not None and day_caps.get(d, ZERO) <= 0:
+            opt.status, opt.label = "outside_window", "Outside its window"
+            refused = (
+                "No compensation in the balance can be used on this day: each credit can only be used inside its own "
+                "claim window."
+            )
         elif locks[key]:
             opt.status, opt.label = "locked", "Payroll Done"
             refused = locks[key]
@@ -727,7 +861,8 @@ def day_options(
         if refused is None:
             room = quarters(room)
             opt.room = room
-            fits = tuple(a for a in AMOUNTS if a <= room and (left is None or a <= left))
+            cap = day_caps.get(d) if day_caps is not None else None
+            fits = tuple(a for a in AMOUNTS if a <= room and (left is None or a <= left) and (cap is None or a <= cap))
             if not fits:
                 refused = (
                     f"Only {shifts_text(left)} shift is left to place and this day can take {shifts_text(room)}."

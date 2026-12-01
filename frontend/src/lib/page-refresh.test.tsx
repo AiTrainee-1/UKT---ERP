@@ -127,6 +127,13 @@ describe("pageHasRefresh", () => {
       "/hr/missing-punch",
       "/hr/salary-slip",
       "/hr/missed-payroll",
+      // Forms: its tabs, the builder and a review; the short address too
+      "/hr/Forms-creation",
+      "/hr/Forms-creation?tab=submissions&form=3",
+      "/hr/Forms-creation/new",
+      "/hr/Forms-creation/12/edit",
+      "/hr/Forms-creation/submissions/7",
+      "/hr/forms",
     ]) {
       expect(pageHasRefresh(path), path).toBe(false);
     }

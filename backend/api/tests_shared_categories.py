@@ -261,13 +261,22 @@ class CategoryCatalogTests(SimpleTestCase):
     def test_the_categories_are_the_employment_types(self):
         self.assertEqual(sd.CATEGORIES, (STAFF, PRODUCTION))
         self.assertEqual({value for value, _label in Employee.EMPLOYMENT_TYPES}, set(sd.CATEGORIES))
+        # a key may also be made for the contract workers (2026-12-01), who are not employees
+        self.assertEqual(sd.KEY_CATEGORIES, (STAFF, PRODUCTION, "contract"))
 
     def test_every_dataset_declares_a_scope_or_neutral_and_never_both(self):
-        for ds in sd.DATASETS.values():
+        for ds in sd.employee_datasets().values():
             with self.subTest(dataset=ds.key):
                 # a neutral dataset has no scope function, every other one has one: exactly one of the two is declared
                 self.assertEqual(ds.category_scope is None, ds.category_neutral)
                 self.assertEqual(sd.category_problems(ds), [])
+        # the one dataset outside them requires the contract category and declares nothing else
+        contract = sd.DATASETS["contract_headcount"]
+        self.assertEqual(
+            (contract.category_required, contract.category_scope, contract.category_neutral), ("contract", None, False)
+        )
+        self.assertEqual(sd.category_problems(contract), [])
+        self.assertEqual(set(sd.DATASETS) - set(sd.employee_datasets()), {"contract_headcount"})
 
     def test_only_the_holiday_calendar_is_neutral(self):
         self.assertEqual({k for k, ds in sd.DATASETS.items() if ds.category_neutral}, {"holidays"})
@@ -298,7 +307,8 @@ class CategoryCatalogTests(SimpleTestCase):
 
     def test_the_catalog_json_says_how_the_category_applies(self):
         shown = {d["key"]: d["categoryScope"] for d in sd.catalog_json()["datasets"]}
-        self.assertEqual(shown, {k: ("neutral" if k == "holidays" else "employee") for k in sd.DATASETS})
+        scopes = {"holidays": "neutral", "contract_headcount": "contract"}
+        self.assertEqual(shown, {k: scopes.get(k, "employee") for k in sd.DATASETS})
 
 
 class SourceGuardTests(TestCase):
@@ -388,7 +398,7 @@ class PublicBase(SeedMixin, TestCase):
 class EveryDatasetEveryCategoryTests(PublicBase):
     def test_the_seed_is_meaningful(self):
         """Guards the matrix below against passing vacuously: both categories have rows, and they differ."""
-        for dataset in sd.DATASETS:
+        for dataset in sd.employee_datasets():
             with self.subTest(dataset=dataset):
                 staff, production, everything = want(dataset, STAFF), want(dataset, PRODUCTION), want(dataset, None)
                 self.assertTrue(staff and production)
@@ -399,7 +409,7 @@ class EveryDatasetEveryCategoryTests(PublicBase):
                     self.assertLess(staff, everything)  # a proper subset: the other category's rows are missing
 
     def test_a_key_sees_exactly_its_own_categorys_rows_for_every_dataset(self):
-        for dataset in sd.DATASETS:
+        for dataset in sd.employee_datasets():
             for category in CATEGORIES:
                 with self.subTest(dataset=dataset, category=category):
                     expected = want(dataset, category)
@@ -413,7 +423,7 @@ class EveryDatasetEveryCategoryTests(PublicBase):
                     self.assertFalse(set(ids) & (want(dataset, OTHER[category]) - expected))
 
     def test_the_category_still_applies_when_the_page_reads_no_employee_column(self):
-        for dataset in sd.DATASETS:
+        for dataset in sd.employee_datasets():
             for category in CATEGORIES:
                 with self.subTest(dataset=dataset, category=category):
                     rows, totals, _meta = self.fetch_all(dataset, category, minimal=True)
@@ -421,7 +431,7 @@ class EveryDatasetEveryCategoryTests(PublicBase):
                     self.assertEqual(len(rows), len(want(dataset, category)))
 
     def test_a_legacy_key_is_unchanged_and_says_so(self):
-        for dataset in sd.DATASETS:
+        for dataset in sd.employee_datasets():
             with self.subTest(dataset=dataset):
                 rows, totals, meta = self.fetch_all(dataset, "")
                 self.assertEqual({IDENTITY[dataset](r) for r in rows}, want(dataset, None))
@@ -495,7 +505,7 @@ class EveryDatasetEveryCategoryTests(PublicBase):
             self.assertTrue(all(r["employmentType"] == category and r["status"] == "active" for r in body["data"]))
 
     def test_a_category_key_costs_the_same_queries_as_a_legacy_key(self):
-        for dataset in sd.DATASETS:
+        for dataset in sd.employee_datasets():
             counts = {}
             for category in (STAFF, ""):
                 self.get(dataset, category)  # warm-up (the hourly log purge, caches)
@@ -539,7 +549,7 @@ class NoQueryStringCanWidenACategoryTests(PublicBase):
         return out
 
     def test_narrowing_parameters_only_narrow(self):
-        for dataset in sd.DATASETS:
+        for dataset in sd.employee_datasets():
             for category in CATEGORIES:
                 for label, params, names_other in self.attacks(dataset, category):
                     with self.subTest(dataset=dataset, category=category, attack=label):
@@ -554,7 +564,7 @@ class NoQueryStringCanWidenACategoryTests(PublicBase):
                             self.assertEqual(totals, {len(rows)})
 
     def test_hostile_spellings_are_refused_never_widened(self):
-        for dataset, ds in sd.DATASETS.items():
+        for dataset, ds in sd.employee_datasets().items():
             if "employmentType" not in sd.filter_map(ds):
                 continue
             for category in CATEGORIES:
@@ -579,7 +589,7 @@ class NoQueryStringCanWidenACategoryTests(PublicBase):
                         self.assertNotIn("data", r.json())
 
     def test_a_parameter_given_twice_is_refused(self):
-        for dataset in sd.DATASETS:
+        for dataset in sd.employee_datasets():
             for category in CATEGORIES:
                 with self.subTest(dataset=dataset, category=category):
                     r = self.get(dataset, category, {"page": ["1", "2"]})
@@ -589,7 +599,7 @@ class NoQueryStringCanWidenACategoryTests(PublicBase):
                         self.assertEqual((r.status_code, r.json()["error"]), (400, "invalid_parameter"))
 
     def test_page_extremes_stay_inside_the_category(self):
-        for dataset in sd.DATASETS:
+        for dataset in sd.employee_datasets():
             for category in CATEGORIES:
                 with self.subTest(dataset=dataset, category=category):
                     expected = want(dataset, category)
@@ -688,7 +698,7 @@ class LockedFilterTests(PublicBase):
 class FailClosedTests(PublicBase):
     def test_an_unrecognised_stored_category_returns_nothing_for_every_dataset(self):
         for bogus in ("bogus", "Staff", "STAFF", " staff", "staff ", "production\n", "all", "both", " ", "staff,prod"):
-            for dataset in sd.DATASETS:
+            for dataset in sd.employee_datasets():
                 with self.subTest(category=bogus, dataset=dataset):
                     ep = self.ep_for(dataset)
                     key, _ = make_key(ep, "bogus", category=bogus)
@@ -696,7 +706,7 @@ class FailClosedTests(PublicBase):
                     self.assertEqual((body["data"], body["meta"]["total"]), ([], 0))
 
     def test_apply_category_on_querysets(self):
-        for ds in sd.DATASETS.values():
+        for ds in sd.employee_datasets().values():
             base = sd.build_queryset(ds, {}, [ds.fields[0].key])
             with self.subTest(dataset=ds.key):
                 self.assertEqual(sd.apply_category(ds, base, "").count(), base.count())  # legacy: unscoped
@@ -795,7 +805,7 @@ class DisjointUnionInvariantTests(SeedMixin, ManageBase):
             page += 1
 
     def test_two_keys_of_one_endpoint_return_disjoint_rows_that_add_up_to_the_legacy_rows(self):
-        for dataset in sd.DATASETS:
+        for dataset in sd.employee_datasets():
             with self.subTest(dataset=dataset):
                 ep, keys = self.make_endpoint_and_keys(dataset)
                 (staff, staff_total), (production, production_total), (legacy, legacy_total) = (
@@ -837,7 +847,7 @@ class DisjointUnionInvariantTests(SeedMixin, ManageBase):
 
 # ═══ creating keys ═════════════════════════════════════════════════════════════════════════════════════════════
 
-CATEGORY_MESSAGE = "Choose which data this key may read: Staff or Production."
+CATEGORY_MESSAGE = "Choose which data this key may read: Staff, Production or Contract workers."
 EXPIRY_MESSAGE = "Choose when the key expires, or make it a permanent key."
 BOTH_MESSAGE = "Choose either an expiry date or a permanent key, not both."
 PERMANENT_MESSAGE = "The permanent switch must be true or false."
@@ -1297,7 +1307,7 @@ class PreviewCategoryTests(SeedMixin, ManageBase):
         self.assertEqual(self.preview(ep, category=None).json()["meta"]["total"], len(want("employees", None)))
 
     def test_a_preview_with_a_category_shows_what_a_key_of_that_category_sees(self):
-        for dataset in sd.DATASETS:
+        for dataset in sd.employee_datasets():
             ds = sd.DATASETS[dataset]
             extra = {"lockedFilters": {"status": "all"}} if dataset == "employees" else {}
             ep = self.make(
@@ -1356,7 +1366,7 @@ class PreviewCategoryTests(SeedMixin, ManageBase):
             with self.subTest(category=bad):
                 r = self.preview(ep, category=bad)
                 self.assertEqual(r.status_code, 400, r.content[:200])
-                self.assertEqual(r.json()["error"], "The preview category must be staff or production.")
+                self.assertEqual(r.json()["error"], "The preview category must be staff, production or contract.")
 
     def test_a_preview_still_needs_no_key_and_writes_no_log(self):
         ep = self.make(slug="pv-emp", fields=["employeeCode"])
@@ -1409,5 +1419,5 @@ class GuideCategoryTests(ManageBase):
         body = self.call("GET", "/api/shared-endpoints/catalog").json()
         self.assertEqual(
             {d["key"]: d["categoryScope"] for d in body["datasets"]},
-            {k: ("neutral" if k == "holidays" else "employee") for k in sd.DATASETS},
+            {k: {"holidays": "neutral", "contract_headcount": "contract"}.get(k, "employee") for k in sd.DATASETS},
         )

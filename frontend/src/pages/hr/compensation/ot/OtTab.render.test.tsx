@@ -189,8 +189,10 @@ describe("Type 1: the next-day late-in allowance, before the claim workflow (aut
     await openOt();
     const card = must("ot-type1");
     expect(card.querySelectorAll('button[role="checkbox"], input[type="checkbox"]')).toHaveLength(0);
+    // the page's own "Assign compensation" (any employee's available items) is the only assigning button
     const buttons = [...card.querySelectorAll("button")].map(text);
-    expect(buttons.filter((b) => /assign|reject|announce|claim/i.test(b))).toEqual([]);
+    expect(buttons.filter((b) => /assign|reject|announce|claim/i.test(b))).toEqual(["Assign compensation"]);
+    expect(card.querySelectorAll('[data-testid^="ot1-assign-E"]')).toHaveLength(0);
     expect(text(card)).toContain("Unpaid");
     expect(text(must("ot-type1-row-E11-2026-10-06"))).toContain("Automatic");
     // what the allowance does is on the other nested subtab, not on this one
@@ -200,8 +202,8 @@ describe("Type 1: the next-day late-in allowance, before the claim workflow (aut
 
   it("explains what it does under How it is worked out, apart from the list", async () => {
     await openOt(OT1_HOW);
-    expect(text(q("ot-type1-how"))).toContain("marks it as Compensation instead");
-    expect(text(q("ot-type1-how"))).toContain("Whether to use it is the employee's choice");
+    expect(text(q("ot-type1-how"))).toContain("marks the morning as Compensation");
+    expect(text(q("ot-type1-how"))).toContain("Arriving later still is Late by the normal rules");
     expect(q("ot-type1")).toBeNull();
     expect(q("ot-type1-table")).toBeNull();
     // the rules are already open there: nothing to click to read them

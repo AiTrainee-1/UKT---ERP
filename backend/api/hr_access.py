@@ -98,6 +98,7 @@ APPROVAL_GROUPS: tuple[dict, ...] = (
     {"id": "payroll", "label": "Staff Payroll"},
     {"id": "compensation", "label": "Compensation"},
     {"id": "bonus", "label": "Bonus"},
+    {"id": "forms", "label": "Forms"},
 )
 
 _WHOLE_COMPANY = "Only for a login that covers every branch, as before."
@@ -355,6 +356,17 @@ APPROVAL_KINDS: tuple[ApprovalKind, ...] = (
         "bonus",
         "Set a bonus row to Approved or Paid.",
         "bonus",
+        needs_edit=True,
+    ),
+    # 2026-12-01 (Forms, api/forms_module/): approve / reject the answers employees sent, ask for a correction, and "Apply
+    # to profile". On top of Edit on the Forms page, like the other recent decisions: every existing role keeps
+    # "edit = approve" until it is set.
+    ApprovalKind(
+        "forms_verify",
+        "Verify form submissions",
+        "reports.forms",
+        "Approve or reject the details employees sent on Forms, ask for corrections and apply approved ones to profiles.",
+        "forms",
         needs_edit=True,
     ),
 )

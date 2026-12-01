@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import {
   Cake,
+  CheckCircle,
   ClipboardCheck,
   Clock3,
   Loader2,
@@ -23,6 +24,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { RejectReasonDialog } from "@/components/RejectReasonDialog";
+import { CompensationDetailPanel, compDetailOf } from "@/components/compensation-detail";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/hooks/use-toast";
 import {
@@ -169,6 +171,8 @@ export function ClaimsPart({
   const [placing, setPlacing] = useState<PlaceCompTarget | null>(null);
   const [rejecting, setRejecting] = useState<CompensationClaim | null>(null);
   const [rejectError, setRejectError] = useState<string | null>(null);
+  // a compensation day being rejected: what it is, shown in the reject dialog (owner brief 2026-12-02)
+  const rejectingComp = useMemo(() => (rejecting ? compDetailOf(rejecting) : null), [rejecting]);
   const decide = useDecidePlacement();
   const { reason: rightProblem } = useClaimRight();
   const once = useSingleFlight();
@@ -544,6 +548,20 @@ export function ClaimsPart({
           setLu({ hclaim: "" });
           setWithdrawing(c);
         }}
+        decision={
+          open && (hrMayApprovePlacement(open) || hrMayRejectPlacement(open)) ? (
+            <PlacementDecision
+              claim={open}
+              inDrawer
+              onRejectOpen={() => setRejectError(null)}
+              onReject={(c) => {
+                // the drawer closes before the reason is asked for
+                setLu({ hclaim: "" });
+                setRejecting(c);
+              }}
+            />
+          ) : null
+        }
       />
 
       <PlaceCompDialog target={placing} onClose={() => setPlacing(null)} />
@@ -560,6 +578,11 @@ export function ClaimsPart({
         onCancel={() => setRejecting(null)}
         onConfirm={(reason) => void confirmReject(reason)}
         testIdPrefix="claim-reject"
+        details={
+          rejectingComp ? (
+            <CompensationDetailPanel detail={rejectingComp} compact testId="claim-reject-comp" />
+          ) : undefined
+        }
       />
 
       <AlertDialog
@@ -602,11 +625,16 @@ function PlacementDecision({
   claim,
   onReject,
   onRejectOpen,
+  inDrawer = false,
 }: {
   claim: CompensationClaim;
   onReject: (claim: CompensationClaim) => void;
   onRejectOpen: () => void;
+  /** In the claim's drawer: the footer's size, an icon beside each label, test ids of their own. */
+  inDrawer?: boolean;
 }) {
+  const ids = inDrawer ? "claim-drawer" : "claim";
+  const height = inDrawer ? "h-11 sm:h-9" : "h-11 sm:h-8";
   const { toast } = useToast();
   const decide = useDecidePlacement();
   const once = useSingleFlight();
@@ -629,14 +657,18 @@ function PlacementDecision({
           type="button"
           size="sm"
           variant="outline"
-          className="h-11 border-teal-200 text-teal-700 hover:bg-teal-50 sm:h-8"
+          className={`${height} gap-1 border-teal-200 text-teal-700 hover:bg-teal-50`}
           disabled={decide.isPending}
           aria-label={`Approve the compensation day of ${claim.employeeName}`}
           title="Approve: HR's step after the Department Head; the day is given"
           onClick={() => void approve()}
-          data-testid={`claim-approve-${claim.id}`}
+          data-testid={`${ids}-approve-${claim.id}`}
         >
-          {decide.isPending && <Loader2 size={13} className="mr-1 animate-spin" aria-hidden />}
+          {decide.isPending ? (
+            <Loader2 size={13} className="animate-spin" aria-hidden />
+          ) : (
+            inDrawer && <CheckCircle size={13} aria-hidden />
+          )}
           Approve
         </Button>
       )}
@@ -645,7 +677,7 @@ function PlacementDecision({
           type="button"
           size="sm"
           variant="ghost"
-          className="h-11 text-rose-600 sm:h-8"
+          className={`${height} gap-1 text-rose-600`}
           disabled={decide.isPending}
           aria-label={`Reject the compensation day of ${claim.employeeName}`}
           title="Reject: a reason is required; the employee sees it"
@@ -653,8 +685,9 @@ function PlacementDecision({
             onRejectOpen();
             onReject(claim);
           }}
-          data-testid={`claim-reject-${claim.id}`}
+          data-testid={`${ids}-reject-${claim.id}`}
         >
+          {inDrawer && <XCircle size={13} aria-hidden />}
           Reject
         </Button>
       )}

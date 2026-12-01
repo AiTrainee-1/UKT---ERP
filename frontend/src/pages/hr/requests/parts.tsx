@@ -28,6 +28,7 @@ import { cn } from "@/lib/utils";
 import {
   birthdayOf,
   dayText,
+  placementOrigin,
   decisionsHere,
   reasonLabel,
   requestDayText,
@@ -174,6 +175,11 @@ export function RequestCell({ item }: { item: HubItem }) {
         {birthdayOf(item) && (
           <p className="text-xs text-gray-500" data-testid={`birthday-of-${item.key}`}>
             <span className="font-semibold">Birthday:</span> {dayText(birthdayOf(item))}
+          </p>
+        )}
+        {placementOrigin(item) && (
+          <p className="text-xs text-gray-500" data-testid={`origin-${item.key}`}>
+            {placementOrigin(item)}
           </p>
         )}
         {/* the summary adds what the date line does not say (a destination, an amount); a date repeated is left out */}

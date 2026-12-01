@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Link } from "wouter";
-import { CheckCheck, History, Hourglass, Loader2, Send, XCircle } from "lucide-react";
+import { CalendarPlus, CheckCheck, History, Hourglass, Loader2, Send, XCircle } from "lucide-react";
 import { EmptyNote, SectionCard } from "@/components/payroll/kit/parts";
 import { FilterSelect } from "@/components/payroll/panels/issues/panel-kit";
 import {
@@ -15,20 +15,26 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { canApprove, useAuth } from "@/contexts/AuthContext";
 import { useToast } from "@/hooks/use-toast";
 import {
   useRejectOvertime,
+  type OtItemType,
   type OvertimeAssignResult,
   type OvertimeMode,
   type OvertimeRow,
 } from "@/lib/api-client/custom-hooks";
+import { cn } from "@/lib/utils";
 import { formatDuration } from "@/pages/hr/settings/compensation/time";
-import { compensationSettingsHref, dateShort, errorMessage, shiftsText } from "../logic";
-import { CELL, PersonCell, Pager, StatusChip, TABLE_HEAD, usePaged } from "../ui";
-import { overtimeSource } from "../leave/place-comp-logic";
-import { PlaceCompDialog, type PlaceCompTarget } from "../leave/PlaceCompDialog";
+import { FIRST, LAST, PersonCell, RowAction, RowActions } from "@/pages/hr/settlement/table-kit";
+import { compensationSettingsHref, dateShort, dayMonth, errorMessage, shiftsText } from "../logic";
+import { CELL, PersonCell as NameCell, Pager, StatusChip, TABLE_HEAD, usePaged } from "../ui";
+import { AssignCompensationDialog } from "./AssignCompensationDialog";
 import { AssignDialog } from "./AssignDialog";
+import { OtAssignDialog } from "./OtAssignDialog";
+import { canPlaceShiftRow, rowAssignBlock, targetOfRow, type OtAssignTarget } from "./ot-assign-logic";
+import { claimByLabel } from "../expiry-text";
 import { ClaimDialog } from "./ClaimDialog";
 import { ClaimCell, LastPunch } from "./parts";
 import {
@@ -76,6 +82,7 @@ export function Type2Section({
   onHistoryStatus,
   claimsFrom,
   claimPause,
+  pauseFor,
 }: {
   /** The nested subtab shown. */
   view: Type2View;
@@ -95,6 +102,8 @@ export function Type2Section({
   claimsFrom: string | null;
   /** Why claiming is paused right now, or null. */
   claimPause: Pause;
+  /** Why HR's assignment on a date (Choose date, Assign compensation) is paused for a type, or null (2026-11-30). */
+  pauseFor: (type: OtItemType) => Pause;
 }) {
   const { toast } = useToast();
   const { user } = useAuth();
@@ -105,8 +114,12 @@ export function Type2Section({
   const [assigning, setAssigning] = useState(false);
   const [rejecting, setRejecting] = useState(false);
   const [claiming, setClaiming] = useState<OvertimeRow[] | null>(null);
-  // "Choose date": the record's shift compensation credited and placed at once on a date HR picks (the calendar)
-  const [placing, setPlacing] = useState<PlaceCompTarget | null>(null);
+  // "Choose date" (2026-11-30): the record's whole shift value placed on a day HR picks, applied at once (HR approves)
+  const [placing, setPlacing] = useState<OtAssignTarget | null>(null);
+  // "Assign compensation": an employee first, then one of their items, then the day
+  const [picking, setPicking] = useState(false);
+  const shiftAssignPause = pauseFor("shift");
+  const bothPaused = !!shiftAssignPause && !!pauseFor("allowance");
 
   // a claimed record (waiting for the HOD, or credited) cannot be paid, assigned or rejected, so it cannot be ticked
   const selectable = useMemo(() => waiting.filter((r) => !type2Lock(r)), [waiting]);
@@ -194,7 +207,24 @@ export function Type2Section({
               ? `For staff who worked past their shift end. From ${dateShort(claimsFrom)}, with the quarters rule on, a day is Type 2 once its overtime reaches a quarter of the employee's own shift and the credit is counted in quarters (less is Type 1's allowance); the employee or HR claims it and the Department Head approves it into the balance, or HR pays it. Earlier days, and days with the quarters rule off, need more than the Type 2 threshold and are assigned by HR as before.`
               : "For staff who worked past their shift end: a quarter of the employee's own shift with the quarters rule on, more than the Type 2 threshold with it off. The employee or HR claims it and the Department Head approves it into the balance, or HR assigns it (Relaxation or Payment), or rejects it."
           }
-          actions={<StatusChip tone="info">{anyClaimFlow ? "Claim · HOD approves" : "HR assigns"}</StatusChip>}
+          actions={
+            <Button
+              type="button"
+              size="sm"
+              className="h-9 gap-1.5 rounded-xl"
+              disabled={bothPaused}
+              title={
+                bothPaused
+                  ? shiftAssignPause?.reason
+                  : "Pick an employee, then a shift value or an allowance, then the day: it applies at once"
+              }
+              onClick={() => setPicking(true)}
+              data-testid="ot2-assign-comp"
+            >
+              <CalendarPlus size={14} aria-hidden />
+              Assign compensation
+            </Button>
+          }
           bodyClassName="space-y-4 px-0 pb-0"
         >
           {/* the candidates */}
@@ -273,128 +303,146 @@ export function Type2Section({
               </div>
             ) : (
               <>
-                <div className="overflow-x-auto">
-                  <table className="w-full min-w-[1040px] text-sm" data-testid="ot-type2-table">
-                    <thead className={TABLE_HEAD}>
-                      <tr>
-                        <th className="w-10 px-3 py-2.5 pl-5">
-                          <Checkbox
-                            checked={allOn}
-                            onCheckedChange={toggleAll}
-                            disabled={selectable.length === 0}
-                            aria-label="Select every candidate in the list"
-                            data-testid="ot2-select-all"
-                          />
-                        </th>
-                        <th className="px-3 py-2.5">Employee</th>
-                        <th className="px-3 py-2.5">OT date</th>
-                        <th className="px-3 py-2.5">Shift end</th>
-                        <th className="px-3 py-2.5">Last punch</th>
-                        <th className="px-3 py-2.5">Extra time</th>
-                        <th className="px-3 py-2.5">{anyClaimFlow ? "Credit" : "Suggested"}</th>
-                        <th className="px-3 py-2.5">Claim</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {paged.rows.map((row) => {
-                        const id = `${row.employeeCode}-${row.date}`;
-                        const lock = type2Lock(row);
-                        const state = type2ClaimState(row, claimsFrom);
-                        const basis = creditBasis(row);
-                        const can = canClaim(row);
-                        return (
-                          <tr
-                            key={row.id}
-                            className={selected.has(rowKey(row)) && !lock ? "bg-indigo-50/50" : undefined}
-                            data-testid={`ot-type2-row-${id}`}
-                          >
-                            <td className={`${CELL} pl-5`}>
-                              <Checkbox
-                                checked={!lock && selected.has(rowKey(row))}
-                                onCheckedChange={() => toggle(rowKey(row))}
-                                disabled={!!lock}
-                                title={lock ?? undefined}
-                                aria-label={`Select ${row.employeeName}, ${dateShort(row.date)}${lock ? ` (${lock})` : ""}`}
-                                data-testid={`ot2-select-${id}`}
+                <Table data-testid="ot-type2-table">
+                  <TableHeader>
+                    <TableRow className="hover:bg-transparent">
+                      <TableHead className={cn(FIRST, "w-10")}>
+                        <Checkbox
+                          checked={allOn}
+                          onCheckedChange={toggleAll}
+                          disabled={selectable.length === 0}
+                          aria-label="Select every candidate in the list"
+                          data-testid="ot2-select-all"
+                        />
+                      </TableHead>
+                      <TableHead>Employee</TableHead>
+                      <TableHead className="hidden whitespace-nowrap sm:table-cell">OT date</TableHead>
+                      <TableHead className="hidden whitespace-nowrap lg:table-cell">Last punch</TableHead>
+                      <TableHead className="hidden whitespace-nowrap md:table-cell">Extra time</TableHead>
+                      <TableHead className="hidden whitespace-nowrap sm:table-cell">
+                        {anyClaimFlow ? "Credit" : "Suggested"}
+                      </TableHead>
+                      <TableHead>Claim</TableHead>
+                      <TableHead className={cn("text-right", LAST)}>Actions</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {paged.rows.map((row) => {
+                      const id = `${row.employeeCode}-${row.date}`;
+                      const lock = type2Lock(row);
+                      const state = type2ClaimState(row, claimsFrom);
+                      const basis = creditBasis(row);
+                      // an expired record (its claim window ended, 2026-12-01) can no longer be claimed or placed
+                      const expired = row.claimStatus === "expired";
+                      const can = canClaim(row) && !expired;
+                      const useBy = !expired && !row.claim ? claimByLabel(row) : null;
+                      // Choose date (2026-11-30): an available value, placed whole by HR at once
+                      const canPlace = canPlaceShiftRow(row, can);
+                      const placeBlock = shiftAssignPause?.reason ?? rowAssignBlock(row);
+                      return (
+                        <TableRow
+                          key={row.id}
+                          className={selected.has(rowKey(row)) && !lock ? "bg-indigo-50/50" : undefined}
+                          data-testid={`ot-type2-row-${id}`}
+                        >
+                          <TableCell className={cn(FIRST, "w-10")}>
+                            <Checkbox
+                              checked={!lock && selected.has(rowKey(row))}
+                              onCheckedChange={() => toggle(rowKey(row))}
+                              disabled={!!lock}
+                              title={lock ?? undefined}
+                              aria-label={`Select ${row.employeeName}, ${dateShort(row.date)}${lock ? ` (${lock})` : ""}`}
+                              data-testid={`ot2-select-${id}`}
+                            />
+                          </TableCell>
+                          <TableCell className="max-w-[16rem] py-3">
+                            <PersonCell name={row.employeeName} code={row.employeeCode} department={row.department} />
+                            {/* phones: the OT day and the credit go under the name */}
+                            <p className="mt-1 text-[11px] text-muted-foreground sm:hidden">
+                              OT {dayMonth(row.date)} · {creditText(row)}
+                            </p>
+                          </TableCell>
+                          <TableCell className="hidden whitespace-nowrap text-sm text-slate-700 sm:table-cell">
+                            {dateShort(row.date)}
+                          </TableCell>
+                          <TableCell className="hidden whitespace-nowrap text-sm text-slate-700 lg:table-cell">
+                            <LastPunch row={row} />
+                            <p className="text-[11px] text-muted-foreground">Shift end {row.shiftEndTime ?? "—"}</p>
+                          </TableCell>
+                          <TableCell className="hidden whitespace-nowrap text-sm font-semibold text-amber-700 md:table-cell">
+                            {formatDuration(row.otMinutes)}
+                          </TableCell>
+                          <TableCell className="hidden sm:table-cell" data-testid={`ot2-credit-${id}`}>
+                            <StatusChip tone="info">{creditText(row)}</StatusChip>
+                            {basis && <p className="mt-1 text-[11px] text-muted-foreground">{basis}</p>}
+                          </TableCell>
+                          <TableCell>
+                            {row.claim ? (
+                              <ClaimCell
+                                // the list sends the day and the stage on the row (2026-11-30)
+                                claim={{
+                                  ...row.claim,
+                                  stage: row.claim.stage ?? row.stage ?? null,
+                                  useDate: row.claim.useDate ?? row.useDate ?? null,
+                                }}
+                                employeeId={row.employeeId}
+                                testId={`ot-type2-claim-${id}`}
                               />
-                            </td>
-                            <td className={CELL}>
-                              <PersonCell name={row.employeeName} code={row.employeeCode} department={row.department} />
-                            </td>
-                            <td className={`${CELL} whitespace-nowrap`}>{dateShort(row.date)}</td>
-                            <td className={`${CELL} text-gray-600`}>{row.shiftEndTime ?? "—"}</td>
-                            <td className={`${CELL} whitespace-nowrap text-gray-600`}>
-                              <LastPunch row={row} />
-                            </td>
-                            <td className={`${CELL} whitespace-nowrap font-semibold text-amber-700`}>
-                              {formatDuration(row.otMinutes)}
-                            </td>
-                            <td className={CELL} data-testid={`ot2-credit-${id}`}>
-                              <StatusChip tone="info">{creditText(row)}</StatusChip>
-                              {basis && <p className="mt-1 text-[11px] text-muted-foreground">{basis}</p>}
-                            </td>
-                            <td className={CELL}>
-                              {row.claim ? (
-                                <ClaimCell
-                                  claim={row.claim}
-                                  employeeId={row.employeeId}
-                                  testId={`ot-type2-claim-${id}`}
-                                />
-                              ) : (
-                                <span data-testid={`ot2-claim-state-${id}`} data-status={state.status}>
-                                  <StatusChip tone={state.tone} title={state.title}>
-                                    {state.text}
-                                  </StatusChip>
-                                </span>
-                              )}
-                              {can && (
-                                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                                  <Button
-                                    type="button"
-                                    size="sm"
-                                    variant="outline"
-                                    className="h-8"
+                            ) : (
+                              <span data-testid={`ot2-claim-state-${id}`} data-status={state.status}>
+                                <StatusChip tone={state.tone} title={state.title}>
+                                  {state.text}
+                                </StatusChip>
+                              </span>
+                            )}
+                            {useBy && (
+                              <p
+                                className="mt-1 whitespace-nowrap text-[11px] text-muted-foreground"
+                                data-testid={`ot2-use-by-${id}`}
+                              >
+                                {useBy}
+                              </p>
+                            )}
+                          </TableCell>
+                          <TableCell className={cn("text-right", LAST)} data-testid={`ot2-actions-${id}`}>
+                            {(can || canPlace) && (
+                              <RowActions>
+                                {can && (
+                                  <RowAction
+                                    label="Claim for employee"
+                                    icon={<Send size={15} aria-hidden />}
+                                    color="violet"
                                     disabled={!!claimPause}
-                                    title={
+                                    aria={
                                       claimPause?.reason ??
-                                      `Send a claim for this OT of ${row.employeeName} to the Department Head`
+                                      `Claim for employee: send a claim for this OT of ${row.employeeName} to the Department Head`
                                     }
                                     onClick={() => setClaiming([row])}
-                                    data-testid={`ot2-claim-${id}`}
-                                  >
-                                    Claim
-                                  </Button>
-                                  <Button
-                                    type="button"
-                                    size="sm"
-                                    variant="outline"
-                                    className="h-8"
-                                    disabled={!!claimPause}
-                                    title={
-                                      claimPause?.reason ??
-                                      `Choose date: give ${row.employeeName} this shift compensation as a day off on a date you pick, and send it to the Department Head, then HR`
+                                    testId={`ot2-claim-${id}`}
+                                  />
+                                )}
+                                {canPlace && (
+                                  <RowAction
+                                    label="Choose date"
+                                    icon={<CalendarPlus size={15} aria-hidden />}
+                                    color="blue"
+                                    disabled={!!placeBlock}
+                                    aria={
+                                      placeBlock ??
+                                      `Choose date: give ${row.employeeName} this shift compensation (${creditText(row)}) on a day you pick. It applies at once.`
                                     }
-                                    onClick={() =>
-                                      setPlacing({
-                                        employeeId: row.employeeId,
-                                        employeeName: row.employeeName,
-                                        employeeCode: row.employeeCode,
-                                        source: overtimeSource(row.id),
-                                      })
-                                    }
-                                    data-testid={`ot2-place-${id}`}
-                                  >
-                                    Choose date
-                                  </Button>
-                                </div>
-                              )}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
+                                    onClick={() => setPlacing(targetOfRow(row))}
+                                    testId={`ot2-place-${id}`}
+                                  />
+                                )}
+                              </RowActions>
+                            )}
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
                 <Pager paged={paged} />
               </>
             )}
@@ -465,7 +513,7 @@ export function Type2Section({
                       {historyPaged.rows.map((row) => (
                         <tr key={row.id} data-testid={`ot-type2-history-row-${row.employeeCode}-${row.date}`}>
                           <td className={`${CELL} pl-5`}>
-                            <PersonCell name={row.employeeName} code={row.employeeCode} department={row.department} />
+                            <NameCell name={row.employeeName} code={row.employeeCode} department={row.department} />
                           </td>
                           <td className={`${CELL} whitespace-nowrap`}>{dateShort(row.date)}</td>
                           <td className={`${CELL} whitespace-nowrap text-amber-700`}>
@@ -557,7 +605,8 @@ export function Type2Section({
         onAssigned={afterAssign}
       />
 
-      <PlaceCompDialog target={placing} onClose={() => setPlacing(null)} />
+      <OtAssignDialog target={placing} pause={shiftAssignPause} onClose={() => setPlacing(null)} />
+      <AssignCompensationDialog open={picking} onOpenChange={setPicking} defaultType="shift" pauseFor={pauseFor} />
 
       <ClaimDialog
         open={claiming !== null}

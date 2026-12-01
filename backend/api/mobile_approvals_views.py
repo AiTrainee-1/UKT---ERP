@@ -139,9 +139,9 @@ def _rows_holiday_work(rows, cfg):
 
 def _rows_birthday_compensation(rows, cfg):
     """A Birthday Compensation day (2026-11-25): the row /manager/pending-requests sends in birthdayCompensationUses."""
-    from .birthday_compensation import use_json
+    from .birthday_compensation import uses_json
 
-    return [use_json(u, for_role="hod", cfg=cfg) for u in rows]
+    return uses_json(rows, for_role="hod", cfg=cfg)
 
 
 def _rows_on_duty(rows, cfg):

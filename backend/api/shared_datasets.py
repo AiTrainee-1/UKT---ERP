@@ -206,10 +206,18 @@ class Dataset:
     #: (from filter key, to filter key, longest allowed range in days, inclusive)
     date_range: tuple[str, str, int] | None = None
     #: narrows the queryset to the rows that belong to employees of the given category ("staff" | "production"). EVERY
-    #: dataset declares exactly one of category_scope / category_neutral (checked at start-up and by a test).
+    #: dataset declares exactly one of category_scope / category_neutral / category_required (checked at start-up and by
+    #: a test).
     category_scope: Callable[[QuerySet, str], QuerySet] | None = None
-    #: True = the dataset holds no employee data (the company holiday calendar): every key sees all of it
+    #: True = the dataset holds no employee data (the company holiday calendar): every staff / production key sees all of it
     category_neutral: bool = False
+    #: the ONE key category that may read this dataset ("contract": the contract workers' headcount). A key of any other
+    #: category (and an older key without one) reads nothing from it, and a key of this category reads no other dataset.
+    category_required: str | None = None
+    #: a dataset whose rows are worked out per call instead of read from one table (the contract headcount): it gets the
+    #: parsed filter values and returns the rows as dicts, which the field getters read. `base` is then only the model the
+    #: figures come from.
+    compute: Callable[[Mapping[str, Any]], list[dict]] | None = None
 
 
 def _f(key, label, type_, sensitivity, description, columns, get, sample=None) -> Field:
@@ -252,8 +260,13 @@ def _models():
     return models
 
 
-#: the data categories a key can be limited to: the values of Employee.employment_type
+#: the EMPLOYEE data categories a key can be limited to: the values of Employee.employment_type
 CATEGORIES = ("staff", "production")
+#: the contract workers' category (Employees -> Contractor Employees): a key of it reads only the datasets that require it
+CONTRACT = "contract"
+#: every category a new key may be made for
+KEY_CATEGORIES = (*CATEGORIES, CONTRACT)
+CATEGORY_LABELS = {"staff": "Staff", "production": "Production", CONTRACT: "Contract workers"}
 
 
 def _scope_employee(qs: QuerySet, category: str) -> QuerySet:
@@ -534,6 +547,58 @@ PAYROLL_SUMMARY = Dataset(
     category_scope=_scope_via_employee,
 )
 
+# contract_headcount ------------------------------------------------------
+HEADCOUNT_SCOPES = ("total", "contractor", "unit")
+
+
+def _contract_headcount(values: Mapping[str, Any]) -> list[dict]:
+    """The Contractor Employees summary of one day as rows (contract_workforce.service.headcount_rows), live per call."""
+    from .contract_workforce.service import headcount_rows
+
+    rows = headcount_rows(values)
+    scope = values.get("scope")
+    return [r for r in rows if r["scope"] == scope] if scope else rows
+
+
+def _key(name: str) -> Callable[[Any], Any]:
+    return lambda row: row.get(name)
+
+
+def _count(key, label, description, sample) -> Field:
+    return _f(key, label, "integer", BASIC, description, (key,), _key(key), sample)
+
+
+CONTRACT_HEADCOUNT = Dataset(
+    key="contract_headcount",
+    label="Contract workers headcount",
+    description=(
+        "Contract workers (Employees -> Contractor Employees) on one day: how many count that day, how many punched "
+        "(present) and how many did not (absent), in total, per contractor and per unit. Worked out live on every call, so "
+        "today's figures are real time. Readable ONLY with a key of the Contract workers category."
+    ),
+    base=lambda: _models().ContractWorker.objects.none(),
+    fields=(
+        _f("date", "Date", "date", BASIC, "The day the figures are for (YYYY-MM-DD).", ("date",), _key("date"), "2026-12-01"),
+        _f("scope", "Row kind", "string", BASIC, "total (every contract worker), contractor or unit.", ("scope",), _key("scope"), "total"),
+        _f("id", "Id", "integer", BASIC, "The contractor's or unit's id (see the branches dataset for units); empty on the total row and for workers with no unit.", ("id",), _key("id"), None),
+        _f("name", "Name", "string", BASIC, "The contractor's or unit's name (\"All contract workers\" on the total row).", ("name",), _key("name"), "All contract workers"),
+        _count("registered", "Registered", "Workers who count that day: joined by then and not left before it.", 42),
+        _count("present", "Present", "Of them, those with at least one punch that day.", 37),
+        _count("absent", "Absent", "Of them, those with no punch that day.", 5),
+        _count("notEnrolled", "Not enrolled", "Total row only: registered workers not enrolled on any device yet (empty on other rows).", 2),
+        _count("enrolledNeverPunched", "Enrolled, never punched", "Total row only: enrolled workers whose id has never punched (empty on other rows).", 1),
+    ),
+    filters=(
+        Filter("date", "Date", "date", "The day (YYYY-MM-DD); today when not sent. A day in the future is refused.", apply=lambda q, v: q),
+        Filter("unitId", "Unit id", "integer", "Only the workers of this unit (see the branches dataset).", apply=lambda q, v: q),
+        Filter("scope", "Row kind", "enum", "Only the total, the contractor rows or the unit rows.", values=HEADCOUNT_SCOPES, apply=lambda q, v: q),
+    ),
+    ordering=(),
+    max_page_size=500,
+    category_required=CONTRACT,
+    compute=_contract_headcount,
+)
+
 # fmt: on
 
 DATASETS: dict[str, Dataset] = {
@@ -548,6 +613,7 @@ DATASETS: dict[str, Dataset] = {
         LEAVE_REQUESTS,
         HOLIDAYS,
         PAYROLL_SUMMARY,
+        CONTRACT_HEADCOUNT,
     )
 }
 
@@ -601,12 +667,24 @@ def excluded_names_in(dataset: Dataset) -> list[str]:
 
 def category_problems(ds: Dataset) -> list[str]:
     """What is wrong with how the dataset declares its data-category enforcement (must be empty): exactly ONE of
-    `category_scope` and `category_neutral` is required, so a new dataset can never be shared unscoped by accident."""
+    `category_scope`, `category_neutral` and `category_required` is required, so a new dataset can never be shared
+    unscoped by accident."""
+    if ds.category_required is not None:
+        if ds.category_scope is not None or ds.category_neutral:
+            return [f"{ds.key}: declares category_required together with category_scope or category_neutral"]
+        if ds.category_required not in KEY_CATEGORIES or ds.category_required in CATEGORIES:
+            return [f"{ds.key}: category_required must be a non-employee key category"]
+        return []
     if ds.category_neutral and ds.category_scope is not None:
         return [f"{ds.key}: declares both category_scope and category_neutral"]
     if not ds.category_neutral and ds.category_scope is None:
         return [f"{ds.key}: declares neither category_scope nor category_neutral"]
     return []
+
+
+def employee_datasets() -> dict[str, Dataset]:
+    """The datasets a staff / production key may read (every one that is not reserved to another key category)."""
+    return {k: ds for k, ds in DATASETS.items() if ds.category_required is None}
 
 
 def _verify_catalog() -> None:
@@ -817,7 +895,13 @@ def apply_category(dataset: Dataset, qs: QuerySet, category: str | None) -> Quer
       * "" / None   a key made before categories existed (or a preview without one): unscoped, exactly as before;
       * a category  the dataset's `category_scope`, or everything for a `category_neutral` dataset;
       * anything else (a corrupted value, a dataset that somehow declares nothing): NOTHING is returned. It fails closed,
-        never open."""
+        never open.
+
+    A dataset that REQUIRES a category (category_required, the contract workers' headcount) is read only by a key of that
+    category (None = the unscoped admin preview); every other key, an older key without a category included, reads
+    nothing from it. A key of such a category ("contract") reads nothing from any other dataset."""
+    if dataset.category_required is not None:
+        return qs if category is None or category == dataset.category_required else qs.none()
     if category is None or category == "":
         return qs
     if category not in CATEGORIES:
@@ -827,6 +911,34 @@ def apply_category(dataset: Dataset, qs: QuerySet, category: str | None) -> Quer
     if dataset.category_scope is None:
         return qs.none()
     return dataset.category_scope(qs, category)
+
+
+def category_allows(dataset: Dataset, category: str | None) -> bool:
+    """Whether a key of `category` may read anything at all of `dataset` (the same rules as apply_category, for a dataset
+    that has no queryset to narrow: a computed one)."""
+    if dataset.category_required is not None:
+        return category is None or category == dataset.category_required
+    if category is None or category == "":
+        return True
+    return category in CATEGORIES and (dataset.category_neutral or dataset.category_scope is not None)
+
+
+def fetch_page(
+    dataset: Dataset, values: Mapping[str, Any], field_keys: list[str], category: str | None, offset: int, limit: int
+) -> tuple[int, list[dict[str, Any]]]:
+    """(total rows, the shaped rows of one page) for the validated filter values and a key's category: the one read path
+    of the public call and the admin preview. A computed dataset's rows are worked out (only when the category may read
+    it) and paged in memory; every other dataset is the narrowed queryset, counted and sliced in the database."""
+    if dataset.compute is not None:
+        if not category_allows(dataset, category):
+            return 0, []
+        items = dataset.compute(values)
+        page = items[offset : offset + limit] if len(items) > offset else []
+        return len(items), shape_rows(dataset, field_keys, page)
+    queryset = apply_category(dataset, build_queryset(dataset, values, field_keys), category)
+    total = queryset.count()
+    rows = shape_rows(dataset, field_keys, queryset[offset : offset + limit]) if total > offset else []
+    return total, rows
 
 
 def shape_rows(dataset: Dataset, field_keys: list[str], objects) -> list[dict[str, Any]]:
@@ -871,8 +983,11 @@ def dataset_json(ds: Dataset) -> dict[str, Any]:
         "defaultOrdering": list(ds.ordering),
         "maxPageSize": ds.max_page_size,
         # how a key's category applies: "employee" = only the rows of that kind of employee (or, for departments,
-        # branches and designations, only those that have such an employee); "neutral" = no employee data, all of it
-        "categoryScope": "neutral" if ds.category_neutral else "employee",
+        # branches and designations, only those that have such an employee); "neutral" = no employee data, all of it;
+        # "contract" = readable only by a Contract workers key (which reads nothing else)
+        "categoryScope": ds.category_required or ("neutral" if ds.category_neutral else "employee"),
+        # the key categories that can read it
+        "keyCategories": [ds.category_required] if ds.category_required else list(CATEGORIES),
         "dateRange": (
             {"from": ds.date_range[0], "to": ds.date_range[1], "maxDays": ds.date_range[2]} if ds.date_range else None
         ),
@@ -882,6 +997,15 @@ def dataset_json(ds: Dataset) -> dict[str, Any]:
 def catalog_json() -> dict[str, Any]:
     return {
         "datasets": [dataset_json(ds) for ds in DATASETS.values()],
+        # the categories a key can be made for, and the datasets each one reads
+        "categories": [
+            {
+                "key": key,
+                "label": CATEGORY_LABELS[key],
+                "datasets": [ds.key for ds in DATASETS.values() if category_allows(ds, key)],
+            }
+            for key in KEY_CATEGORIES
+        ],
         "hardExcluded": list(HARD_EXCLUDED),
         "sensitivityLevels": {
             BASIC: "Organisation data (names, departments, dates, attendance marks).",

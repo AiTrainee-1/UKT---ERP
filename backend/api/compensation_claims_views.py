@@ -5,7 +5,13 @@ The compensation claim endpoints (2026-11-19 spec, "API contract"). JSON is came
 Employee (employee token, staff only; HR tokens get 403; production staff are refused with code not_staff). The mobile
 app sends request bodies in snake_case (overtime_record_id ...), the Employee Web App in camelCase: both are read.
 
-    GET    /api/employee/compensation/claims?status=&kind=      {items, total, isStaff, message}: own claims, newest first
+    GET    /api/employee/compensation/claims?status=&kind=&month=  {items, total, isStaff, message, view}: own claims,
+                                                                newest first. month=YYYY-MM (2026-12-02, comp_month_view):
+                                                                the claims whose work date is in that month, every status;
+                                                                none = this month's claims (and later days) plus last
+                                                                month's still waiting while its claim deadline has not
+                                                                passed. Every item adds earnedMonth. 400 code invalid for
+                                                                a month that is not YYYY-MM
     POST   /api/employee/compensation/claims                    {kind, date, overtimeRecordId?, shifts?, reason} -> 201
                                                                 (birthday: shifts fixed at 1.00; holiday_work: 1.00 when
                                                                 omitted; ot_shift: the quarters credit when omitted)
@@ -153,10 +159,26 @@ def _month_year(q, *, default_current: bool) -> tuple[int | None, int | None, st
 
 
 def _own_claims(emp, q) -> Response:
+    from . import comp_month_view as month_view
+    from . import comp_window
+    from .comp_expiry import CLAIM_KINDS
+
+    today = ist_today()
     if emp.employment_type != "staff":
         return Response(
-            {"items": [], "total": 0, "isStaff": False, "message": "Compensation is for staff employees only."}
+            {
+                "items": [],
+                "total": 0,
+                "isStaff": False,
+                "message": "Compensation is for staff employees only.",
+                "view": month_view.empty_view(today, q),
+            }
         )
+    rules = comp_window.rules_for()
+    try:
+        view = month_view.MonthView.from_query(q, today, rules)
+    except month_view.MonthError as exc:
+        return _bad(str(exc))
     qs = claims.claim_queryset().filter(employee=emp)
     status = (q.get("status") or "all").lower()
     if status not in STATUSES:
@@ -168,9 +190,34 @@ def _own_claims(emp, q) -> Response:
         return _bad("kind must be holiday_work, ot_allowance, ot_shift, birthday or use_balance.")
     if kinds:
         qs = qs.filter(kind__in=kinds)
-    rows = list(qs.order_by("-created_at", "-id")[:500])
+    # the month filter (2026-12-02): by the claim's work date (the day earned; a use of the balance: the day off)
+    counted = list(
+        qs.filter(work_date__gte=view.months_from, work_date__lte=comp_window.month_end(view.current)).values_list(
+            "work_date", flat=True
+        )
+    )
+    if view.is_default:
+        qs = qs.filter(Q(work_date__gte=view.current) | Q(status=HolidayWorkClaim.STATUS_PENDING))
+    else:
+        qs = qs.filter(work_date__gte=view.first, work_date__lte=comp_window.month_end(view.first))
+
+    def listed(c) -> bool:
+        rule_kind = CLAIM_KINDS.get(c.kind)
+        never = rule_kind is not None and rules.claim_by(c.work_date, rule_kind) is None
+        return view.keep(c.work_date, open_=c.status == HolidayWorkClaim.STATUS_PENDING, never_expires=never)
+
+    rows = [c for c in qs.order_by("-created_at", "-id")[:500] if listed(c)]
+    items = claims.claims_json(rows, for_role="employee")
+    for item, c in zip(items, rows):
+        item["earnedMonth"] = month_view.month_key(c.work_date)
     return Response(
-        {"items": claims.claims_json(rows, for_role="employee"), "total": len(rows), "isStaff": True, "message": None}
+        {
+            "items": items,
+            "total": len(rows),
+            "isStaff": True,
+            "message": None,
+            "view": view.to_json(listed_earned=[c.work_date for c in rows], counted_earned=counted),
+        }
     )
 
 
@@ -262,6 +309,25 @@ def employee_compensation_claim_detail(request: Request, pk: int) -> Response:
     return Response(status=204)
 
 
+def _last_month_still_claimable(raw_date) -> bool:
+    """A day of LAST month while last month's balance credits can still be claimed (comp_window: until the 8th of this
+    month by default). For a use of the balance that claim deadline replaces the request window's grace days (2026-12-02:
+    compensation earned in a month may be requested until the deadline, for a day of that month); the credits' own
+    deadlines and usable days are checked by create_claim. With the rule off for the balance the request window decides,
+    as before."""
+    from . import comp_window
+
+    day = parse_date(raw_date)
+    if day is None:
+        return False
+    today = ist_today()
+    last = comp_window.previous_month(today)
+    if comp_window.month_first(day) != last:
+        return False
+    end = comp_window.rules_for().month_claim_by(last, (comp_window.KIND_BALANCE,))
+    return end is not None and today <= end
+
+
 @api_view(["POST"])
 @require_auth
 def employee_compensation_use(request: Request) -> Response:
@@ -271,7 +337,7 @@ def employee_compensation_use(request: Request) -> Response:
         return refusal
     data = request.data if isinstance(request.data, dict) else {}
     raw_date = _body(data, "date", "useDate")
-    if emp.employment_type == "staff":
+    if emp.employment_type == "staff" and not _last_month_still_claimable(raw_date):
         closed = request_window.enforce_employee_date(request, raw_date)
         if closed is not None:
             return closed
@@ -627,6 +693,10 @@ def _entry_json(e: CompensationLedger) -> dict:
         ),
         "overtimeRecordId": e.overtime_record_id,
         "overtime": claims.overtime_json(e.overtime_record) if e.overtime_record_id else None,
+        # an `expired` debit (comp_expiry, 2026-12-01): the credit it took the unused remainder of
+        "expired": e.source == CompensationLedger.SOURCE_EXPIRED,
+        "expiresEntryId": e.expires_entry_id,
+        "expiresLegacyCreditId": e.expires_leave_credit_id,
     }
 
 
@@ -669,6 +739,11 @@ def _employee_balance(request: Request, emp_id: int) -> Response:
             }
         )
     figures = claims.figures_json(claims.balance_figures([emp.id]).get(emp.id))
+    # the claim window of every credit (comp_expiry, 2026-12-01): what is left of each, until when, and the next expiries
+    from . import comp_expiry
+
+    today = ist_today()
+    credits = comp_expiry.credits_of(emp)
     pending = list(
         claims.claim_queryset()
         .filter(employee=emp, kind=HolidayWorkClaim.KIND_USE_BALANCE, status=HolidayWorkClaim.STATUS_PENDING)
@@ -687,6 +762,9 @@ def _employee_balance(request: Request, emp_id: int) -> Response:
             "available": figures["available"],
             "entries": entries,
             "pendingUses": claims.claims_json(pending, for_role="hr"),
+            "credits": [c.to_json() for c in credits],
+            "expiring": comp_expiry.expiring(credits, today),
+            "usableNow": float(sum((c.free for c in comp_expiry.open_credits(credits, today)), Decimal("0.00"))),
         }
     )
 
@@ -847,6 +925,7 @@ def holiday_work_month(request: Request) -> Response:
         MAX_CLAIM_AGE_DAYS,
         OFF_SATURDAY,
         date_problem,
+        expiry_fields,
         off_saturday_staff,
         worked_ids,
     )
@@ -865,6 +944,9 @@ def holiday_work_month(request: Request) -> Response:
     first = date(year, month, 1)
     last = date(year, month, calendar.monthrange(year, month)[1])
     holidays = holiday_names(first, last)
+    from . import comp_window
+
+    expiry_rules = comp_window.rules_for()
     staff = scope_to_branch(Employee.objects.filter(employment_type="staff", status="active"), request)
     if ids["departmentId"] is not None:
         staff = staff.filter(department_id=ids["departmentId"])
@@ -918,6 +1000,9 @@ def holiday_work_month(request: Request) -> Response:
                     "eligible": eligible,
                     "claimable": problem is None,
                     "message": problem,
+                    # the claim deadline (2026-12-02): a claim for this day can be raised until expiresOn (= claimBy)
+                    # and used on a day from usableFrom to usableUntil (null = never expires / any day)
+                    **expiry_fields(cursor, expiry_rules),
                     "claimed": {"pending": len(taken["pending"]), "approved": len(taken["approved"])},
                 }
             )

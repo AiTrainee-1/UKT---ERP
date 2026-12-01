@@ -212,6 +212,32 @@ describe("the month strip of Raise", () => {
     expect(text(q("claim-punches-E22"))).toBe("10:00 - 14:00 (4 h 00 min, 4 punches)");
   });
 
+  it("says until when a day worked can be claimed, and the server's sentence once it has expired (2026-12-01)", async () => {
+    world.monthDays["2026-10"] = world.monthDays["2026-10"].map((d) =>
+      d.date === "2026-10-11"
+        ? { ...d, expiresOn: "2026-11-08", usableFrom: "2026-10-01", usableUntil: "2026-10-31" }
+        : d,
+    );
+    world.eligible["2026-10-11"] = {
+      ...world.eligible["2026-10-11"],
+      expiresOn: "2026-11-08",
+      expiryLabel: "Claim by 8 Nov (for an October day)",
+    };
+    world.eligible["2026-10-04"] = {
+      ...world.eligible["2026-10-04"],
+      claimable: false,
+      employees: [],
+      expiresOn: "2026-10-05",
+      message: "Sunday 4 Oct 2026 can no longer be claimed: its claim window closed on 5 Oct 2026, so it has expired.",
+    };
+    await openSunday();
+    expect(text(q("hw-day-2026-10-11-use-by"))).toBe("Claim by 8 Nov (for an October day)");
+    expect(text(q("claim-use-by"))).toBe("· Claim by 8 Nov (for an October day)");
+    click(must("hw-day-2026-10-04"));
+    await waitFor(() => !!q("claim-not-claimable"), "the refusal");
+    expect(text(q("claim-not-claimable"))).toContain("its claim window closed on 5 Oct 2026, so it has expired");
+  });
+
   it("opens another day when it is clicked", async () => {
     await openSunday();
     click(must("hw-day-2026-10-04"));

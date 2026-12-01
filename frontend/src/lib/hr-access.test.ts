@@ -59,6 +59,8 @@ describe("the catalogue", () => {
       "birthday_compensation",
       "compensation_placement",
       "bonus_status",
+      // Forms (2026-12-01): approve / reject employees' answers, ask for corrections, apply to the profile
+      "forms_verify",
     ]);
     // nothing hides behind a generic label: every kind has a heading of its own page
     for (const k of APPROVAL_KINDS)

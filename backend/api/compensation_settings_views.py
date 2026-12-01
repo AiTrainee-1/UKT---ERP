@@ -18,6 +18,15 @@ Body (GET, and the PUT answer):
     "holidayWork": {"enabled": false},
     "birthday": {"enabled": false, "effectiveFrom": null, "help": "..."},
     "claims": {"from": "2026-11-19", "fromText": "19 Nov 2026", "help": "...", "minFrom": "2026-11-19"},
+    "expiry": {"enabled": true, "validity": "month", "validityDays": 30, "claimUntilDay": 8,
+               "carryForwardEnabled": false, "carryFromDay": 29, "carryUntilDay": 2, "useDayInWindow": true,
+               "pendingStaysValid": true,
+               "types": {"otAllowance": true, "otShift": true, "holidayWork": true, "balance": true},
+               "appliesFrom": null,                                       (the editable keys; see EXPIRY below)
+               "typeLabels": {...}, "ruleText": "...", "note": "...", "help": "...",
+               "examples": [{"earned": "2026-11-12", "claimBy": "2026-12-08", "useBy": "2026-12-08",
+                             "usableFrom": "2026-11-01", "usableUntil": "2026-11-30",
+                             "label": "Earned 12 Nov -> claim by 8 Dec, for a day in November"}, ...]},
     "allowanceRules": [{"id": 1, "label": "1 hour", "enabled": true, "minExtraMinutes": 60, "allowanceMinutes": 30,
                         "sortOrder": 1}],
     "shiftRules": [{"id": 5, "label": "Up to 9:00 PM", "enabled": true, "untilMinutes": 1260, "shifts": 0.25,
@@ -52,6 +61,19 @@ Rules of the PUT (each a plain-sentence 400 when broken):
   * `effectiveFrom` (a date or null) for allowance and birthday. SWITCHING A FEATURE ON (off -> on) with no date named
     sets it to TODAY (IST) - it never reaches back into days already judged. Naming an earlier date is allowed (the owner
     decides; the screen warns) and is the only way to get one.
+
+EXPIRY (owner briefs 2026-12-01 / 2026-12-02, comp_window.py / comp_expiry.py; migrations 0205, 0209): compensation earned
+on day E (month M) can be REQUESTED until its claim deadline and USED only on a day of M; what is not requested by the
+deadline expires. PUT {"expiry": {...}} with any of: enabled (bool), validity ("month" | "days"), validityDays (1..366,
+used when validity is "days": the deadline is E + N days), claimUntilDay (0..28, month only: the deadline is this day of
+M+1; 0 = the last day of M), carryForwardEnabled (bool, month only; OFF since 2026-12-02), carryFromDay (1..31: earned
+on/after this day of the month ...), carryUntilDay (1..28: ... also usable until this day of the next month),
+useDayInWindow (bool: the used day must be a usable day), pendingStaysValid (bool: false = a request still waiting at the
+deadline is cancelled by the nightly job), types ({otAllowance, otShift, holidayWork, balance}: bool each; a key not sent
+keeps its value), appliesFrom (date or null: compensation earned before it never expires). Read-only: typeLabels,
+ruleText, note, help and `examples` (the server's [{earned, claimBy, useBy (= claimBy, older screens), usableFrom,
+usableUntil, label}] for the STORED values, this month's days). Changes apply from the moment they are saved; what already
+expired is never restored. Audited like every other change.
 
 `warnings` (strings; the save has happened): an allowance row that can never apply, a feature switched off or on again that
 changes days already judged, and - only while shift-based compensation is on - ONE entry when a Type 2 ladder row cannot be
@@ -150,6 +172,12 @@ def _claims_body(config) -> dict:
         "help": CLAIMS_HELP,
         # the earliest date a PUT accepts for `from` (added 2026-11-19: the date is editable, forward only)
         "minFrom": _date_json(_claims_min_from(config)),
+        # OT claims on a chosen date (2026-11-30, read-only here): from this day no automatic Type 1 allowance applies,
+        # and Type 1 allowances / Type 2 shift values are claimed or assigned on a chosen date (ot_claims.py)
+        "otClaimsFrom": _date_json(config.ot_claims_from),
+        "otClaimsFromText": (
+            f"{config.ot_claims_from.day} {config.ot_claims_from.strftime('%b %Y')}" if config.ot_claims_from else None
+        ),
     }
 
 
@@ -197,6 +225,153 @@ def _apply_claims_from(group: dict, config, today, warnings: list[str]) -> None:
         )
 
 
+EXPIRY_HELP = (
+    "Compensation earned on a day (an OT allowance, an OT shift value, Sunday or holiday work, a credit in the balance) "
+    "can be requested until its claim deadline (the claim deadline day of the next month; 0 = the end of the month it "
+    "was earned in) and used only on a day of the month it was earned in (with the carry forward on, an earning late in "
+    "the month also on the first days of the next). What is not requested by its claim deadline expires automatically "
+    "every night (a credit in the balance is taken out with an 'Expired' entry). A request sent in time stays valid until "
+    "it is decided, unless 'Pending requests stay valid' is off. Birthday Compensation keeps its own rule (the birthday "
+    "month)."
+)
+EXPIRY_NOTE = (
+    "Changes apply from the moment they are saved. Compensation that already expired is never restored: switching the "
+    "rule off or widening the window only keeps what has not expired yet."
+)
+EXPIRY_TYPE_KEYS = ("otAllowance", "otShift", "holidayWork", "balance")
+
+
+def _expiry_body(config) -> dict:
+    from . import comp_window
+
+    rules = comp_window.ExpiryRules.from_config(config)
+    types = config.expiry_types if isinstance(config.expiry_types, dict) else {}
+    return {
+        "enabled": bool(config.expiry_enabled),
+        "validity": config.expiry_validity,
+        "validityDays": config.expiry_validity_days,
+        # the claim deadline (2026-12-02): requested until this day of the next month (0 = the end of the earned month)
+        "claimUntilDay": config.expiry_claim_until_day,
+        "carryForwardEnabled": bool(config.expiry_carry_enabled),
+        "carryFromDay": config.expiry_carry_from_day,
+        "carryUntilDay": config.expiry_carry_until_day,
+        "useDayInWindow": bool(config.expiry_use_day_in_window),
+        "pendingStaysValid": bool(config.expiry_pending_survives),
+        "types": {k: bool(types.get(k, True)) for k in EXPIRY_TYPE_KEYS},
+        "appliesFrom": _date_json(config.expiry_applies_from),
+        # read-only
+        "typeLabels": dict(comp_window.KIND_LABELS),
+        "ruleText": rules.rule_text(),
+        "examples": rules.examples(ist_today()),
+        "note": EXPIRY_NOTE,
+        "help": EXPIRY_HELP,
+    }
+
+
+def _apply_expiry(group: dict, config, warnings: list) -> None:
+    """The `expiry` group of a PUT (see EXPIRY in the module docstring). Raises SettingsError (nothing saved)."""
+    from . import comp_window
+
+    where = "Expiry"
+    known = {
+        "enabled",
+        "validity",
+        "validityDays",
+        "claimUntilDay",
+        "carryForwardEnabled",
+        "carryFromDay",
+        "carryUntilDay",
+        "useDayInWindow",
+        "pendingStaysValid",
+        "types",
+        "appliesFrom",
+        # read-only keys a screen may send back unchanged
+        "typeLabels",
+        "ruleText",
+        "examples",
+        "note",
+        "help",
+    }
+    unknown = sorted(set(group) - known)
+    if unknown:
+        raise SettingsError(f"{where}: unknown setting '{unknown[0]}'.")
+    was_enabled = bool(config.expiry_enabled)
+    was_pending = bool(config.expiry_pending_survives)
+    enabled = _bool(group, "enabled", where)
+    if enabled is not None:
+        config.expiry_enabled = enabled
+    if "validity" in group:
+        validity = group["validity"]
+        if validity not in (CompensationConfig.EXPIRY_MONTH, CompensationConfig.EXPIRY_DAYS):
+            raise SettingsError(f"{where}: validity must be 'month' or 'days'.")
+        config.expiry_validity = validity
+    for key, attr, low, high, what in (
+        ("validityDays", "expiry_validity_days", 1, 366, "the number of days compensation stays valid"),
+        (
+            "claimUntilDay",
+            "expiry_claim_until_day",
+            0,
+            comp_window.MAX_CLAIM_UNTIL_DAY,
+            "the claim deadline (the day of the next month; 0 = the end of the month)",
+        ),
+        ("carryFromDay", "expiry_carry_from_day", 1, 31, "the day of the month from which it carries forward"),
+        ("carryUntilDay", "expiry_carry_until_day", 1, 28, "the day of the next month it carries forward to"),
+    ):
+        if key in group:
+            _finite(group[key], where, what)
+            value = _int(group[key], where, what)
+            if not low <= value <= high:
+                raise SettingsError(f"{where}: {what} must be between {low} and {high}.")
+            setattr(config, attr, value)
+    for key, attr in (
+        ("carryForwardEnabled", "expiry_carry_enabled"),
+        ("useDayInWindow", "expiry_use_day_in_window"),
+        ("pendingStaysValid", "expiry_pending_survives"),
+    ):
+        value = _bool(group, key, where)
+        if value is not None:
+            setattr(config, attr, value)
+    if "types" in group:
+        sent = group["types"]
+        if not isinstance(sent, dict):
+            raise SettingsError(f"{where}: types must be an object of true / false per kind.")
+        bad = sorted(set(sent) - set(EXPIRY_TYPE_KEYS))
+        if bad:
+            raise SettingsError(
+                f"{where}: unknown kind '{bad[0]}' in types (otAllowance, otShift, holidayWork, balance)."
+            )
+        current = config.expiry_types if isinstance(config.expiry_types, dict) else {}
+        merged = {k: bool(current.get(k, True)) for k in EXPIRY_TYPE_KEYS}
+        for key, value in sent.items():
+            if not isinstance(value, bool):
+                raise SettingsError(f"{where}: types.{key} must be true or false.")
+            merged[key] = value
+        config.expiry_types = merged
+    sent, applies_from = _date(group, "appliesFrom", where)
+    if sent:
+        config.expiry_applies_from = applies_from
+    if config.expiry_validity == CompensationConfig.EXPIRY_MONTH and config.expiry_carry_enabled:
+        if config.expiry_carry_from_day < 2:
+            raise SettingsError(
+                f"{where}: carrying forward from the 1st would carry the whole month: choose a day from the 2nd on, or "
+                "switch the carry forward off."
+            )
+    if was_enabled and config.expiry_enabled is False:
+        warnings.append(
+            "Expiry is switched off: from now nothing expires and no claim window is checked. What already expired is "
+            "not restored."
+        )
+    elif not was_enabled and config.expiry_enabled:
+        warnings.append(
+            "Expiry is switched on: from now compensation whose window has already ended can no longer be requested, and "
+            "the nightly job takes the unused balance of those credits out."
+        )
+    if was_pending and config.expiry_pending_survives is False:
+        warnings.append(
+            "Requests still waiting when their window ends will now be cancelled by the nightly expiry job (with a note)."
+        )
+
+
 def settings_body() -> dict:
     """The whole Settings -> Compensation body (see the module docstring)."""
     config = CompensationConfig.get()
@@ -233,6 +408,7 @@ def settings_body() -> dict:
             "help": BIRTHDAY_HELP,
         },
         "claims": _claims_body(config),
+        "expiry": _expiry_body(config),
         "allowanceRules": [
             {
                 "id": r.id,
@@ -668,9 +844,13 @@ def apply_settings(data: dict, actor: str):
     holiday_work = _group(data, "holidayWork")
     birthday = _group(data, "birthday")
     claims = _group(data, "claims")
+    expiry = _group(data, "expiry")
 
     if claims is not None:
         _apply_claims_from(claims, config, today, warnings)
+
+    if expiry is not None:
+        _apply_expiry(expiry, config, warnings)
 
     if allowance is not None:
         _apply_dated_feature(

@@ -35,6 +35,8 @@ Data categories (strictly enforced)
   have at least one employee of the category; the holiday calendar holds no employee data and is the same for both. A key
   made before categories existed has category "" and stays unscoped (exactly as it always was). `meta.category` says which
   one applied ("staff" | "production" | null for such an older key). An unrecognised stored category returns no rows.
+  A third category, "contract" (2026-12-01), belongs to the contract workers' headcount (contract_headcount, worked out live
+  per call by shared_datasets.fetch_page): only a contract key reads it, and a contract key reads nothing else.
 
 Security properties
   * the key is stored only as SHA-256; lookup is by the 8-character prefix inside THIS endpoint, then hmac.compare_digest;
@@ -386,10 +388,11 @@ def _handle(request: HttpRequest, slug: str, call: _Call) -> HttpResponse:
         return _fail(call, 400, "invalid_parameter", exc.message, parameter=exc.param)
 
     # 7  data: the caller's filters first, then the key's category (the last word: it can only narrow what was asked for)
-    queryset = sd.apply_category(dataset, sd.build_queryset(dataset, values, fields), key.category)
-    total = queryset.count()
     offset = (page - 1) * page_size
-    rows = sd.shape_rows(dataset, fields, queryset[offset : offset + page_size]) if total > offset else []
+    try:
+        total, rows = sd.fetch_page(dataset, values, fields, key.category, offset, page_size)
+    except sd.FilterError as exc:  # a computed dataset may refuse a value only it can judge (a day in the future)
+        return _fail(call, 400, "invalid_parameter", exc.message, parameter=exc.param)
     call.rows = len(rows)
     payload = {
         "data": rows,

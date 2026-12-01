@@ -71,6 +71,8 @@ describe("the Compensation group", () => {
       "Salary Slip",
       "Missed Payroll",
       "Reports",
+      // Forms (2026-12-01): right after Reports, as the owner asked
+      "Forms",
     ]);
   });
 

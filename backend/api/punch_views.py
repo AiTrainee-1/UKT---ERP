@@ -355,6 +355,14 @@ def punch_import(request: Request) -> Response:
     sheet_days: set = set()  # and the days of those rows
     plan: list[tuple] = []  # what to write, in sheet order; nothing is written until the plan is complete
 
+    # A contract worker's device user id (Employees -> Contractor Employees) is checked BEFORE any employee: such a row is
+    # a contract punch (written there, never an AttendanceLog), and an existing employee punch cannot be moved onto it.
+    from .contract_workforce.ingest import contract_ids, record_punches
+
+    code_col = header.index("Employee Code")
+    contract = contract_ids(r[code_col] for r in rows[1:] if r and len(r) > code_col and r[code_col] is not None)
+    contract_plan: list[tuple] = []
+
     for idx, raw in enumerate(rows[1:], start=2):
         if not raw or all(c is None or str(c).strip() == "" for c in raw):
             continue
@@ -374,6 +382,19 @@ def punch_import(request: Request) -> Response:
 
         if ptype not in (AttendanceLog.PUNCH_IN, AttendanceLog.PUNCH_OUT):
             errors.append(f"Row {idx}: Punch Type must be IN or OUT (got {ptype!r})")
+            continue
+
+        if code in contract:
+            if existing:
+                errors.append(
+                    f"Row {idx}: {code} is a contract worker's device ID: an employee punch cannot be moved to it -edit skipped"
+                )
+                continue
+            when = _sheet_day_time(date_raw, time_raw)
+            if when is None:
+                errors.append(f"Row {idx}: bad Date/Punch Time ({date_raw!r} {time_raw!r}) -expected YYYY-MM-DD and HH:MM:SS")
+                continue
+            contract_plan.append((contract[code], *when))
             continue
 
         emp = Employee.objects.filter(employee_code=code).first()
@@ -446,9 +467,15 @@ def punch_import(request: Request) -> Response:
         "deleteSample": delete_sample,
         "deleted": 0,
         "deleteAll": exported_ids is not None and bool(exported_ids) and not (exported_ids & seen_ids) and delete_count > 0,
+        # rows of contract workers' device ids: kept as contract punches (Employees -> Contractor Employees), not here
+        "contractPunches": len(contract_plan),
+        "contractRecorded": 0,
     }
     if preview:
         return Response(result)
+
+    if contract_plan:
+        result["contractRecorded"] = record_punches(contract_plan, source="excel")["recorded"]
 
     from .punch_history import PunchViewHistory, entry, new_batch, save_entries
 
@@ -613,6 +640,21 @@ def _reconcile_days(employee_ids: set[int], days: set, exported_range, pairs: se
         if was is not None and was["status"] != after["status"]:
             out["statusChanges"].append((pair[0], pair[1], was, after))
     return out
+
+
+def _sheet_day_time(date_raw, time_raw):
+    """(date, time) of a sheet row, read the way punch_import reads an employee row; None when it cannot be read."""
+    try:
+        pdate = date_raw.date() if isinstance(date_raw, datetime) else datetime.strptime(str(date_raw).strip()[:10], "%Y-%m-%d").date()
+        if isinstance(time_raw, datetime):
+            ptime = time_raw.time()
+        elif hasattr(time_raw, "hour"):
+            ptime = time_raw
+        else:
+            ptime = datetime.strptime(str(time_raw).strip()[:8], "%H:%M:%S").time()
+        return pdate, ptime.replace(microsecond=0)
+    except (ValueError, TypeError, AttributeError):
+        return None
 
 
 def _flag(request: Request, name: str) -> bool:

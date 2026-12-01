@@ -330,6 +330,11 @@ def code_problem(code: str, *, exclude_candidate_id=None) -> str | None:
     emp = Employee.objects.filter(employee_code__iexact=code).first()
     if emp is not None:
         return f"Employee code {code} already belongs to {emp.first_name} {emp.last_name}".strip() + "."
+    from ..contract_workforce.service import employee_code_conflict
+
+    clash = employee_code_conflict(code)
+    if clash:
+        return clash + "."
     other = (
         OnboardingCandidate.objects.filter(proposed_employee_code__iexact=code)
         .exclude(status__in=C.CLOSED)

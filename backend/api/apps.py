@@ -219,6 +219,14 @@ class ApiConfig(AppConfig):
             logger.warning("Auto-Reject Requests scheduler bootstrap skipped: %s", e)
 
         try:
+            # compensation expiry (2026-12-01): unused balance credits past their claim window, nightly at 00:10 IST
+            from . import comp_expiry_scheduler
+
+            comp_expiry_scheduler.start_scheduler_if_needed()
+        except Exception as e:
+            logger.warning("Compensation expiry scheduler bootstrap skipped: %s", e)
+
+        try:
             # the HR Automation email queue (reminders and notices of Onboarding / Offboarding / Recruitment): every minute
             from .hr_automation import scheduler as hr_automation_scheduler
 
@@ -248,3 +256,17 @@ class ApiConfig(AppConfig):
             vehicles_scheduler.start_scheduler_if_needed()
         except Exception as e:
             logger.warning("Company Vehicle overdue email check bootstrap skipped: %s", e)
+
+        try:
+            # Contractor Employees: the absent day of every contract worker with no punch, nightly at 00:20 IST (sends nothing)
+            from .contract_workforce import scheduler as contract_workforce_scheduler
+
+            contract_workforce_scheduler.start_scheduler_if_needed()
+        except Exception as e:
+            logger.warning("Contract workers absent-day scheduler bootstrap skipped: %s", e)
+
+        # On exit (dev autoreload, a gunicorn worker stopping) stop every scheduler before Python shuts the job thread pools,
+        # so no tick logs "RuntimeError: cannot schedule new futures after shutdown" (api/scheduler_exit.py).
+        from . import scheduler_exit
+
+        scheduler_exit.register()

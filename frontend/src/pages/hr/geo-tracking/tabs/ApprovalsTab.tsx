@@ -2,7 +2,17 @@
 // Verifications tab). Each request is one card: who, where to, how far it got through the approval pipeline, and the decision.
 // What HR may decide follows the approval pipeline (User Management -> Approval Workflow Control), not the status label.
 import { useState, type ReactNode } from "react";
-import { CalendarClock, Camera, CheckCircle2, Clock, ClockArrowUp, MapPin, MapPinned, ShieldAlert, XCircle } from "lucide-react";
+import {
+  CalendarClock,
+  Camera,
+  CheckCircle2,
+  Clock,
+  ClockArrowUp,
+  MapPin,
+  MapPinned,
+  ShieldAlert,
+  XCircle,
+} from "lucide-react";
 import { PipelineNote, WaitingChip } from "@/components/ApprovalTrail";
 import { DateRangeBar, OutsideRangeNote, useDateRange } from "@/components/date-range";
 import { EmptyNote } from "@/components/payroll/kit/parts";
@@ -79,11 +89,21 @@ function OvertimePunches({ session }: { session: OnDutySessionItem }) {
         {punches.map((p) => {
           const tone = OT_STATUS[p.status] ?? OT_STATUS.pending;
           return (
-            <li key={p.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-1.5 text-xs" data-testid="ot-punch">
+            <li
+              key={p.id}
+              className="flex flex-wrap items-center gap-x-3 gap-y-1 py-1.5 text-xs"
+              data-testid="ot-punch"
+            >
               <span className="rounded bg-amber-100 px-1.5 py-0.5 font-bold text-amber-800">OT {p.sequence}</span>
               <span className="font-semibold text-gray-900">{p.punchTime.slice(0, 5)}</span>
-              <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${tone.className}`}>{tone.label}</span>
-              {p.isMocked && <span className="rounded-full bg-red-50 px-2 py-0.5 text-[11px] font-semibold text-red-700">Mock location</span>}
+              <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${tone.className}`}>
+                {tone.label}
+              </span>
+              {p.isMocked && (
+                <span className="rounded-full bg-red-50 px-2 py-0.5 text-[11px] font-semibold text-red-700">
+                  Mock location
+                </span>
+              )}
               {p.accuracyM != null && <span className="text-gray-500">±{Math.round(p.accuracyM)} m</span>}
               <a
                 className="text-[#006496] underline-offset-2 hover:underline"
@@ -120,8 +140,8 @@ function OvertimePunches({ session }: { session: OnDutySessionItem }) {
         })}
       </ul>
       <p className="mt-1 text-[11px] leading-snug text-gray-500">
-        Not attendance: these follow this request&rsquo;s decision; once approved, the last one counts as the day&rsquo;s
-        overtime end.
+        Not attendance: these follow this request&rsquo;s decision; once approved, the last one counts as the
+        day&rsquo;s overtime end.
       </p>
       <PunchPhotosDialog verification={open} onClose={() => setOpen(null)} />
     </div>

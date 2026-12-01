@@ -134,6 +134,8 @@ SOURCE_LABELS = {
     CompensationLedger.SOURCE_BIRTHDAY: "Birthday credit",
     CompensationLedger.SOURCE_REDEMPTION: "Used",
     CompensationLedger.SOURCE_LEGACY_CREDIT: "Earlier Alternative Day credit",
+    # not used inside its claim window (comp_expiry, 2026-12-01)
+    CompensationLedger.SOURCE_EXPIRED: "Expired",
 }
 
 CLAIM_STATUS_LABELS = {
@@ -143,6 +145,9 @@ CLAIM_STATUS_LABELS = {
 }
 
 OPEN = HolidayWorkClaim.OPEN_STATUSES
+
+# claim_json's `detail` when the caller passed none (None is a real answer: the block could not be built)
+_DETAIL_UNSET = object()
 
 # Holiday work on the employee's OWN off day that is neither a Sunday nor a declared holiday: an off Saturday (the shift
 # assignment's saturday_off; owner decision 4: working a day off is ordinary holiday work).
@@ -195,8 +200,15 @@ def what_text(claim: HolidayWorkClaim) -> str:
     when = date_text(claim.work_date)
     kind = claim.kind
     if kind == HolidayWorkClaim.KIND_OT_ALLOWANCE:
+        if claim.use_date:  # placed on a chosen date (OT claims v2, 2026-11-30)
+            return f"OT late-in allowance claim ({claim.minutes or 0} min) for {date_text(claim.use_date)}"
         return f"OT late-in allowance claim for {when}"
     if kind == HolidayWorkClaim.KIND_OT_SHIFT:
+        if claim.use_date:
+            return (
+                f"OT shift compensation claim ({shifts_text(claim.use_shifts or claim.shifts)} shift on "
+                f"{date_text(claim.use_date)})"
+            )
         return f"OT shift compensation claim for {when}"
     if kind == HolidayWorkClaim.KIND_BIRTHDAY:
         return f"birthday compensation claim for {when}"
@@ -415,9 +427,21 @@ def _window_error(day: dt.date, ctx: Context) -> ClaimError | None:
     return None
 
 
-def _old_rule_error(kind: str, day: dt.date, ctx: Context) -> ClaimError | None:
+def expiry_error(earned: dt.date, kind: str, ctx: Context, what: str = "this compensation") -> ClaimError | None:
+    """The claim window (comp_window, Settings -> Compensation -> expiry): compensation earned on `earned` can only be
+    requested until its window ends (code `expired`). `kind` is the rule kind (otAllowance / otShift / holidayWork)."""
+    from . import comp_window
+
+    rules = comp_window.rules_for(ctx.cfg)
+    if rules.is_expired(earned, ctx.today, kind):
+        return ClaimError("expired", rules.expired_text(earned, kind, what))
+    return None
+
+
+def _old_rule_error(kind: str, day: dt.date, ctx: Context, record: OvertimeRecord | None = None) -> ClaimError | None:
     """ot_* and birthday follow the claim rules only from claims_from on (owner decision 6: no history rewrite); a
-    birthday also from the birthday-only CompensationConfig.birthday_claims_from (owner 2026-11-25)."""
+    birthday also from the birthday-only CompensationConfig.birthday_claims_from (owner 2026-11-25). An OT record under the
+    chosen-date rules (ot_claims.is_v2_record: from CompensationConfig.ot_claims_from, 2026-11-30) is claimed too."""
     if kind == HolidayWorkClaim.KIND_BIRTHDAY:
         if ctx.cfg.birthday_claims_apply_on(day):
             return None
@@ -427,6 +451,11 @@ def _old_rule_error(kind: str, day: dt.date, ctx: Context) -> ClaimError | None:
         )
     if ctx.cfg.claims_apply_on(day):
         return None
+    if record is not None and kind in HolidayWorkClaim.OT_KINDS:
+        from . import ot_claims
+
+        if ot_claims.is_v2_record(record, ctx.cfg):
+            return None
     since = date_text(ctx.cfg.claims_from)
     if kind == HolidayWorkClaim.KIND_OT_ALLOWANCE:
         text = f"Before {since} the late-in allowance was applied automatically, so there is nothing to claim."
@@ -495,7 +524,7 @@ def _check(employee: Employee, kind: str, target, ctx: Context) -> dict:
                     f"{date_text(day)} is neither a Sunday, a declared holiday nor {whose} off Saturday, so there is no "
                     "holiday work to claim.",
                 )
-        err = _window_error(day, ctx)
+        err = _window_error(day, ctx) or expiry_error(day, "holidayWork", ctx, "this Sunday / holiday work")
         if err:
             raise err
         from .holiday_work_views import worked_ids
@@ -527,7 +556,16 @@ def _check(employee: Employee, kind: str, target, ctx: Context) -> dict:
                 OvertimeRecord.OT_TYPE_SHIFT: "shift compensation (Type 2)",
             }.get(record.ot_type, "an older overtime record: please contact HR about it")
             raise ClaimError("not_eligible", f"The overtime of {date_text(day)} is {actual}.")
-        err = _old_rule_error(kind, day, ctx) or _window_error(day, ctx)
+        err = (
+            _old_rule_error(kind, day, ctx, record)
+            or _window_error(day, ctx)
+            or expiry_error(
+                day,
+                "otAllowance" if kind == HolidayWorkClaim.KIND_OT_ALLOWANCE else "otShift",
+                ctx,
+                "this overtime",
+            )
+        )
         if err:
             raise err
         if record.status == OvertimeRecord.STATUS_REJECTED:
@@ -695,6 +733,12 @@ def _use_balance_check(employee: Employee, day: dt.date, shifts: Decimal, ctx: C
     existing = _open_claim(employee, HolidayWorkClaim.KIND_USE_BALANCE, day, ctx=ctx)
     if existing is not None:
         raise _already(existing, ctx)
+    # the claim window (comp_expiry / comp_window): only credits whose window allows today and the day off count
+    from . import comp_expiry
+
+    refused = comp_expiry.use_refusal(employee, ctx.today, day, shifts)
+    if refused is not None:
+        raise ClaimError(*refused)
     figures = balance_figures([employee.id]).get(employee.id) or {"available": ZERO, "pending": ZERO, "balance": ZERO}
     if shifts > figures["available"]:
         pending = figures["pending"]
@@ -767,6 +811,24 @@ def create_claim(
         raise ClaimError("invalid", "raised_by_role must be hr or employee.")
     if not isinstance(date, dt.date):
         raise ClaimError("invalid", "date must be a date (YYYY-MM-DD).")
+    if kind == HolidayWorkClaim.KIND_OT_ALLOWANCE and placement is None:
+        # OT claims v2 (2026-11-30): an allowance under the chosen-date rules posted the old way (no date: older app
+        # builds, the old raise-on-behalf call) is placed on the next working day after the OT date, validated by the
+        # same day rule as a date chosen on the calendar
+        from . import ot_claims
+
+        fallback = ot_claims.legacy_use_date(employee, date, overtime_record)
+        if fallback is not None:
+            record, use_date = fallback
+            return ot_claims.create_claim(
+                employee=employee,
+                source=f"{ot_claims.SOURCE_ALLOWANCE}:{record.id}",
+                use_date=use_date,
+                reason=reason,
+                raised_by_role=raised_by_role,
+                raised_by_name=raised_by_name,
+                request=request,
+            )
     ctx = ctx or context(for_employee=raised_by_role == HolidayWorkClaim.RAISED_BY_EMPLOYEE)
     # a list's snapshot of the open claims is never trusted for a write; a write may work the birthday's day out again
     ctx = replace(ctx, known=None, refresh=True)
@@ -840,7 +902,7 @@ def create_claim(
         if problem:
             raise ClaimError("no_hod", problem, 409)
         if placement is not None and kind != HolidayWorkClaim.KIND_USE_BALANCE:
-            _placement_check(locked, kind, value, placement, ctx)
+            _placement_check(locked, kind, value, placement, ctx, earned=record.date if record is not None else date)
 
         claim = HolidayWorkClaim(
             employee=locked,
@@ -953,18 +1015,27 @@ def _placement_precheck(kind: str, raised_by_role: str, placement: Placement) ->
         )
 
 
-def _placement_check(employee: Employee, kind: str, value: Decimal, placement: Placement, ctx: Context) -> None:
+def _placement_check(
+    employee: Employee, kind: str, value: Decimal, placement: Placement, ctx: Context, earned: dt.date | None = None
+) -> None:
     """Under the employee lock: the credit covers the shifts placed (a credit placed at once) or the source credit still
-    has them (a use_balance placement from a credit), and the calendar offers that day for that amount."""
+    has them (a use_balance placement from a credit), the day lies in the claim window of what is placed (comp_window:
+    the work date of a credit placed at once, the earned day of the source credit), and the calendar offers that day for
+    that amount."""
+    from . import comp_window
     from . import compensation_placement as places
 
     shifts = placement.shifts
+    rules = comp_window.rules_for(ctx.cfg)
     if kind != HolidayWorkClaim.KIND_USE_BALANCE:
         if shifts > value:
             raise ClaimError(
                 "not_eligible",
                 f"The credit is {shifts_text(value)} shift, so {shifts_text(shifts)} cannot be placed from it.",
             )
+        rule_kind = "holidayWork" if kind == HolidayWorkClaim.KIND_HOLIDAY_WORK else "otShift"
+        if earned is not None and not rules.use_day_ok(earned, placement.use_date, rule_kind):
+            raise ClaimError("day_outside_window", rules.outside_text(earned, placement.use_date, rule_kind))
     elif placement.source_claim_id is not None:
         source = (
             HolidayWorkClaim.objects.select_for_update(of=("self",))
@@ -983,6 +1054,10 @@ def _placement_check(employee: Employee, kind: str, value: Decimal, placement: P
                 "be placed.",
                 409,
             )
+        if not rules.request_open(source.work_date, ctx.today, "balance"):
+            raise ClaimError("expired", rules.expired_text(source.work_date, "balance", "that credit"))
+        if not rules.use_day_ok(source.work_date, placement.use_date, "balance"):
+            raise ClaimError("day_outside_window", rules.outside_text(source.work_date, placement.use_date, "balance"))
     refusal = places.day_refusal(employee, placement.use_date, shifts, ctx.today)
     if refusal:
         raise ClaimError("date_not_allowed", refusal)
@@ -1001,8 +1076,11 @@ def hod_dedupe(claim: HolidayWorkClaim) -> str:
         status=HolidayWorkClaim.STATUS_REJECTED,
     ).count()
     shifts = Decimal(claim.shifts or 0).quantize(Decimal("0.01"))
+    # a claim placed on a chosen date (2026-11-28 / 2026-11-30) raised again for ANOTHER date is news too
+    placed = f":u{claim.use_date.isoformat()}" if claim.use_date else ""
     return (
         f"{claim.employee_id}:{claim.kind}:{claim.work_date.isoformat()}:{shifts}:{int(claim.minutes or 0)}:r{rejected}"
+        f"{placed}"
     )
 
 
@@ -1050,6 +1128,15 @@ def _refresh_evidence(claim: HolidayWorkClaim) -> None:
             sync_overtime(day, day, settings=settings, employee_ids=[claim.employee_id], prune=True)
     except Exception:
         logger.exception("Bringing the OT row of claim %s in step failed", claim.pk)
+    # an allowance placed on a chosen date (2026-11-30): that day is judged at the approval too, when it has come
+    use_day = claim.use_date
+    if claim.kind == HolidayWorkClaim.KIND_OT_ALLOWANCE and use_day and use_day <= ist_today():
+        if not effects.month_locked(use_day):
+            try:
+                with transaction.atomic():
+                    compute_range_records(claim.employee, use_day, use_day, settings)
+            except Exception:
+                logger.exception("Working out the chosen day of claim %s again failed", claim.pk)
 
 
 def _approval_problem(claim: HolidayWorkClaim) -> str | None:
@@ -1274,11 +1361,12 @@ def effect_text(claim: HolidayWorkClaim) -> str:
         return "Waiting for the next approver."
     kind = claim.kind
     if kind == HolidayWorkClaim.KIND_OT_ALLOWANCE:
-        applies = None
-        try:
-            applies = _effects().next_working_day(claim.employee, claim.work_date)
-        except Exception:
-            logger.exception("next_working_day failed for claim %s", claim.pk)
+        applies = claim.use_date
+        if applies is None:
+            try:
+                applies = _effects().next_working_day(claim.employee, claim.work_date)
+            except Exception:
+                logger.exception("next_working_day failed for claim %s", claim.pk)
         when = _short_day(applies) if applies else "the next working day"
         return f"Late-in allowance of {claim.minutes or 0} min applies on {when}."
     if kind == HolidayWorkClaim.KIND_USE_BALANCE:
@@ -1437,6 +1525,7 @@ def claim_json(
     holidays: dict | None = None,
     hods: dict | None = None,
     placed: dict | None = None,
+    detail=_DETAIL_UNSET,
 ) -> dict:
     """One claim as JSON (camelCase) for `for_role` ("hr" | "employee" | "hod"). The keys the holiday-work claim always
     had (id, the employee columns, workDate, dayKind, holidayName, shifts, reason, status, requestedBy, reviewedBy,
@@ -1452,7 +1541,11 @@ def claim_json(
     sourceClaimId, compType / compTypeLabel (Shift / Overtime / Sunday / Holiday work compensation, birthday credit,
     balance), and for an approved credit claim placed / leftToPlace (what of it is already placed, what is still to
     place: never more than the credit; the balance still caps it). `placed` ({credit claim id: shifts placed}) is passed
-    by a list."""
+    by a list.
+
+    Since 2026-12-02, additive: compDetail, the one block of the request's complete details every screen shows
+    (compensation_detail.py). `detail` is passed by a list (claims_json reads them all at once); without it the claim's
+    own block is read here (a handful of queries: a detail endpoint, a decision's answer)."""
     work_date = claim.work_date
     names = holidays if holidays is not None else holiday_names(work_date, work_date)
     kind = claim.kind or HolidayWorkClaim.KIND_HOLIDAY_WORK
@@ -1471,18 +1564,34 @@ def claim_json(
     if for_role == "hod" and kind in HOD_REASON_PREFIX:
         # older HOD app builds read every row as Sunday / holiday work ("approving adds <shifts> to the balance"): the
         # reason they show says what the claim really is (verification 2026-11-19, old app builds)
-        reason = f"{HOD_REASON_PREFIX[kind]}: {reason}" if reason else HOD_REASON_PREFIX[kind]
+        prefix = HOD_REASON_PREFIX[kind]
+        if claim.use_date and kind == HolidayWorkClaim.KIND_OT_ALLOWANCE:
+            prefix = (
+                f"OT late-in allowance of {claim.minutes or 0} min placed on {date_text(claim.use_date)} (nothing is "
+                "added to the balance)"
+            )
+        elif claim.use_date and kind == HolidayWorkClaim.KIND_OT_SHIFT:
+            prefix = (
+                f"OT shift compensation: {shifts_text(claim.use_shifts or claim.shifts)} shift given on "
+                f"{date_text(claim.use_date)}"
+            )
+        reason = f"{prefix}: {reason}" if reason else prefix
     entry = _ledger_entry(claim)
     applies_on = None
     if kind == HolidayWorkClaim.KIND_OT_ALLOWANCE:
-        try:
-            applies_on = _effects().next_working_day(claim.employee, work_date)
-        except Exception:
-            logger.exception("next_working_day failed for claim %s", claim.pk)
+        applies_on = claim.use_date  # placed on a chosen date (2026-11-30); else the legacy next working day
+        if applies_on is None:
+            try:
+                applies_on = _effects().next_working_day(claim.employee, work_date)
+            except Exception:
+                logger.exception("next_working_day failed for claim %s", claim.pk)
     pending = claim.status == HolidayWorkClaim.STATUS_PENDING
     from . import compensation_placement as places
+    from . import ot_claims
 
     use_day, use_shifts = places.placed_day(claim)
+    if kind == HolidayWorkClaim.KIND_OT_ALLOWANCE and claim.use_date:
+        use_day, use_shifts = claim.use_date, None
     credit_placed = credit_left = None
     if kind in HolidayWorkClaim.CREDIT_KINDS and claim.status == HolidayWorkClaim.STATUS_APPROVED:
         done, rest = places.credit_left(claim, placed.get(claim.id, ZERO) if placed is not None else None)
@@ -1514,9 +1623,13 @@ def claim_json(
         "overtimeRecordId": claim.overtime_record_id,
         "overtime": overtime_json(claim.overtime_record) if claim.overtime_record_id else None,
         "useDate": use_day.isoformat() if use_day else None,
-        "useShifts": float(use_shifts) if use_day else None,
+        "useShifts": float(use_shifts) if use_day and use_shifts is not None else None,
         "hrStep": bool(claim.hr_step),
-        "stage": places.stage(claim) if claim.hr_step else None,
+        # where a pending claim waits: "hod" | "hr" (an hr_step claim after the head approved); null once decided
+        "stage": (places.stage(claim) if claim.hr_step else places.STAGE_HOD) if pending else None,
+        # OT claims v2 (2026-11-30), additive: the OT date of an OT claim and a readable phrase of what it gives
+        "otDate": work_date.isoformat() if kind in HolidayWorkClaim.OT_KINDS else None,
+        "what": ot_claims.what_text(claim) if kind in HolidayWorkClaim.OT_KINDS else what_text(claim),
         "sourceClaimId": claim.source_claim_id,
         "compType": comp_type,
         "compTypeLabel": places.TYPE_LABELS.get(comp_type) if comp_type else None,
@@ -1540,11 +1653,21 @@ def claim_json(
         and (
             for_role == "hr" or (for_role == "employee" and claim.raised_by_role == HolidayWorkClaim.RAISED_BY_EMPLOYEE)
         ),
+        # the request's complete details, the same on every screen (compensation_detail.py, 2026-12-02); null when they
+        # could not be built (the screen keeps its old view)
+        "compDetail": (_comp_detail().claim_detail(claim) if detail is _DETAIL_UNSET else detail),
     }
 
 
+def _comp_detail():
+    from . import compensation_detail
+
+    return compensation_detail
+
+
 def claims_json(claims: list[HolidayWorkClaim], *, for_role: str = "hr") -> list[dict]:
-    """A list of claims, with the holiday names and Department Heads looked up once for the whole list."""
+    """A list of claims, with the holiday names, Department Heads and compensation details (compDetail) looked up once
+    for the whole list."""
     if not claims:
         return []
     from .holiday_work_views import hod_names
@@ -1558,7 +1681,11 @@ def claims_json(claims: list[HolidayWorkClaim], *, for_role: str = "hr") -> list
     placed = places.placed_from(
         c.id for c in claims if c.kind in HolidayWorkClaim.CREDIT_KINDS and c.status == HolidayWorkClaim.STATUS_APPROVED
     )
-    return [claim_json(c, for_role=for_role, cfg=cfg, holidays=holidays, hods=hods, placed=placed) for c in claims]
+    details = _comp_detail().claim_details(claims)
+    return [
+        claim_json(c, for_role=for_role, cfg=cfg, holidays=holidays, hods=hods, placed=placed, detail=details.get(c.id))
+        for c in claims
+    ]
 
 
 def places_kinds() -> tuple[str, ...]:

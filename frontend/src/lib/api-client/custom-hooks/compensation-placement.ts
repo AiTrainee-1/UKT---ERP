@@ -14,7 +14,7 @@ import { invalidateCompensation } from "./compensation";
 import { normalizeClaim, type CompensationClaim } from "./compensation-claims";
 
 /** What is placed: a Type 2 OT record, a day off worked, an approved credit claim, or the balance as a whole. */
-export type PlacementSourceType = "overtime" | "holiday_work" | "claim" | "balance" | "relaxation";
+export type PlacementSourceType = "overtime" | "holiday_work" | "claim" | "balance" | "relaxation" | "allowance";
 
 /** shift = a Type 2 OT record, overtime = an OT shift credit, sunday / holiday = a day off worked, birthday = an older
  *  birthday credit, balance = the balance as a whole. */
@@ -46,6 +46,23 @@ export type PlacementSource = PlacementSourceKey & {
   placesAtOnce: boolean;
   /** True for a Type 2 record HR assigns directly: the calendar only picks the granted date (2026-11-28). */
   assignOnly?: boolean;
+  /** A Type 1 allowance (source `allowance:<id>`, 2026-11-30): its minutes. Absent for the other sources. */
+  minutes?: number | null;
+  /** A Type 2 record placed whole (2026-11-30): its shift value. Absent on an older backend (`total` says it). */
+  shifts?: number | null;
+  /** The claim window (2026-12-01): the last day it can be requested / used (null = never expires), the first day it may
+   *  be used on, and the server's "Use by 30 Nov". An expired source has `canClaim: false`, `refusalCode` "expired". */
+  expiresOn?: string | null;
+  usableFrom?: string | null;
+  expiryLabel?: string | null;
+  /** The claim deadline (2026-12-02): the same day as `expiresOn`. */
+  claimBy?: string | null;
+  /** The last day it may be used on (the end of the earned month, or the carry-forward's day). */
+  usableUntil?: string | null;
+  canClaim?: boolean;
+  /** An allowance, or a Type 2 record under the chosen-date rules (2026-11-30): HR assigns it with POST
+   *  compensation/ot/assign (applies at once); POST compensation/placements refuses it (use_assign / whole_value). */
+  assignAtOnce?: boolean;
   canPlace: boolean;
   /** Why nothing can be placed (shown; the calendar stays readable). */
   refusal: string | null;
@@ -107,6 +124,11 @@ export type PlacementDay = {
   lastPunch: string | null;
   manual: boolean;
   placed: PlacementOnDay[];
+  // ── a Type 1 allowance's calendar (source `allowance:<id>`, 2026-11-30): absent for the other sources ──
+  /** The stored day is Late. */
+  isLate?: boolean;
+  /** How late the first punch was against that day's on-time limit (shown on every late day, fitting or not). */
+  lateMinutes?: number | null;
 };
 
 /** One of the employee's OPEN placements in the window (any source, whoever placed them), soonest first. */
@@ -129,6 +151,9 @@ export type PlacementItem = {
   requestedBy: string | null;
   reason: string | null;
   canWithdraw: boolean;
+  /** The placement's full details (owner brief 2026-12-02), read by components/compensation-detail; an older backend
+   *  sends none. */
+  compDetail?: unknown;
 };
 
 /** GET /api/compensation/placements/calendar: one employee's month for placing from one source. */

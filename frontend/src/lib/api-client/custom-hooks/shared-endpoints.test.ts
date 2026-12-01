@@ -8,6 +8,7 @@ import {
   getSharedEndpointsQueryKey,
   getSharedGuideQueryKey,
   getSharedKeysQueryKey,
+  keyCategoriesOf,
   keyStatus,
   readActivity,
   readCatalog,
@@ -114,6 +115,45 @@ describe("readEndpoint", () => {
       version: "abc",
       liveKeyCount: 2,
     });
+  });
+});
+
+describe("the key categories of a dataset (2026-12-01: Contract workers)", () => {
+  it("reads keyCategories and the catalog's categories; contract_headcount is Contract workers only", () => {
+    const catalog = readCatalog({
+      datasets: [
+        { key: "employees", label: "Employees", keyCategories: ["staff", "production"], fields: [], filters: [] },
+        { key: "contract_headcount", label: "Contract", keyCategories: ["contract"], fields: [], filters: [] },
+        // an older server that does not say: the rule decides
+        { key: "departments", label: "Departments", fields: [], filters: [] },
+      ],
+      categories: [
+        { key: "staff", label: "Staff", datasets: ["employees", "departments"] },
+        { key: "contract", label: "Contract workers", datasets: ["contract_headcount"] },
+        { key: "everything", label: "Bad", datasets: [] },
+      ],
+    });
+    expect(catalog.datasets.map((d) => d.keyCategories)).toEqual([
+      ["staff", "production"],
+      ["contract"],
+      ["staff", "production"],
+    ]);
+    expect(catalog.categories.map((c) => c.key)).toEqual(["staff", "contract"]);
+    expect(catalog.categories[1]).toEqual({
+      key: "contract",
+      label: "Contract workers",
+      datasets: ["contract_headcount"],
+    });
+  });
+
+  it("falls back to the rule when the catalog sends nothing, and reads a contract key", () => {
+    expect(keyCategoriesOf({ key: "contract_headcount" })).toEqual(["contract"]);
+    expect(keyCategoriesOf({ key: "holidays", keyCategories: [] })).toEqual(["staff", "production"]);
+    expect(keyCategoriesOf(undefined)).toEqual(["staff", "production"]);
+    const catalog = readCatalog({ datasets: [{ key: "contract_headcount", categoryScope: "contract" }] });
+    expect(catalog.datasets[0].keyCategories).toEqual(["contract"]);
+    expect(catalog.categories.find((c) => c.key === "contract")?.datasets).toEqual(["contract_headcount"]);
+    expect(readKey({ id: 8, category: "contract", expiresAt: null }).category).toBe("contract");
   });
 });
 

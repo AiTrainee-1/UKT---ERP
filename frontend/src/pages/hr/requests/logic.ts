@@ -102,6 +102,9 @@ export type HubItem = {
   submittedAt: string | null;
   decided: HubDecision | null;
   extra: Record<string, unknown>;
+  /** A compensation request's full details (owner brief 2026-12-02, components/compensation-detail): additive, read
+   *  loosely; an older server sends none and the detail dialog keeps its general view. */
+  compDetail?: unknown;
 };
 
 export type HubKind = {
@@ -218,6 +221,32 @@ export function normalizeHub(raw: Partial<HubResponse> | null | undefined): HubR
 /** The birthday a Birthday Compensation request belongs to ("2026-03-05"), or null for any other request. */
 export const birthdayOf = (item: Pick<HubItem, "kind" | "extra">): string | null =>
   item.kind === "birthday_compensation" && typeof item.extra.birthday === "string" ? item.extra.birthday : null;
+
+/**
+ * Where a compensation day on a chosen date came from, when it is an OT shift claim or the employee raised it (OT claims
+ * on a chosen date, 2026-11-30): "OT of 12 Nov 2026 · raised by the employee in the app". Null for anything else. The day
+ * and the value themselves are the requested line ("Day off on: 3 Dec 2026 · 0.75 shift").
+ */
+export function placementOrigin(
+  item: Pick<HubItem, "kind" | "extra"> & { details?: HubItem["details"] },
+): string | null {
+  if (item.kind !== "compensation_placement") return null;
+  const extra = item.extra ?? {};
+  // the server lists the OT day among the details ("OT date"); a newer one may send it in extra too
+  const fromDetails = (item.details ?? []).find((d) => d.label === "OT date")?.value ?? null;
+  const otDate =
+    typeof extra.otDate === "string"
+      ? extra.otDate
+      : typeof extra.workDate === "string"
+        ? extra.workDate
+        : fromDetails && /^\d{4}-\d{2}-\d{2}/.test(fromDetails)
+          ? fromDetails
+          : null;
+  const parts: string[] = [];
+  if (extra.claimKind === "ot_shift" && otDate) parts.push(`OT of ${dayText(otDate)}`);
+  if (extra.raisedByRole === "employee") parts.push("raised by the employee in the app");
+  return parts.length > 0 ? parts.join(" · ") : null;
+}
 
 // ─── filters ───────────────────────────────────────────────────────────────────────────────────────────────────────
 

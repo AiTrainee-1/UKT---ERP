@@ -303,3 +303,49 @@ def claim_raised(claim) -> None:
         pass  # already told
     except Exception:
         logger.exception("Could not notify the claim %s raised by HR", getattr(claim, "pk", None))
+
+
+# ── OT claims on a chosen date (2026-11-30, ot_claims.py) ─────────────────────────────────────────────────────────────
+# HR assigning a Type 1 allowance / a Type 2 shift value on a date applies it at once: the employee is told in the app and on
+# the phone (a Notification row is the push). Never WhatsApp or email.
+
+
+def claim_assigned_text(claim) -> tuple[str, str]:
+    earned = _day(claim.work_date)
+    when = _day(claim.use_date)
+    if claim.kind == "ot_allowance":
+        return (
+            "OT allowance applied",
+            f"HR placed your {claim.minutes or 0} min OT late-in allowance (earned on {earned}) on {when}: you are not "
+            "marked late on that day if you arrive within it.",
+        )
+    return (
+        "OT compensation applied",
+        f"HR gave your OT shift compensation ({_shifts(claim.use_shifts or claim.shifts)}, overtime of {earned}) on "
+        f"{when} as a paid day off.",
+    )
+
+
+def claim_assigned(claim) -> None:
+    """Tell the employee that HR assigned an OT compensation on a date (Phone Notify Control's "Compensation & overtime"
+    switch, like the overtime decisions). One notification per claim. Never raises."""
+    from . import push_recipients
+    from .models import Notification
+
+    if not push_recipients.allows(claim.employee_id):
+        return
+    try:
+        title, body = claim_assigned_text(claim)
+        with transaction.atomic():
+            Notification.objects.create(
+                employee_id=claim.employee_id,
+                type=NOTIFICATION_TYPE,
+                title=title,
+                message=body,
+                source=SOURCE_OT,
+                dedupe_key=f"claim:{claim.pk}:assigned",
+            )
+    except IntegrityError:
+        pass  # already told
+    except Exception:
+        logger.exception("Could not notify the claim %s assigned by HR", getattr(claim, "pk", None))

@@ -45,6 +45,67 @@ export type CompensationClaimsInfo = {
   minFrom?: string | null;
   /** The server's explanation of the date. */
   help?: string;
+  /** From this day (1 Nov 2026) OT is placed on a chosen date and Type 1 is no longer automatic (2026-11-30, read-only).
+   *  Absent on an older backend. */
+  otClaimsFrom?: string | null;
+  /** "1 Nov 2026": the server's own words for `otClaimsFrom`. */
+  otClaimsFromText?: string | null;
+};
+
+/** The four kinds of compensation the claim window applies to (2026-12-01). */
+export type CompensationExpiryTypes = {
+  otAllowance: boolean;
+  otShift: boolean;
+  holidayWork: boolean;
+  balance: boolean;
+};
+
+/**
+ * Claim window & expiry (owner brief 2026-12-01): compensation earned on day E can be requested and used only inside its
+ * window, then it expires. `validity` "month" = the month it was earned (an earning on or after `carryFromDay` runs to
+ * `carryUntilDay` of the next month while `carryForwardEnabled`); "days" = `validityDays` after it was earned.
+ * `useDayInWindow`: the day it is used on must be inside the window too. `pendingStaysValid`: a request sent in time stays
+ * valid until it is decided. `appliesFrom`: only compensation earned from that day (null = everything). `note` and
+ * `examples` are read-only (the examples are worked out for the SAVED values). Absent on an older backend.
+ */
+export type CompensationExpirySettings = {
+  enabled: boolean;
+  validity: "month" | "days";
+  validityDays: number;
+  /** The claim deadline (2026-12-02): compensation earned in a month can be requested until this day of the next month
+   *  (0 = the end of the earned month). 0..28, 8 by default. Absent on an older backend. */
+  claimUntilDay?: number;
+  carryForwardEnabled: boolean;
+  carryFromDay: number;
+  carryUntilDay: number;
+  useDayInWindow: boolean;
+  pendingStaysValid: boolean;
+  types: CompensationExpiryTypes;
+  appliesFrom: string | null;
+  // ── read-only (the server ignores them on a save) ──
+  /** The server's words for each kind ({otAllowance: "OT allowance (Type 1)", ...}). */
+  typeLabels?: Record<string, string> | null;
+  /** The saved rule in one sentence. */
+  ruleText?: string | null;
+  /** "Changes apply from the moment they are saved. Compensation that already expired is never restored ..." */
+  note?: string | null;
+  help?: string | null;
+  /** Worked out by the server for the SAVED values, from this month's days. */
+  examples?: {
+    earned: string;
+    useBy: string;
+    usableFrom?: string | null;
+    usableUntil?: string | null;
+    claimBy?: string | null;
+    label?: string | null;
+  }[];
+};
+
+/** What a save sends of it (the read-only `note` / `examples` never). */
+export type CompensationExpiryInput = Partial<
+  Omit<CompensationExpirySettings, "note" | "examples" | "types" | "typeLabels" | "ruleText" | "help">
+> & {
+  types?: Partial<CompensationExpiryTypes>;
 };
 
 /** One entry of the quarters rule's dated history. */
@@ -72,6 +133,10 @@ export type CompensationSettings = {
   };
   /** Absent on an older backend. */
   claims?: CompensationClaimsInfo | null;
+  /** The OT claims date (2026-11-30) if a server sends it at the top level (the backend sends `claims.otClaimsFrom`). */
+  otClaimsFrom?: string | null;
+  /** Claim window & expiry (2026-12-01). Absent on an older backend. */
+  expiry?: CompensationExpirySettings | null;
   windows: { enabled: boolean };
   holidayWork: { enabled: boolean };
   birthday: { enabled: boolean; effectiveFrom: string | null };
@@ -100,6 +165,8 @@ export type CompensationSettingsInput = {
   birthday?: { enabled?: boolean; effectiveFrom?: string | null };
   /** Moves the claims date LATER (the server refuses an earlier date or a blank one with a 400 and its reason). */
   claims?: { from?: string };
+  /** Claim window & expiry (2026-12-01); sent only when the server reports the block. */
+  expiry?: CompensationExpiryInput;
   allowanceRules?: (Omit<CompensationAllowanceRule, "id"> & { id?: number })[];
   shiftRules?: (Omit<CompensationShiftRule, "id"> & { id?: number })[];
 };

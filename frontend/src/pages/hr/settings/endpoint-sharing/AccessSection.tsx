@@ -1,6 +1,7 @@
 import { Field, ToggleField } from "../kit/Field";
 import { SettingBlock } from "../kit/SettingBlock";
 import { Input } from "@/components/ui/input";
+import { keyCategoriesOf } from "@/lib/api-client/custom-hooks";
 import { KeysPanel } from "./KeysPanel";
 import { OriginsPanel } from "./OriginsPanel";
 import { RATE_LIMIT_MAX } from "./form";
@@ -113,7 +114,12 @@ export function AccessSection({ draft, patch, readOnly, errors, saved, dataset, 
         purpose="A key is the password an application sends with every call. Make one key for each application, so you can revoke one without stopping the others. A key belongs to this endpoint only and can read nothing else."
         note="The whole key is shown once, when it is made. Copy it then."
       >
-        <KeysPanel endpointId={saved?.id ?? null} readOnly={readOnly} maxLive={limits.maxLiveKeysPerEndpoint} />
+        <KeysPanel
+          endpointId={saved?.id ?? null}
+          readOnly={readOnly}
+          maxLive={limits.maxLiveKeysPerEndpoint}
+          categories={keyCategoriesOf(dataset)}
+        />
       </SettingBlock>
     </div>
   );

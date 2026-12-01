@@ -135,7 +135,7 @@ One engine decides who may approve every kind of request; HR configures it in **
 - **GET /api/attendance/employee-punches** — `@require_hr`, branch-scoped. `?code=` (case-insensitive) or `?employeeId=`, `&month=&year=` (default this month). Every punch of one employee's month (the Employee Attendance Search's "Every punch" column): `{employee {id, code, name, employmentType}, month, year, days: [{date, shiftDay, punches[]}] (only days with a punch), totalPunches, countedPunches, sources: [{label, count}]}`; `punches[]` as in the daily list above (production night shifts on their shift day; held On-Duty punches included). 400 without code / id or with a bad month, 404 unknown / other branch. Read only; a fixed number of queries whatever the number of days.
 - **GET /api/attendance/monthly-summary** — `@require_hr`, branch-scoped. `?year=&month=[&employmentType=staff|production]` (400 for another type or a bad month). One row per active employee for the month up to today -the page's monthly report (Excel / PDF are built in the browser): `{year, month, employmentType, asOf, rows: [{employeeId, employeeCode, employeeName, department, designation, employmentType, workingDays, present, halfDay, absent, onLeave, cl, onDuty, late, earlyOut, holidays, effectiveDays, totalShifts}]}`. Day verdicts come from `compute_month_records` + `month_summary_from_records` with one shared compensation prefetch (exactly as the Report Log summary reads them; like every attendance page the engine keeps its stored `AttendanceDayRecord` rows current while it reads, nothing else is written). `cl` = approved Casual Leave days up to today (a half = 0.5), `onDuty` = days an approved On-Duty session covers up to today; both are also inside `present` when the day was paid as present. Cost: the engine per employee (like the Report Log summary), so it is read on demand by the export, not on page load.
 - **`payroll_calendar.on_duty_states_by_employee(ids, start, end)`** (2026-11-06) -the On-Duty day states of the payroll calendar for a whole roster in three queries (the session query narrowed to sessions that can touch the range); `_on_duty_states(employee_id, ...)` now delegates to it, same result. `ON_DUTY_APPROVED_STATES = ("verified", "punches_pending", "no_punches")` = what the attendance pages count as On Duty.
-- **GET /api/attendance/employee/{pk}** — `@require_auth`, with an inline self-scope check: an employee token may only view its own id (`token_emp_id != pk` → 403). Returns one employee's full month (day-by-day) via `compute_month_records`/`month_summary_from_records` — the same day engine used by payroll and the HR portal — including status, isLate, isHalfShift, punches, leave type, hours worked, and a month summary block.
+- **GET /api/attendance/employee/{pk}** — `@require_auth`, with an inline self-scope check: an employee token may only view its own id (`token_emp_id != pk` → 403). Returns one employee's full month (day-by-day) via `compute_month_records`/`month_summary_from_records` — the same day engine used by payroll and the HR portal — including status, isLate, isHalfShift, punches, leave type, hours worked, and a month summary block. Since 2026-12-02 every `records[]` row also has `onDuty` and `requestCount` (see "Attendance calendar: On-Duty days + every request of a day (2026-12-02)").
 - **GET /api/attendance/employee-shift-stats** — `@require_auth`; if the caller has no employee token it additionally requires `is_hr(request)` (403 otherwise) and reads `employee_id` from the query string, whereas an employee token always gets its own stats regardless of any passed id. Returns a detailed monthly shift/attendance stats payload (present/absent/leave/half-shift/full-shift day counts, late-morning vs late-return splits, per-day punch logs, and a live permission/late-deduction preview mirroring the payroll formula) for one employee, used by both the mobile "My Shift" page and HR's Manage Shift panel.
 
 ## Attendance — In-progress days (day_progress.py, owner 2026-11-26)
@@ -710,6 +710,449 @@ Item `extra`: `{claimKind, compType, useDate, openPath}`; `label` = the comp typ
 `summary` "2026-12-02 · 0.5 shift". The `holiday_work` kind no longer lists hrStep rows.
 Permission key for the kind: requests.list.compensation_placement (permission-tree.json regenerated).
 
+## Compensation — OT claims on a chosen date (2026-11-30)
+
+Backend: `backend/api/ot_claims.py` (rules, items, calendars, create / assign), `ot_claims_views.py` (endpoints),
+`compensation_engine.py` (`CompContext.allowance_placed`, `allowance_for_arrival`), `attendance_final.py` (the day's
+note), `compensation_effects.py` / `compensation_claims.py` (approval re-checks and effects), migration
+`0204_ot_claims_v2`. Tests: `tests_ot_claims_v2.py`.
+
+Owner decisions (2026-11-30):
+1. **Type 1** (the OT late-in allowance, 30 / 60 min): the automatic rule STOPS for every arrival on/after
+   `CompensationConfig.ot_claims_from` (default 1 Nov 2026). An allowance is a balance item placed on a CHOSEN date; on
+   that day it moves the on-time limit by its minutes exactly like the old grant (an arrival beyond start + grace +
+   allowance stays Late). A placed allowance the day does not need (on time anyway / too late) is still used.
+2. Automatic applications on arrivals from the cut are undone when the day is worked out again, and the allowance is given
+   back as available. Legacy Type 1 claims the HOD already approved (no `use_date`) keep their next working day.
+3. Type 1 employee claim: the Department Head alone (workflow `holiday_work`).
+4. Type 2 employee claim (the record's detected shift value on a chosen date): the Department Head, then HR (`hr_step`,
+   workflow `compensation_placement`).
+5. HR's assignment (Type 1 and Type 2) applies AT ONCE (HR is the approver), shown in the employee's claim history.
+6. The Type 2 value = `compensation_claims.ot_credit(record)` (quarters credit; before claims_from the ladder's suggestion),
+   placed WHOLE on one date.
+7. One open claim per OT record (index `uniq_open_comp_claim_per_ot`), at most one open Type 1 allowance per day (index
+   `uniq_open_ot_allowance_per_day`), a Type 2 day must take the whole value. Nothing else changes; payroll is never
+   regenerated.
+
+### Data (migration 0204, additive)
+- `compensation_config.ot_claims_from` DateField, default / db_default 2026-11-01 (read-only in the API:
+  `claims.otClaimsFrom` / `claims.otClaimsFromText` of GET compensation/settings and GET compensation/config).
+- No new table. Type 1 claim = `HolidayWorkClaim(kind=ot_allowance, overtime_record, work_date=OT date, minutes,
+  shifts=0, use_date=chosen day, hr_step=False)`. Type 2 claim = `HolidayWorkClaim(kind=ot_shift, overtime_record,
+  work_date=OT date, shifts=use_shifts=value, use_date, hr_step=True)` (the 28 Nov placed credit).
+- Constraint `uniq_open_ot_allowance_per_day` (employee, use_date) where kind ot_allowance, pending/approved, use_date set.
+
+### Engine
+`allowance_for_arrival(emp, d)`: (1) an APPROVED ot_allowance claim with `use_date = d` (`CompContext.allowance_placed`,
+one query per context) → the grant, note "OT allowance: first punch 09:00 is after the on-time limit 08:40; covered by the
+30 min OT allowance earned on 16 Nov, placed on this day"; (2) else a legacy approved claim WITHOUT use_date for the
+previous working day; (3) the automatic rule only for an arrival before `ot_claims_from`. The marker stays
+`compensation_kind = ot_allowance`.
+
+### Items (what is available)
+- **Type 1** = `OvertimeRecord(ot_type=allowance, allowance_minutes>0)` dated on/after the cut, plus records of the 10 days
+  before it whose NEXT working day is on/after it ("given back", `givenBack: true`). Records before the cut = `auto`
+  (history only). Statuses: `available` | `pending` (waits for the HOD) | `used` (approved; `useDate`; a legacy claim's
+  next working day) | `auto` | `not_compensated` (HR rejected the OT). A rejected claim → `available` again with
+  `claim.status: "rejected"` and `claim.reviewComment`.
+- **Type 2** = `OvertimeRecord(ot_type=shift)` dated on/after the cut, value > 0. Statuses: `available` | `pending_hod` |
+  `pending_hr` | `placed` (approved on `useDate`) | `credited` (an older plain credit claim, no date) | `paid` / `assigned`
+  (HR decided the old way) | `not_compensated`; rejected → `available` again.
+- Listed: the last 90 days plus every item still available, newest first. Items do not lapse (only the chosen day must lie
+  in the window).
+
+### Days (calendar)
+Window = the placement window (45 days back, 90 ahead) and never before `ot_claims_from`; never a Payroll Done month
+(`status: "locked"`), before joining, a Sunday / declared holiday / off Saturday (`off_day`).
+- **Type 1**: a day that has come (today once punched) is selectable only when stored Late (past days: Present; today:
+  Present or the running Half Day) and `lateMinutes` (first punch minute − the on-time limit the engine judged it against:
+  start + grace, or a company late-in window) ≤ the allowance's minutes. Late days carry `isLate: true, lateMinutes`
+  (also the ones that do not fit, with the reason). Today with no punch (`status: "today"`) and days still to come
+  (`status: "future"`) are selectable, unless Casual Leave / approved leave / Birthday Compensation / a full compensation
+  day is on them. Refused: on time, absent, half day, set by hand, already covered by an allowance, a day holding another
+  open Type 1 placement (`status: "placed"`).
+- **Type 2**: `compensation_placement.day_options` with only the days taking the WHOLE value selectable (`amounts:
+  [value]`); a day that takes less says "placed whole".
+
+### Employee endpoints (employee token; HR token 403; JSON camelCase; bodies camelCase or snake_case)
+
+`GET /api/employee/compensation/ot` (a production employee gets 200 with `isStaff: false` and empty blocks, never 404)
+```json
+{
+ "isStaff": true,
+ "enabled": true,
+ "today": "2026-11-25",
+ "otClaimsFrom": "2026-11-01",
+ "hod": {
+  "name": "Boss OTVB",
+  "canApprove": true,
+  "problem": null
+ },
+ "allowance": {
+  "enabled": true,
+  "available": 1,
+  "availableMinutes": 30,
+  "pending": 1,
+  "used": 0,
+  "items": [
+   {
+    "type": "allowance",
+    "source": "allowance:41",
+    "minutes": 30,
+    "recordId": 41,
+    "workDate": "2026-11-16",
+    "extraMinutes": 75,
+    "shiftEnd": "17:30",
+    "lastPunch": "18:45",
+    "lastPunchNextDay": false,
+    "status": "available",
+    "statusLabel": "Available",
+    "useDate": null,
+    "claim": null,
+    "givenBack": false,
+    "canClaim": true,
+    "canUseToday": true,
+    "title": "OT allowance 30 min · earned Mon 16 Nov"
+   },
+   {
+    "type": "allowance",
+    "source": "allowance:40",
+    "minutes": 30,
+    "recordId": 40,
+    "workDate": "2026-10-31",
+    "extraMinutes": 75,
+    "shiftEnd": "17:30",
+    "lastPunch": "18:45",
+    "lastPunchNextDay": false,
+    "status": "pending",
+    "statusLabel": "Waiting for your Department Head",
+    "useDate": "2026-11-24",
+    "claim": {
+     "id": 22,
+     "kind": "ot_allowance",
+     "status": "pending",
+     "statusLabel": "Waiting for the Department Head",
+     "stage": "hod",
+     "useDate": "2026-11-24",
+     "raisedByRole": "employee",
+     "requestedBy": "Asha OTV1",
+     "reviewedBy": null,
+     "reviewComment": null,
+     "reviewedAt": null,
+     "createdAt": "2026-11-30T08:10:54.375038+00:00",
+     "minutes": 30,
+     "shifts": 0.0,
+     "canWithdraw": true
+    },
+    "givenBack": true,
+    "canClaim": false,
+    "canUseToday": false,
+    "title": "OT allowance 30 min · earned Sat 31 Oct"
+   }
+  ]
+ },
+ "shift": {
+  "enabled": true,
+  "available": 1,
+  "availableShifts": 0.75,
+  "pending": 0,
+  "placed": 0,
+  "items": [
+   {
+    "type": "shift",
+    "source": "overtime:42",
+    "shifts": 0.75,
+    "recordId": 42,
+    "workDate": "2026-11-23",
+    "extraMinutes": 360,
+    "shiftEnd": "17:30",
+    "lastPunch": "23:30",
+    "lastPunchNextDay": false,
+    "status": "available",
+    "statusLabel": "Available",
+    "useDate": null,
+    "claim": null,
+    "canClaim": true,
+    "canUseToday": false,
+    "title": "OT shift 0.75 · overtime of Mon 23 Nov"
+   }
+  ]
+ },
+ "message": null
+}
+```
+
+`GET /api/employee/compensation/ot/calendar?source=allowance:<id>|overtime:<id>&month=YYYY-MM` (month optional: the
+current month, IST; 400 outside the window; production 403 not_staff)
+```json
+{
+  "source": {"type": "allowance", "recordId": 12, "workDate": "2026-11-16", "minutes": 30,
+             "title": "OT allowance of 30 min earned on Mon 16 Nov", "canClaim": true, "refusal": null, "refusalCode": null},
+  "month": {"key": "2026-11", "label": "November 2026", "first": "2026-11-01", "last": "2026-11-30", "prev": null, "next": "2026-12"},
+  "window": {"from": "2026-11-01", "to": "2027-02-23"},
+  "today": "2026-11-25",
+  "approvalPath": "Your Department Head",           // Type 2: "Your Department Head, then HR"
+  "hod": {"name": "Boss OTVB", "canApprove": true, "problem": null},
+  "days": [
+    {"date": "2026-11-24", "weekday": "Tue", "status": "present", "label": "Late 15 min", "selectable": true,
+     "reason": "Late by 15 min: the 30 min allowance covers it.", "isLate": true, "lateMinutes": 15,
+     "firstPunch": "08:55", "lastPunch": "17:30", "earns": 1.0, "manual": false},
+    {"date": "2026-11-25", "weekday": "Wed", "status": "today", "label": "Today", "selectable": true, "reason": null,
+     "isLate": false, "lateMinutes": null, "firstPunch": null, "lastPunch": null, "earns": null, "manual": false},
+    {"date": "2026-11-22", "weekday": "Sun", "status": "off_day", "label": "Sunday", "selectable": false,
+     "reason": "A Sunday is a day off: there is no arrival to cover.", "isLate": false, "lateMinutes": null, "...": "..."}
+  ]
+}
+```
+Day `status`: `future` | `today` | `present` | `absent` | `half_shift` | `on_leave` | `holiday` | `off_day` | `locked` |
+`out_of_window` | `before_start` | `not_joined` | `placed` | `casual_leave` | `birthday_comp` | `comp_day` | `none`.
+Type 2 days are the placement calendar's day objects (`room`, `amounts` = `[value]` or `[]`, `suggested`, `placed`) plus
+`isLate: null, lateMinutes: null`.
+
+`POST /api/employee/compensation/ot/claims` `{"source": "allowance:12", "useDate": "2026-11-24", "reason": "optional"}`
+(snake_case `use_date` accepted) → 201
+```json
+{"claim": {<claim JSON>, "kind": "ot_allowance", "hrStep": false, "stage": "hod", "useDate": "2026-11-24",
+           "minutes": 30, "otDate": "2026-11-16", "what": "OT allowance 30 min on Tue 24 Nov"},
+ "message": "Sent to Boss OTVB for approval."}            // Type 2: "Sent to Boss OTVB for approval, then HR."
+```
+Errors `{error, code}`: 400 invalid / not_eligible / day_not_eligible / locked; 404 not_found; 409 already_claimed /
+no_hod; 403 switched_off (master, the type's own switch, or the workflow) / not_staff.
+
+Withdraw: `DELETE /api/employee/compensation/claims/<id>` (pending, raised by the employee). History: `GET
+/api/employee/compensation/claims` (every claim carries `useDate`, `stage` "hod"|"hr"|null, `otDate`, `what`).
+
+Old app builds: an `ot_allowance` claim posted to `POST /api/employee/compensation/claims` (or HR's `POST
+/api/compensation/claims`) for a record under these rules is placed on the NEXT working day after the OT date (validated
+by the same day rule; refused with day_not_eligible otherwise). An `ot_shift` claim without a date stays a plain credit.
+
+### HR endpoints (require_hr, branch scope; writes refused with 403 while the master switch is off)
+
+`GET /api/compensation/ot/balance?employeeId=` (key `compensation.ot`, View) → `{employee, isStaff, enabled, today,
+otClaimsFrom, allowance, shift, message}`: the same blocks as the employee endpoint (statusLabel worded for HR; canClaim =
+HR can assign it now: master + the type's switch, no Department Head needed).
+
+`POST /api/compensation/ot/assign` `{"employeeId": 5, "source": "allowance:12" | "overtime:13", "useDate": "2026-12-02",
+"reason": "optional"}` → 201 `{"claim": <claim JSON, status "approved", raisedByRole "hr", reviewComment "Assigned by HR
+<name>", approval.steps HOD skipped / HR approved>, "message": "Applied: the 30 min OT allowance of Asha OTV1 is placed on
+Wednesday 2 Dec 2026."}`. Same path as the older Type 2 Assign: a body with `source` (and no `records`) is this call.
+Applied at once: Type 1 works the day out again when it has come; Type 2 writes its credit + a debit of the value on
+`useDate`, marks the record announced (relaxation through the balance) and relaxes the day. The employee gets an in-app
+notice + a phone push (`compensation_notices.claim_assigned`, Phone Notify Control "Compensation & overtime"), never
+WhatsApp / email. Needs Edit on `compensation.ot.type2` (the path's key) and the approval right `compensation_ot`; a
+Type 1 source also needs Edit on `compensation.ot.type1` (403 permission_denied). Same error codes as the employee POST.
+
+Calendar for HR: `GET /api/compensation/placements/calendar?employeeId=&month=&source=allowance:<id>|overtime:<id>`.
+Additive: `source.minutes`, `source.assignAtOnce` (true for an allowance and a Type 2 record under these rules: assign with
+POST compensation/ot/assign), `approvalPath: "HR (applies at once)"` for those; an allowance's days carry
+`isLate` / `lateMinutes` (amounts []); an overtime source's selectable days take the whole value only. POST
+compensation/placements refuses an allowance source (400 use_assign) and a partial Type 2 value (400 whole_value).
+
+HR's step on an employee's Type 2 claim: `PATCH /api/compensation/placements/<id>/decision` and the Requests hub kind
+`compensation_placement` (an employee-raised claim shows "Raised by <name> (employee)", `extra.useDate`,
+`extra.raisedByRole`).
+
+Type 1 / Type 2 list (GET /api/compensation/ot), additive row keys: `claimStatus` (the item statuses above, null for a
+row that is not such an item), `claimStatusLabel`, `useDate`, `claimId` (the open claim), `stage` ("hod"|"hr"|null),
+`canAssignDate` (HR can assign it on a date now), `otClaimsFrom`; `canAssign` is now also true for a Type 1 row that is
+`available` (Type 2 rows keep its meaning). From the cut, a Type 1 row is "Detected" (claim rules) instead of "Automatic".
+
+HOD rows (GET /api/manager/pending-requests `holidayWorkClaims`, /api/manager/requests?category=holiday_work, MD HOD
+approvals): the claim JSON carries `useDate` (also for ot_allowance), `minutes`, `shifts`, `useShifts` (Type 2), `hrStep`,
+`otDate` and `what` ("OT allowance 30 min on Wed 3 Dec" / "OT shift 0.75 on Wed 3 Dec"); the reason older HOD builds
+show starts "OT late-in allowance of 30 min placed on Wednesday 3 Dec 2026 (nothing is added to the balance)". The
+decision's `effect`: "Late-in allowance of 30 min applies on 3 Dec."
+
+### Effects / safety
+- Approval (HOD for Type 1; every approval of a Type 2 claim) re-checks the day with the claim left out: Payroll Done,
+  a day off, another allowance placed, (Type 1) a PAST day no longer Late within the minutes or set by hand, (Type 2) the
+  day no longer takes the value → 409 claim_refused with the sentence. Rejection frees the record.
+- A Type 1 approval / assignment works the chosen day out again when it has come (compute_range_records: never a manual
+  day, never a Payroll Done month); a Type 2 one writes credit + debit and relaxes the day.
+- Dev data (2026-11-30): the 59 November staff days stored with `compensation_kind = ot_allowance` all lost the automatic
+  allowance (58 already re-derived by the dev server's own refresh paths after the engine change, 1 by the re-work script);
+  571 Type 1 allowances (13 of them given back from before 1 Nov) and 72 Type 2 values are available.
+
+## Compensation — expiry / claim window (2026-12-01)
+
+Backend: `backend/api/comp_window.py` (the claim deadline and the usable days from the stored rules), `comp_expiry.py` (the
+balance by credit, FIFO, the nightly expiry), `comp_expiry_scheduler.py` (00:10 IST + a catch-up a minute after start),
+`comp_month_view.py` (the month filter of the employee lists, 2026-12-02), the `expiry` block of
+`compensation_settings_views.py`, migrations `0205_comp_expiry` and `0209_comp_claim_deadline`. Tests: `tests_comp_expiry.py`.
+
+**Owner rule (2026-12-02, replaces the 2026-12-01 window), configurable company-wide in Settings -> Compensation ->
+`expiry`:** compensation EARNED on day E (month M) may be REQUESTED (by the employee or HR) until its **claim deadline**:
+day `claimUntilDay` (default **8**) of M+1 (0 = the last day of M). It may only be **USED** on a day of M (the day an OT
+allowance covers, the day an OT shift / Sunday / holiday credit is placed on, the day off taken from the balance), before
+or after E. The **carry forward is OFF** (owner decision: default false and the stored value set to false by migration
+0209; the setting stays: switched on, an earning on/after carryFromDay is also usable until carryUntilDay of M+1, and the
+deadline is never before that day). The other limits still apply (working day, not Payroll Done, 45 days back). What is
+not requested by the deadline expires automatically (the nightly job, now after the deadline); a request sent in time
+stays valid until decided (a rejection after the deadline returns nothing). Covers OT Type 1, OT Type 2, Sunday / holiday
+work and every credit of the balance (each with its own earned day); Birthday Compensation keeps its own rule. Example:
+earned 12 Nov (or 30 Nov) -> claim by 8 Dec, for a November day; on 5 Dec a November day can still be asked for, a
+December day never. HR paths (assign, placements, Redeem now, Assign -> Relaxation, the legacy Alternative Day redeem)
+obey the same rule. A use of the balance by the employee (POST employee/compensation/use) for a day of LAST month is not
+held to the request window's 1st-5th grace while last month's balance deadline is open (the credits decide); with the rule
+off for the balance the request window decides as before. (2026-12-01 history: the first rule was "request and use within
+the earned month, 29th-31st until the 2nd"; that is claimUntilDay 0 + the carry on.)
+
+### Data
+Migration 0205 (additive, db_default = the rule): `compensation_config`: `expiry_enabled` (true), `expiry_validity`
+('month' | 'days', 'month'), `expiry_validity_days` (30), `expiry_carry_enabled`, `expiry_carry_from_day` (29),
+`expiry_carry_until_day` (2), `expiry_use_day_in_window` (true), `expiry_pending_survives` (true), `expiry_types` (JSON
+{otAllowance, otShift, holidayWork, balance}: true each), `expiry_applies_from` (date, null = everything already earned).
+`compensation_ledger`: `expires_entry_id` (FK -> compensation_ledger, SET_NULL) and `expires_leave_credit_id` (FK ->
+compensation_leave_credits, SET_NULL): the credit an `expired` debit (source `expired`) removes the remainder of.
+Migration 0209 (additive): `compensation_config.expiry_claim_until_day` (integer, db_default 8); `expiry_carry_enabled`
+default / db_default false; data step: the stored row's `expiry_carry_enabled` = false (idempotent; reverse = no-op).
+
+### The deadline and the usable days (comp_window.ExpiryRules)
+- usable days (`use_range`): [1st of M, last day of M]; month mode with the carry on and E.day >= carryFromDay: [1st of M,
+  carryUntilDay of M+1] (a day the next month does not have = its last day). Days mode: the earned month.
+- claim deadline (`claim_by` = `expiresOn` = `claimBy`): month mode: claimUntilDay of M+1 (0 = last day of M), never before
+  the last usable day; days mode: E + validityDays.
+- request open while today <= the deadline; the used day must be a usable day when useDayInWindow (else any day).
+- no rule at all (never expires, no checks; every key null) when: enabled is off, the kind is off in `types`, or E <
+  appliesFrom.
+- kinds: otAllowance (Type 1 OT items/claims), otShift (Type 2 OT items/claims, HR Assign -> Relaxation), holidayWork
+  (Sunday / holiday work claims, credit or placed at once), balance (every credit of the balance and every use of it).
+- `month_claim_by(first of a month)`: the latest deadline of anything earned that month (the month filter's
+  `previous.claimBy`).
+- words: expiryLabel "Claim by 8 Dec (for a November day)" (carry: "(for a day from 1 Nov to 2 Dec)", useDayInWindow
+  off: "Claim by 8 Dec"); status label "Expired on Tue 8 Dec"; refusals "The claim deadline of this OT allowance (earned on
+  Monday 16 Nov 2026) was Tuesday 8 Dec 2026, so it has expired: <ruleText>" and "Thursday 3 Dec 2026 is outside the
+  window of compensation earned on Friday 20 Nov 2026: it can only be used on a November day."
+
+### The balance (comp_expiry)
+Each credit (a ledger credit: its `date` = the earned day; a legacy Alternative Day credit: its OT record's date, else the
+day it was made) loses: (1) `expired` debits naming it, (2) every other counted debit oldest first: the credit of its own
+claim, then the credit it was placed from, then the credits whose rule allows both the day it was requested (<= the
+deadline) and the day used (a usable day), soonest deadline first (FIFO, then the earliest earned), then any left (older
+entries); (3) pending use requests RESERVE the same way. `available_for(today, day)` = the unreserved remainder of the
+credits that allow both days.
+The nightly job (`comp_expiry.expire_due`, idempotent): for every credit whose DEADLINE was before today with an
+unreserved remainder, ONE ledger debit {entry_type debit, source "expired", shifts = the remainder, date = the deadline,
+note "Expired: Holiday worked on Fri 20 Nov, 0.75 shift not claimed by 8 Dec", created_by "System (compensation
+expiry)", expires_entry / expires_leave_credit}. Pending requests are never touched, unless `pendingStaysValid` is off:
+then a request still pending after its deadline is cancelled (status rejected, reviewed_by "System (compensation
+expiry)", review_comment "Cancelled automatically: still waiting when its claim window ended on ..."). Switched off: the
+job writes nothing. What already expired is never restored. OT v2 items (records with no claim) expire by computation.
+
+### Settings: GET/PUT /api/compensation/settings -> `expiry` (also in GET compensation/config, read-only)
+```json
+"expiry": {
+  "enabled": true,
+  "validity": "month",                 // "month" | "days"
+  "validityDays": 30,                  // 1..366, used when validity is "days": the deadline is E + N days
+  "claimUntilDay": 8,                  // 0..28, month only: claim until this day of the next month (0 = end of the month)
+  "carryForwardEnabled": false,        // month only; OFF since 2026-12-02 (owner)
+  "carryFromDay": 29,                  // 1..31: earned on/after this day of the month ...
+  "carryUntilDay": 2,                  // 1..28: ... also usable until this day of the next month
+  "useDayInWindow": true,              // the used day must be a usable day (the earned month)
+  "pendingStaysValid": true,           // false = a request still pending after the deadline is cancelled by the job
+  "types": {"otAllowance": true, "otShift": true, "holidayWork": true, "balance": true},
+  "appliesFrom": null,                 // "YYYY-MM-DD": compensation earned before it never expires
+  // read-only
+  "typeLabels": {"otAllowance": "OT late-in allowance (Type 1)", "otShift": "OT shift compensation (Type 2)",
+                 "holidayWork": "Sunday / holiday work", "balance": "Compensation balance credits"},
+  "ruleText": "Compensation earned in a month can be requested until the 8th of the next month, and used only on a day of the month it was earned in.",
+  "examples": [{"earned": "2026-12-12", "claimBy": "2027-01-08", "useBy": "2027-01-08", "usableFrom": "2026-12-01",
+                "usableUntil": "2026-12-31", "label": "Earned 12 Dec -> claim by 8 Jan, for a day in December"},
+               {"earned": "2026-12-31", "claimBy": "2027-01-08", ...}],
+               // built from the STORED values, this month's days (+ the carry days when it is on); claimBy null = never
+               // expires; useBy = claimBy (kept for older screens); usableFrom / usableUntil null = any day
+  "note": "Changes apply from the moment they are saved. Compensation that already expired is never restored: ...",
+  "help": "..."
+}
+```
+PUT `{"expiry": {...any of the editable keys...}}` (read-only keys sent back unchanged are ignored; `types` merges the keys
+sent). 400 `{error}` with a sentence: validity not month/days, validityDays not 1..366, claimUntilDay not 0..28 ("Expiry:
+the claim deadline (the day of the next month; 0 = the end of the month) must be between 0 and 28.", or "must be a whole
+number" / "is required"), carryFromDay not 1..31 (or 1 with the carry on), carryUntilDay not 1..28, a non-boolean switch,
+an unknown kind in types / a non-boolean type, appliesFrom not a date, an unknown key. A branch login: 403
+`company_wide_settings`. Audited with every changed field (old / new), and `warnings` say what switching does (off:
+nothing expires from now, nothing restored; pendingStaysValid off: waiting requests are cancelled after their deadline).
+
+### Keys and statuses for the apps / HRMS
+The expiry keys, everywhere an item / source / row has `expiresOn` (2026-12-02, additive; all null = no rule):
+```json
+{"expiresOn": "2026-12-08",          // = claimBy (the claim deadline; older clients read this)
+ "claimBy": "2026-12-08",
+ "usableFrom": "2026-11-01",         // the days it may be used on (null = any day)
+ "usableUntil": "2026-11-30",
+ "expiryLabel": "Claim by 8 Dec (for a November day)"}
+```
+- OT items (GET /api/employee/compensation/ot, GET /api/compensation/ot/balance): every item the keys above +
+  `earnedMonth` ("2026-11"); status `expired` after the deadline (statusLabel "Expired on Tue 8 Dec"; `canClaim` false);
+  blocks add `expired` (count).
+- OT calendar (GET /api/employee/compensation/ot/calendar, the HR placement calendar): `source` carries the keys;
+  `window.from/to` = the usable days (cut by the 45-back / 90-ahead placement window), `month.prev/next` never leave them,
+  no month = the earned month when the current one is not usable (on 1 Dec a November item opens November; ?month=2026-12
+  is a 400); days outside: status `outside_window`, label "Outside its window", `selectable` false, reason. An expired
+  source: `source.canClaim` false, `refusalCode` "expired".
+- Type 1 / Type 2 HR list rows (GET /api/compensation/ot): the keys, `claimStatus` "expired".
+- Placement calendar source (every source with an earned day): the keys; balance source: each day capped by what the
+  balance's credits allow on it (status `outside_window` when none).
+- Holiday work: GET compensation/holiday-work/eligible and GET compensation/holiday-work/month day rows: the keys; an
+  expired day is `claimable: false` with the sentence in `message`.
+- GET /api/employee/compensation: `balanceExpiring` / `useBalance.expiring` [{shifts, expiresOn, claimBy, usableFrom,
+  usableUntil, label: "Claim by 8 Dec (for a November day)", credits: [labels]}] (grouped by deadline; usableFrom /
+  usableUntil null and label "Claim by 8 Dec" when the group's credits have different usable days);
+  `useBalance.availableShifts` counts only what can still be asked for today; every OT / Sunday / holiday item the keys;
+  every item `earnedMonth`. An OT item / worked Sunday or holiday whose deadline passed unclaimed: status `expired`
+  (statusLabel "Expired on 8 Dec", claimable false); an `expired` ledger debit: a `redemption` item with status
+  `expired`, title "Compensation expired: 1.00 shift", detail = its note (no longer "Compensation day taken").
+- compDetail (every compensation request, compensation_detail.py): + `claimBy`, `usableFrom`, `usableUntil`,
+  `expiryLabel` next to `expiresOn` (a use of the balance: its source credit with the latest deadline; Birthday
+  Compensation: the birthday month, "Claim by 31 Oct (for an October day)").
+- HR balance (GET /api/compensation/balance?employeeId=): `credits` [{key, ledgerEntryId, legacyCreditId, claimId, source,
+  label, earnedOn, expiresOn, claimBy, usableFrom, usableUntil, expiryLabel, shifts, used, expired, reserved, left,
+  free}], `expiring` [as above], `usableNow`; ledger entries: source `expired` (sourceLabel "Expired"), `expired` (bool),
+  `expiresEntryId`, `expiresLegacyCreditId`.
+- Error codes (400): `expired` (the deadline passed before the request), `day_outside_window` (the used day is not a
+  usable day), plus the existing ones. Paths: POST employee/compensation/ot/claims, POST compensation/ot/assign, POST
+  employee/compensation/claims (holiday work / OT old flow), POST employee/compensation/use, POST compensation/use, POST
+  compensation/placements, POST compensation/balance/redeem, POST compensation/credits/<id>/redeem, POST
+  compensation/ot/assign (records body: Assign -> Relaxation, reason in `skipped`, code `expired`).
+
+### The month filter of the employee lists (2026-12-02, comp_month_view.py)
+`GET /api/employee/compensation/ot?month=YYYY-MM`, `GET /api/employee/compensation?month=YYYY-MM`,
+`GET /api/employee/compensation/claims?month=YYYY-MM` (with the existing status / kind filters). HR endpoints are unchanged.
+- `?month=`: the items EARNED in that month, every status (history). Earned day: an OT item its OT date; the compensation
+  page its `workDate`, else `date` (a redemption / expiry: its ledger date, a window: its day, a birthday: the birthday);
+  a claim its `work_date` (a use of the balance: the day off).
+- no month = the DEFAULT view: this month's items (and anything dated later: upcoming company windows, the next
+  birthday) PLUS the previous month's still-OPEN items (claimable / available / detected, or a request still waiting)
+  while today <= the previous month's claim deadline (the 8th). An item of an older month that never expires (no rule
+  for it) and is still open stays too. After the 8th the previous month is history: pick it.
+- every reply adds `view`; every item `earnedMonth` ("2026-11"); the item lists keep their shape and the blocks' counts
+  (available, pending ...) are counted over the items listed.
+```json
+"view": {
+  "month": "2026-12", "label": "December 2026", "isDefault": true,
+  "previous": {"month": "2026-11", "label": "November 2026", "claimBy": "2026-12-08", "count": 3},
+  "months": [{"key": "2026-12", "label": "December 2026", "count": 4},
+             {"key": "2026-11", "label": "November 2026", "count": 12}]
+}
+// ?month=2026-11 (on 9 Dec): {"month": "2026-11", "label": "November 2026", "isDefault": false, "previous": null,
+//                              "months": [same list]}
+```
+  `previous`: only in the default view, while the previous month's deadline has not passed AND something of it is
+  listed (count > 0), else null; claimBy null = no rule (never expires). `months`: the months of the last 12 (this one and
+  the 11 before) with any item, newest first, counted the way ?month= lists them (every status); the current month is
+  always there (count 0 when empty). A production employee's reply: `view` with only the current month (count 0).
+- 400 `{error: "month must be YYYY-MM (for example 2026-11).", code: "invalid"}` for anything else ("2026-13", "Nov",
+  "2026-1", "2026-11-05").
+
+### Dev data
+First run (1 Dec 2026, the 2026-12-01 rule): one credit expired (a legacy Alternative Day credit earned 9 Oct, 1.00 shift,
+1 employee); a second run wrote nothing. After 0209 (applied to UKTex_DB, 1 Dec 2026; stored row claimUntilDay 8, carry
+off), read on 1 Dec by computation: Type 1 November 564 available + 1 waiting (claim by 8 Dec), October 13 given-back
+expired and 199 automatic (history); Type 2 November 73 available; the 9 Oct expiry stays right (October's deadline was
+8 Nov); nothing else due.
+
+
 ## Compensation — Birthday Compensation on a chosen date (birthday_compensation.py, birthday_compensation_service.py, birthday_compensation_views.py; migration 0186)
 
 Owner brief 2026-11-25. A birthday that is NOT worked (no punch / approved leave) is still paid birthday leave on the day, automatically (unchanged). A birthday that IS worked (present, or a half day: a half day on the birthday counts as worked and nothing is automatic) no longer gives a 1.00 credit to claim: it gives **1.00 day of Birthday Compensation** the employee (mobile app / Employee Web App) or HR places on days of the **birthday month**, as a full day or a first / second half (two halves may go on two different dates). Each placement is a **use** (`BirthdayCompensationUse`), decided by the **Department Head, then HR** (approval workflow `birthday_compensation`, fixed, both steps mandatory). The final approval pays that day (or half) in the attendance like a Casual Leave; payroll reads it as it reads any paid day. Staff only. JSON is camelCase; employee endpoints also read snake_case bodies. Dates `YYYY-MM-DD`.
@@ -833,6 +1276,113 @@ Owner brief 2026-11-25. A birthday that is NOT worked (no punch / approved leave
 - **Compensation report** (`GET /api/compensation/reports?type=birthday`): the `comp_*` outcomes are `approved` (all of it approved), `pending` (something waiting) or `not_applied` (nothing placed yet / lapsed), `assignedBy` "Birthday Compensation".
 - **Attendance day records**: `compensationKind` may be `"birthday_comp"` (with the note above); reports that look for "birthday" in the marker count it as a paid birthday day.
 - **`GET /api/attendance/daily`** (the punch-based daily list): a day Birthday Compensation pays with no punch reads `on_leave` with `compensationKind: "birthday_comp"` and its note (like a paid birthday leave), never Absent.
+
+## Compensation request details (2026-12-02)
+
+Owner brief 2026-12-02: when a Department Head or HR reviews a compensation request (and when the employee looks at their own), every platform shows the SAME complete details. The backend builds ONE block, **`compDetail`**, in `api/compensation_detail.py` (nothing else builds it) and adds it **additively** to every row / detail listed below; nothing was removed or renamed. No migration. A block that cannot be built is `null` (logged): a client then keeps its old view (tolerant parsing).
+
+Covered: every `HolidayWorkClaim` kind (holiday_work → `sunday_work` / `holiday_work`, ot_allowance, ot_shift incl. HR's hr_step placements, birthday → `birthday_credit`, use_balance incl. HR placements from a credit / the balance) and every `BirthdayCompensationUse` (`birthday_compensation`).
+
+### Shape
+
+```
+compDetail: {
+  type: "ot_allowance" | "ot_shift" | "sunday_work" | "holiday_work" | "birthday_credit" | "birthday_compensation" | "use_balance",
+  typeLabel: "OT allowance (Type 1)" | "OT shift compensation (Type 2)" | "Sunday work" | "Holiday work" | "Birthday credit" |
+             "Birthday Compensation" | "Compensation day off (from balance)",
+  earned: {date, label}                      // "OT on Mon 16 Nov 2026" | "Worked on Sun 23 Nov 2026" | "Birthday on 12 Nov 2026"
+        | {date, label, sources: [{date, label, shifts}]}   // use_balance: "From the balance (earned on Sun 23 Nov 2026)"
+  requested: {date, label "Wed 3 Dec 2026", portion: "full"|"first_half"|"second_half"|null, shifts: number|null} | null,
+  submittedAt,                               // ISO, +05:30, to the second
+  submittedBy: {name, role: "employee"|"hr"}, raisedByRole,
+  reason: string | null,                     // as written (NOT the HOD-prefixed `reason` of the claim row)
+  why: string,                               // "Worked 2 h 40 min past the shift end 19:00 (last punch 21:40)", "Punched 09:02-18:10 on a Sunday"
+  value: {shifts: number|null, minutes: number|null, text},   // "0.50 shift" | "30 min late-in allowance" | "1.00 day"
+  evidence: {
+    earnedDay: {date, shift: {name, start, end}|null, status, statusLabel, firstPunch, lastPunch, punches[], extraMinutes, note} | null,
+    requestedDay: {date, status, statusLabel, firstPunch, lastPunch, punches[], isLate, lateMinutes, earns, note, shift} | null
+  },
+  status: "pending" | "approved" | "rejected" | "withdrawn" | "expired", statusLabel,
+  stage: "Waiting for the Department Head" | "Waiting for HR" | "Waiting for the Department Head or HR" | null,
+  trail: [{role, roleLabel, name, action: "submitted"|"approved"|"rejected"|"assigned"|"withdrawn"|"cancelled", at, comment}],
+  decidedAt, remarks,
+  expiresOn: date | null,                    // = claimBy, the claim deadline (2026-12-02)
+  claimBy: date | null, usableFrom: date | null, usableUntil: date | null,
+  expiryLabel: string | null                 // "Claim by 8 Dec (for a November day)"
+}
+punch: {time "HH:MM", type: "in"|"out"|"ot", source, sourceLabel, counted}
+```
+
+Additive beyond the brief's shape: `requested.shifts`, `requestedDay.shift`, `punch.counted`, and the stage text "Waiting for the Department Head or HR" (a pipeline step HR configured for either role).
+
+What each part is, exactly:
+
+| Part | Where it comes from |
+|---|---|
+| `type` | the claim kind; holiday_work = `sunday_work` on a Sunday that is no declared holiday, else `holiday_work` (declared holiday, off Saturday) |
+| `earned` | the OT date / the day worked / the birthday. use_balance: the credits it takes — the source claim HR placed it from, else the balance's credit book (`comp_expiry.credit_book`: what an approved use consumed, what a waiting one holds; a rejected use takes nothing: `sources: []`, `date: null`, label "From the balance"); `date` = the oldest source day |
+| `requested` | ot_allowance: `useDate`, or (an older dateless allowance) the next working day after the OT date (Sunday / declared holiday / off Saturday skipped, 10 days look-ahead, as `appliesOn`); a credit placed at once: `useDate` + `useShifts`; use_balance: the day off + its shifts; Birthday Compensation: the use date + portion. `portion` is "full" when the shifts are 1.00, else null (a claim does not say which half); `requested` is null for every other claim |
+| `why` | OT: the OT record (`ot_minutes`, `shift_end_time`, `last_punch_out`, "on the next day" past midnight); without the record, the stored day's `ot_extra_minutes`, else "The overtime record of … is no longer on record (the punches were corrected)". Holiday / Sunday / birthday: the punches ("Punched 09:00-17:00 on a Sunday", "… on a holiday (Diwali)", "… on an off Saturday", "… on the birthday (Thu 12 Nov 2026)", "Punched in at 16:20 (no later punch) …", "Marked Present …" for a day HR set without punches, "No punches on record …"). use_balance: "A day off taken from the compensation balance (0.50 shift: Sunday worked on Sun 23 Nov 2026)" |
+| `value` | ot_allowance: `{shifts: null, minutes, "30 min late-in allowance"}`; other claims: `{shifts, minutes: null, "0.50 shift"}` (the credit, or the shifts used); Birthday Compensation: `{shifts: days, minutes: null, "0.50 day"}` |
+| `evidence.*Day` | the stored `AttendanceDayRecord` (status, first / last punch, `is_late`, `shifts_earned` → `earns`, `ot_extra_minutes` → `extraMinutes`; OT kinds: the OT record's minutes) and every punch of that date: `AttendanceLog` (IN / OUT by position, as the calendar), the On-Duty punches still with HR or turned down (`counted: false`, "On-Duty (awaiting HR)"), the On-Duty OT punches (`type: "ot"`, "OT Punch n", `counted: false`). No stored day: `status: null`, "Not worked out yet" (first / last punch then from the punches). A day still to come: `status: "future"`, "Still to come", no punches, `isLate` / `lateMinutes` / `earns` null. `lateMinutes`: minutes past start + grace of the shift in force (0 when not late, null without a punch). `note`: "Set by HR: …", "The day is still running", the day's compensation note, "Last punch 00:14 on the next day" (OT). `shift`: the assignment in force that day (custom times applied). use_balance: the earned day is shown only when all its sources are from one day |
+| `status` | the stored status; `expired` = rejected by the claim-window job (`comp_expiry.SYSTEM_ACTOR`, a `system` trail entry); `withdrawn` only on Birthday Compensation (a withdrawn claim is deleted) |
+| `statusLabel` | `compensation_claims.status_label` / `birthday_compensation.status_label` (unchanged); "Expired: cancelled when its claim window ended"; "Withdrawn" |
+| `stage` | pending only: who holds the step under the pipeline in force (`holiday_work`, `compensation_placement` for hr_step claims, `birthday_compensation`) |
+| `trail` | "submitted" (who raised it, `created_at`) + every decision of `approval_trail` (role hod / hr / system; HR's "Assigned by HR …" approval = `assigned`; a system rejection = `cancelled`) + `withdrawn` (Birthday Compensation: by the one who raised it). A claim decided before the trail existed (`approval_trail` null) shows its `reviewed_by` stamp with `role: null`. Times in +05:30 |
+| `decidedAt` / `remarks` | when it reached its final state (null while pending); the latest decision remark (falls back to `review_comment` / `hr_review_comment` / `hod_review_comment`) |
+| `expiresOn` | the claim deadline (`comp_window`, Settings → Compensation → expiry; since 2026-12-02 the 8th of the next month by default) of what was earned: otAllowance / otShift / holidayWork by the work date; use_balance: the latest deadline among its sources (null when one has none); a birthday credit: null; Birthday Compensation: the birthday month's last day (its own rule) |
+| `claimBy` / `usableFrom` / `usableUntil` / `expiryLabel` | (2026-12-02) claimBy = expiresOn; the days it may be used on (the earned month; null = any day); "Claim by 8 Dec (for a November day)". use_balance: those of the source credit with the latest deadline; Birthday Compensation: the birthday month, "Claim by 31 Oct (for an October day)"; all null when expiresOn is |
+
+Never in it: any salary / money figure. Nothing here writes.
+
+### Where it is (key path)
+
+| Endpoint | Key |
+|---|---|
+| `GET /api/employee/compensation/claims` (+ its POST answers, POST `/api/employee/compensation/use`) | `items[].compDetail` / `compDetail` |
+| `GET /api/employee/compensation/ot` (and HR's `GET /api/compensation/ot/balance`) | `allowance.items[].claim.compDetail`, `shift.items[].claim.compDetail` (`claim` null = no claim) |
+| POST `/api/employee/compensation/ot/claims` | `claim.compDetail` |
+| `GET /api/employee/compensation/birthday/uses` (+ POST / DELETE answers) | `items[].compDetail` / `compDetail` |
+| `GET /api/employee/compensation/birthday`, `GET /api/compensation/birthday-compensation` | `uses[].compDetail` |
+| `GET /api/manager/pending-requests` | `holidayWorkClaims[].compDetail`, `birthdayCompensationUses[].compDetail` |
+| `GET /api/manager/requests?category=holiday_work` / `birthday_compensation` | `items[].compDetail` |
+| `PATCH /api/manager/holiday-work/<id>/status`, `PATCH /api/manager/birthday-compensation/<id>/status` | `compDetail` |
+| `GET /api/md/approvals/hods/<id>` (MD portal HOD approvals) | `items[].compDetail` on kinds `holiday_work` and `birthday_compensation` only (absent on the others) |
+| `GET /api/compensation/claims`, `GET /api/compensation/claims/<id>` (+ POST answers; `pendingUses` of the balance) | `items[].compDetail` / `compDetail` / `pendingUses[].compDetail` |
+| `GET /api/compensation/holiday-work` (+ `/<id>`) | `results[].compDetail` / `compDetail` |
+| POST `/api/compensation/placements`, PATCH `/api/compensation/placements/<id>/decision` | `claim.compDetail` |
+| `GET /api/compensation/placements/calendar` | `placements[].compDetail` |
+| `GET /api/compensation/birthday-compensation/uses` (+ `/uses/<id>`, POST, DELETE, `/decision`) | `items[].compDetail` / `compDetail` |
+| `GET /api/hr-requests` (paged or not, `focusItem` too) | `items[].compDetail` on kinds `holiday_work`, `compensation_placement`, `birthday_compensation` only (absent on the others) |
+
+Cost: a list reads every block at once (`compensation_detail.details_for`): the employees / OT records / source credits a list did not select, the compensation config, the balance's credit book (only when a use of the balance as a whole is listed: 4 queries), the shift assignments, the holidays, then the stored days, punches, held On-Duty punches and On-Duty OT punches of every (employee, date) — about 10-16 queries whatever the number of rows (inside one savepoint when the caller is already in a transaction). A detail / decision answer reads its own block the same way. `comp_expiry.Credit` gained `used_by` ([(claim id, shifts)] of the counted debits that consumed it; additive, read-only).
+
+Sample (an OT allowance placed on a date, waiting for the Department Head; two of its four punches shown):
+
+```json
+{"type": "ot_allowance", "typeLabel": "OT allowance (Type 1)",
+ "earned": {"date": "2026-11-05", "label": "OT on Thu 5 Nov 2026"},
+ "requested": {"date": "2026-12-02", "label": "Wed 2 Dec 2026", "portion": null, "shifts": null},
+ "submittedAt": "2026-12-01T09:50:47+05:30", "submittedBy": {"name": "SURYA M", "role": "employee"}, "raisedByRole": "employee",
+ "reason": "Worked until 20:00 on Thursday 5 Nov 2026 (60 minutes past the shift end). The 30 min late-in allowance is placed on Wednesday 2 Dec 2026.",
+ "why": "Worked 1 h past the shift end 19:00 (last punch 20:00)",
+ "value": {"shifts": null, "minutes": 30, "text": "30 min late-in allowance"},
+ "evidence": {
+  "earnedDay": {"date": "2026-11-05", "shift": {"name": "Regular shift mens", "start": "09:00", "end": "19:00"},
+                "status": "present", "statusLabel": "Present", "firstPunch": "09:03", "lastPunch": "20:00",
+                "punches": [{"time": "09:03", "type": "in", "source": "biometric:HO", "sourceLabel": "Biometric", "counted": true},
+                            {"time": "20:00", "type": "out", "source": "biometric:HO", "sourceLabel": "Biometric", "counted": true}],
+                "extraMinutes": 60, "note": null},
+  "requestedDay": {"date": "2026-12-02", "status": "future", "statusLabel": "Still to come", "firstPunch": null, "lastPunch": null,
+                   "punches": [], "isLate": null, "lateMinutes": null, "earns": null, "note": "Still to come",
+                   "shift": {"name": "Regular shift mens", "start": "09:00", "end": "19:00"}}},
+ "status": "pending", "statusLabel": "Waiting for the Department Head", "stage": "Waiting for the Department Head",
+ "trail": [{"role": "employee", "roleLabel": "Employee", "name": "SURYA M", "action": "submitted", "at": "2026-12-01T09:50:47+05:30", "comment": null}],
+ "decidedAt": null, "remarks": null, "expiresOn": "2026-12-08", "claimBy": "2026-12-08", "usableFrom": "2026-11-01",
+ "usableUntil": "2026-11-30", "expiryLabel": "Claim by 8 Dec (for a November day)"}
+```
+
+Tests: `api/tests_compensation_detail.py` (every kind, every endpoint family above, the MD portal, a fixed query count).
 
 ## Company Documents: Salary Slip & Document Theming Settings
 
@@ -4177,7 +4727,7 @@ The senders behind the Documents, Visitors and Resume Screening pages keep their
 ## Compensation — OT & Compensation Leave (api/models/payroll.py, attendance.py, core.py; migrations 0118, 0119, 0120, 0166)
 
 ### CompensationConfig
-**Table:** `compensation_config` — singleton (pk=1, `CompensationConfig.get()`): `allowance_enabled`, `allowance_effective_from`, `shift_enabled`, `shift_min_extra_minutes` (150), `relaxation_enabled`, `pay_enabled`, `windows_enabled`, `holiday_work_enabled`, `birthday_enabled`, `birthday_effective_from`, `updated_by`, `updated_at`. **Added (migration 0166):** `claims_from` — DateField, nullable: the effective date of the claim workflow (Type 1 by approved claim, Type 2 claimed, the birthday rule); the data step sets it to the IST day 0166 ran on the existing row; NULL (a row created later, a fresh install) = every day; read through `claims_apply_on(day)`; not editable through the API. `ot_quarter_rule` — BooleanField, default and `db_default` True: the Type 2 credit in quarters of the working shift from `claims_from` on (off = the last-punch ladder). "Birthday claims" are not stored: `birthday_enabled` and `claims_apply_on(day)`. The master switch stays `PayrollSettings.compensation_feature_enabled`. Migration 0119 seeds it (Type 2 on when the old `ot_detection_enabled` was on; a customised old threshold T becomes `shift_min_extra_minutes` = max(1, T-1), the default 60 becomes the owner's 150). Migration 0120 adds three partial unique indexes (additive, no column changes; it stops with a message naming the rows first if any row already violates one): one open (pending or approved) holiday-work claim per employee and work date, one ledger credit per claim, one `ot_shift` credit per OT record.
+**Table:** `compensation_config` — singleton (pk=1, `CompensationConfig.get()`): `allowance_enabled`, `allowance_effective_from`, `shift_enabled`, `shift_min_extra_minutes` (150), `relaxation_enabled`, `pay_enabled`, `windows_enabled`, `holiday_work_enabled`, `birthday_enabled`, `birthday_effective_from`, `updated_by`, `updated_at`. **Added (migration 0166):** `claims_from` — DateField, nullable: the effective date of the claim workflow (Type 1 by approved claim, Type 2 claimed, the birthday rule); the data step sets it to the IST day 0166 ran on the existing row; NULL (a row created later, a fresh install) = every day; read through `claims_apply_on(day)`; not editable through the API. `ot_quarter_rule` — BooleanField, default and `db_default` True: the Type 2 credit in quarters of the working shift from `claims_from` on (off = the last-punch ladder). "Birthday claims" are not stored: `birthday_enabled` and `claims_apply_on(day)`. The master switch stays `PayrollSettings.compensation_feature_enabled`. Migration 0119 seeds it (Type 2 on when the old `ot_detection_enabled` was on; a customised old threshold T becomes `shift_min_extra_minutes` = max(1, T-1), the default 60 becomes the owner's 150). Migration 0120 adds three partial unique indexes (additive, no column changes; it stops with a message naming the rows first if any row already violates one): one open (pending or approved) holiday-work claim per employee and work date, one ledger credit per claim, one `ot_shift` credit per OT record. **Added (migration 0204, 2026-11-30):** `ot_claims_from` — DateField, default and `db_default` 2026-11-01: from this day no automatic Type 1 allowance applies to any arrival, and Type 1 allowances / Type 2 shift values are claimed or assigned on a chosen date (`ot_claims_apply_on(day)`); read-only in the API (`claims.otClaimsFrom` of GET compensation/settings and compensation/config). **Added (migration 0205, 2026-12-01):** the expiry / claim-window rules `expiry_enabled` (true), `expiry_validity` ('month' | 'days'), `expiry_validity_days` (30), `expiry_carry_enabled` (true), `expiry_carry_from_day` (29), `expiry_carry_until_day` (2), `expiry_use_day_in_window` (true), `expiry_pending_survives` (true), `expiry_types` (JSON {otAllowance, otShift, holidayWork, balance}), `expiry_applies_from` (date, null) - every one with a database default equal to the owner's rule; edited in Settings -> Compensation -> `expiry` (see "Compensation — expiry / claim window (2026-12-01)").
 
 ### CompensationRule
 **Table:** `compensation_rules` — editable rule rows. `kind` `allowance | shift`, `label`, `enabled`, `sort_order`; allowance: `min_extra_minutes`, `allowance_minutes`; shift: `until_minutes` (minutes after the OT day's midnight, null = no limit), `shifts`.
@@ -4200,11 +4750,13 @@ The senders behind the Documents, Visitors and Resume Screening pages keep their
 - `source_claim` — ForeignKey → `HolidayWorkClaim` (self), nullable, `on_delete=SET_NULL`, related_name `placements`: the approved credit a use_balance placement comes from (left to place = its shifts less the open placements naming it).
 - Properties: `approval_workflow_key`, `placed_at_once`.
 
+**Added (migration 0204, 2026-11-30, OT claims on a chosen date):** constraint `uniq_open_ot_allowance_per_day` (employee, use_date) where kind = `ot_allowance`, status pending or approved and use_date is set: at most one open Type 1 allowance placed on a day. An `ot_allowance` claim now may carry `use_date` (the chosen day it applies on; null = a legacy claim applying to the next working day after the OT date); an `ot_shift` claim raised by the employee on a chosen date is `hr_step` with `use_date` / `use_shifts` = its whole value. See "Compensation — OT claims on a chosen date (2026-11-30)".
+
 ### BirthdayCompensationUse
 **Table:** `birthday_compensation_uses` (migration 0186, 2026-11-25). One placement of a worked birthday's 1.00 day of Birthday Compensation: `employee` (FK, CASCADE, related_name `birthday_compensation_uses`), `birthday` (the celebrated date it comes from), `use_date` (always in the birthday's month), `portion` (`full | first_half | second_half`), `days` (1.00 | 0.50, check `bday_use_days_full_or_half`), `status` (`pending | approved | rejected | withdrawn`), `reason`, `raised_by_role` (`employee | hr`), `requested_by`, `approval_trail` (JSON, workflow `birthday_compensation`), `hod_reviewed_by / _at / hod_review_comment`, `hr_reviewed_by / _at / hr_review_comment`, `withdrawn_by / withdrawn_at`, `created_at`, `updated_at`. Indexes `bday_use_emp_birthday` (employee, birthday), `bday_use_date_status` (use_date, status). Constraints `uniq_bday_use_first_half` / `uniq_bday_use_second_half`: one open (pending / approved) use of each half of a date per employee (a full day covers both halves, so it conflicts with any other open use of that date; first + second half of one date are allowed). A pending or approved use holds its days against the birthday's 1.00; what is left when the birthday month ends lapses. The attendance engine reads the APPROVED ones (`compensation_engine.CompContext.birthday_uses`).
 
 ### CompensationLedger
-**Table:** `compensation_ledger`. The compensation balance: `employee`, `entry_type` (`credit | debit`), `shifts`, `date`, `source` (`holiday_work | ot_shift | birthday | legacy_credit | redemption`; `birthday` added 2026-11-19, a value only), `claim` (FK to the claim), `overtime_record`, `note`, `created_by`. A credit comes from an approved claim of a credit kind (or a migrated legacy credit); a debit is HR redeeming (claim null) or an approved `use_balance` claim (claim set). Constraints: one credit per claim (`uniq_ledger_credit_per_claim`), one `ot_shift` credit per OT record, and **one debit per claim** (`uniq_ledger_debit_per_claim`, migration 0166: entry_type debit and claim set). Balance = credits + still-available legacy `CompensationLeaveCredit` rows − debits (a debit that only mirrors a legacy credit being used is not subtracted twice).
+**Table:** `compensation_ledger`. The compensation balance: `employee`, `entry_type` (`credit | debit`), `shifts`, `date`, `source` (`holiday_work | ot_shift | birthday | legacy_credit | redemption`; `birthday` added 2026-11-19, a value only), `claim` (FK to the claim), `overtime_record`, `note`, `created_by`. A credit comes from an approved claim of a credit kind (or a migrated legacy credit); a debit is HR redeeming (claim null) or an approved `use_balance` claim (claim set). Constraints: one credit per claim (`uniq_ledger_credit_per_claim`), one `ot_shift` credit per OT record, and **one debit per claim** (`uniq_ledger_debit_per_claim`, migration 0166: entry_type debit and claim set). Balance = credits + still-available legacy `CompensationLeaveCredit` rows − debits (a debit that only mirrors a legacy credit being used is not subtracted twice). **Added (migration 0205, 2026-12-01):** source `expired` (a value only: the unused remainder of a credit whose claim window ended, written by the nightly expiry job, counted like any debit), `expires_entry` (FK -> compensation_ledger, SET_NULL, related_name `expiries`) and `expires_leave_credit` (FK -> compensation_leave_credits, SET_NULL): the credit an `expired` debit takes the remainder of (an expired legacy credit keeps status available; its expired debit cancels it in the balance).
 
 ### Changed models
 - **OvertimeRecord** — gained `ot_type` (`legacy | allowance | shift`), `allowance_minutes`, `suggested_shifts`, `shifts`, `claim_date`, status `auto` (Type 1); an assigned Type 2 record keeps status `announced` (+ `compensation_type` `relaxation | pay`).
@@ -4514,6 +5066,240 @@ casualLeave: {
 ```
 
 Invariants: `workedPay + amountPaid + holidayPay = earnedPay`; `earnedPay + lopDeduction = monthlySalary`; `workedDays + paidDays + holidayDays = paidDaysTotal`. A slip whose stored figures do not satisfy `monthlySalary / companyDays x paidDaysTotal = earnedPay` (to the paisa) gives the day counts with null money and a note. List rows: `casualLeave: {applicable, used, daysUsed, paidDays, amountPaid, fromStoredSlip}` (one query for the whole page).
+
+## HOD Employee Monitor (2026-11-30)
+
+Owner brief 2026-11-30, for the mobile app and the Employee Web App: a Department Head monitors the people who report to them. **Read-only** (nothing is decided here; the Approvals tab is unchanged), **no salary figures**, **no migration, no new permission key**. Code: `api/hod_monitor.py` (builders), `api/hod_monitor_views.py` (endpoints, access, audit), `api/urls_hod_monitor.py`; the employee's own calendar rows are built by `attendance_views.employee_history_days` (refactored out of `attendance_employee_history`, whose JSON is unchanged). Tests: `api/tests_hod_monitor.py`.
+
+**Access.** The employee token of an ACTIVE `DepartmentManager` (`mobile_approvals_views._manager_for`); anyone else (an ordinary employee, a deactivated head, an HR token) gets `403 {error, code: "not_hod"}`. A head reaches exactly `hod_scope.managed_employee_ids(m)` (the one-HOD-per-employee rule with HR's carve-outs), never their own record, **whatever their `can_approve_*` switches say**; anything else (another head's employee, a carved-out / re-assigned employee, the head, an unknown id) is `404 {error: "Employee not found", code: "not_found"}` (`"Journey not found"` / `"Request not found"` on those routes). Every successful call writes an `AuditLog` row: module `hod_monitor`, action `view`, `record_id` = the employee (the journey on the journey route, null on the list), description `Department Head viewed ...`; a refusal writes none. Bad query values: `400 {error, code}` with `bad_month` / `bad_date` / `bad_status` / `bad_category`. `GET /api/manager/me` gains `canMonitor` (true for an active head, false otherwise).
+
+Formats: dates `YYYY-MM-DD`; times `HH:MM` (punch times `HH:MM:SS`); `requestedAt` / `submittedAt` / trail `at` = ISO datetimes; `month` param `YYYY-MM` (default: this month, India time). Month block: `{key: "2026-11", label: "November 2026", prev: "2026-10", next: "2026-12" | null}` (`next` is null from the current month on).
+
+| Method | Path (`/api/`) | Reply |
+|---|---|---|
+| GET | `manager/monitor/employees?q=` | `{manager: {id, name, employeeId}, total, headcount, employees: [EMPLOYEE]}` - the head's ACTIVE reports sorted by name; `q` = every word in name / code / designation / department; `total` = rows sent, `headcount` = every active report |
+| GET | `manager/monitor/employees/<id>/attendance?month=` | `{employee: EMPLOYEE, month, summary: {present, halfDay, absent, onLeave, holidays, late, earlyOut, permissions, shifts, workingDays, inProgressDays}, days: [DAY_SUMMARY], breakdown}` |
+| GET | `manager/monitor/employees/<id>/day?date=` | DAY (below); `date` defaults to today |
+| GET | `manager/monitor/employees/<id>/on-duty?month=` | `{month, items: [ON_DUTY]}` - the On-Duty requests SENT in the month (India time), newest first |
+| GET | `manager/monitor/journeys/<journeyId>` | exactly the JSON of `GET /api/tracking/journeys/<id>` (`geo_tracking.views.journey_payload`: track, summary, segments, events, path, pathSource, device, timeline, punches) for a journey of a report, regardless of the On-Duty switch (the existing route keeps its own rule, `tests_hod_journey_access`) |
+| GET | `manager/monitor/employees/<id>/requests?month=&status=pending\|approved\|rejected\|all&category=` | `{month, status, category, counts: {pending, approved, rejected}, categories: [{key, label, count}], items: [REQUEST]}` |
+| GET | `manager/monitor/employees/<id>/requests/<key>` | one REQUEST + `approval`, `requested`, `extra` (+ `onDuty`: the ON_DUTY of an On-Duty request) |
+
+- **EMPLOYEE** `{id, code, name, designation, department, branch, employmentType, photoUrl (signed thumbnail link, employee_photo.py, or null - never base64), today: {status, label, firstPunch, lastPunch, inProgress, isLate}, pendingRequests}`. `today.status` (first match wins): `on_duty` (an approved On-Duty covers today), `casual_leave` (approved full-day CL), `on_leave`, then with punches `in_progress` (today's shift still running) / `present` / `half_shift` / `absent`, then `holiday`, `weekly_off`, `leave_applied` (a leave / CL request waiting), `not_punched`. Worked out by `attendance_views.report_log_day_records` (the Report Log's call). `pendingRequests` = waiting requests of the seven categories, any date, whoever they wait for.
+- **DAY_SUMMARY** = the `records[]` row of `GET /api/attendance/employee/<pk>` for that date (same function), plus `hasOnDuty`, `hasLeave`, `hasCl`, `hasPermission`, `hasCompensation` (an approved or still waiting request of that kind is for the day, or the day's own flags say so). `breakdown` = `attendance_breakdown.working_days_breakdown` from the same day records (also a top-level key of `GET /api/attendance/employee/<pk>` since 2026-11-30).
+- **DAY** `{date, dayKind, status, statusLabel, shiftsEarned, shift: {name, start, end, graceMinutes} | null, punches: [{time, type: in|out|ot, source, sourceLabel, location: {lat, lng, address, accuracyM?, approximate?} | null, kind, counted, date, nextDay?, note?, verification?}], late: {isLate, minutes, reason}, earlyOut: {isEarly, minutes, reason, penalty (shift taken off, 0 = none), isPenalty}, permissions: [{type, typeLabel, status, from, to, reason, id, statusLabel, capStatus, durationMinutes}], compensation: {kind, label, note, minutes} | null, leave: [{type, status, halfDay, slot, reason, id, from, to}], casualLeave: [{portion, status, reason, id, portionLabel}], onDuty: [ON_DUTY], notes: [string], inProgress, holidayName, firstPunch, lastPunch, arrivalZone, hrEdit, calendarDay (the DAY_SUMMARY row)}`. Punch locations: an On-Duty / On-Duty overtime punch has its captured GPS (+ the address of the recorded stop it was made at, when geocoded); an Office Geo Punch has the branch geofence centre (`approximate: true`, its own GPS is not stored); others null. A production day judged by the shift-table rules shows the group it was judged against as `shift`.
+- **ON_DUTY** `{id, date, status (pending_hod|pending_hr|active|completed|rejected), statusLabel, requestedAt, purpose (always null: an On-Duty request stores one text, the destination), place (the destination), from (when it was sent: work may start then), to (Done / automatic end, null while running), durationMinutes, punches: [{time, type: in|out|ot, location: {lat, lng, address}, date, punchNumber, status, isMocked, accuracyM, hasPhoto}], places: [{name (stop address or null), lat, lng, arrivedAt, leftAt (HH:MM), label, durationMinutes, estimated}], journeyId | null, distanceKm | null, requestKey ("on_duty-<id>"), stage, branch, endedAt, completionReason, journeyStatus}`.
+- **REQUEST** `{key ("<hub kind>-<id>": leave-12, permission-, casual_leave-, on_duty-, missing_punch-, attendance_correction-, holiday_work-, compensation_placement-, birthday_compensation-), category (leave|permission|compensation|casual_leave|on_duty|missing_punch|attendance_edit), categoryLabel, title, dates (one line), date, submittedAt, status (pending|approved|rejected), statusLabel, stage ("Department Head" / "HR" / "Department Head or HR" while pending, else null), reason, remarks (the latest decision comment), trail: [{role (employee|hr|hod), roleLabel, name, action (submitted|approved|rejected), at, comment, skipped?}], id, kind, summary, reasonLabel, details: [{label, value}], waitingFor, rawStatus}`. The detail route also accepts the category in the key (`attendance_edit-5`, `compensation-9`). Its `approval` block is `approval_workflow.progress` WITHOUT `canAct` / `canReject` / `hrTurn` / `hrPermitted`.
+- "Of the month" = the Requests hub's day rule (`hr_requests_views._day_q`): a leave whose days touch the month, a permission / CL / missing punch / attendance edit by its date, a compensation claim by its work date, a Birthday Compensation day by its day, an On-Duty request by the day it was made. Compensation = every claim kind + the dates HR placed + Birthday Compensation. Attendance edits HR took back (or replaced) are not listed. `counts` follow the category filter, `categories` follow the status filter. Items: newest day first.
+
+## Attendance calendar: On-Duty days + every request of a day (2026-12-02)
+
+Owner brief 2026-12-02, for the employee's own Attendance calendar in the mobile app and the Employee Web App: On-Duty days get their own colour, and tapping a day shows its On-Duty details and every request tied to it. **Read-only, additive, no migration, no new permission key.** Code: `api/employee_day_detail.py` (the rules + JSON), `api/employee_day_detail_views.py` (the endpoint); the month keys are added in `attendance_views.employee_history_days` (so the HOD Employee Monitor's `days[]` / `calendarDay` carry them too). Tests: `api/tests_employee_day_detail.py`.
+
+**Month rows (additive keys on every `records[]` row of `GET /api/attendance/employee/<pk>`):**
+- `onDuty: {sessionId, status (pending_hod|pending_hr|active|completed), statusLabel ("Pending" | "Approved" | "Completed"), destination} | null` - the day's On-Duty session that is NOT rejected (a pending one counts: the employee may work from the moment they ask); several = the latest made. A day with only a rejected request has null (it shows in the day's request list only).
+- `requestCount: int` - every request tied to the day, any status (0 when none); always equal to `counts.total` of the day endpoint for that date.
+- Cost: one query per request source for the whole month (10), whatever the number of days or requests (`employee_day_detail.month_marks`).
+
+**GET `/api/employee/attendance/day?date=YYYY-MM-DD`** - employee token only, own data only (an HR token: `403 {error, code: "employee_only"}`); `date` defaults to today (India); a date that cannot be read (or outside 2000-2100): `400 {error, code: "bad_date"}`. Reply:
+
+```
+{date, label: "Wed, 14 Oct 2026",
+ onDuty: [ON_DUTY],          // every session made that day, newest first, rejected included
+ requests: [REQUEST],        // every request tied to that day, any status, newest submitted first
+ counts: {total, pending, approved (approved + applied), rejected}}   // withdrawn / cancelled / expired count in total only
+```
+- **ON_DUTY** `{sessionId, status (pending_hod|pending_hr|active|completed|rejected), statusLabel, stage ("Waiting for your Department Head" | "Waiting for HR" | "Waiting for your Department Head or HR" | null), purpose (always null: an On-Duty request stores one text, the destination), destination, timings: {requestedFrom, requestedTo (always null: a request asks for no times), startedAt (started_at, else when it was asked: work may start then), endedAt (Done / automatic end, or null), label ("10:00 - 16:00" | "Started 10:00" | "Not started"; "(next day)" when it ended after midnight)}, approval: {trail: [{role (employee|hod|hr|system), roleLabel, name, action (submitted|approved|rejected), at, comment}], decidedAt, remarks}, punches: [{time "HH:MM", type IN|OUT|OT, status (pending|approved|rejected), statusLabel ("Waiting for HR" for a held On-Duty punch, "Pending" for an OT punch whose request still waits), place (address of the recorded stop it was made at, or null), lat, lng, photo (bool), date, number (punch / OT sequence)}], journey: {id (the DutyTrack id: GET /api/tracking/journeys/<id>, the apps' /my-journeys/<id>; null without a track), available (a track exists), points (DutyTrack.points_count | null), distanceKm | null}, target: {kind: "on_duty", id: sessionId, date, role: "self", category: null, label: "View On-Duty journey"}}`.
+- **REQUEST** `{key ("<kind>-<id>"; a Birthday Compensation day is "birthday_compensation-<id>"), kind, kindLabel, id, title, details: [{label, value}] (only the facts that exist), status (pending|approved|applied|rejected|withdrawn|cancelled|expired), statusLabel, stage (as above, only while pending), submittedAt, decidedAt | null, remarks | null (the latest decision comment), compDetail (compensation only: the compensation_detail.py block, else null), target ({kind, id, date, role: "self", category, label}: exactly what notification_targets.target_for gives a notification of that request, so the apps reuse their View routing), reason (additive: the request's own reason text)}`. Datetimes are ISO with +05:30.
+
+| kind | rows (model) | tied to a day by | status words | target |
+|---|---|---|---|---|
+| `leave` | LeaveRequest | every day of start_date..end_date | pending / approved / rejected | leave, dated |
+| `casual_leave` | CasualLeaveRequest | date | pending / approved / rejected | casual_leave, dated |
+| `permission` | EmployeePermission | date | pending / approved / rejected | permission, dated |
+| `missing_punch` | MissingPunchRequest | date | pending (pending_hod / pending_hr) / approved / rejected | missing_punch, dated |
+| `on_duty` | OnDutySession | the India day it was made (an HR attendance edit's session is moved to its day) | pending / approved (statusLabel Approved or Completed) / rejected | on_duty |
+| `compensation` | HolidayWorkClaim (every kind, HR placements included) | its work_date AND its use_date (the day it is placed on: "This day" detail says which) | from compDetail: pending / approved / rejected / expired (cancelled when its claim window ended) | compensation, dated |
+| `compensation` | BirthdayCompensationUse | use_date | pending / approved / rejected / withdrawn | compensation (category birthday_compensation), dated |
+| `attendance_edit` | AttendanceOverrideRequest | date | pending / applied / rejected / withdrawn ("Withdrawn by HR", reverted to automatic) / cancelled ("Replaced by a newer HR edit") | my_requests (category attendance), dated |
+| `outpass` | OutpassRequest, source manual | the India day it was made | pending / approved / rejected | outpass |
+| `resignation` | ResignationRequest | last_working_date | pending (pending / dept_approved) / approved / rejected | resignation |
+
+Not listed: the gate pass an On-Duty raises by itself (part of that On-Duty, as in the Requests hub), On-Duty punches (inside `onDuty[].punches`), tea breaks (a gate QR scan, no approval), general requests and advances (not for a day). Withdrawn leave / permission / Casual Leave / compensation claims are deleted rows. Production employees get the same (whatever kinds they have).
+
+Cost: a fixed number of queries whatever the number of requests: the employee, the approval pipelines (1), the request sources (9 + the day's On-Duty sessions), their punches (2) and journeys + stops (2) when the day has a session, and compensation_detail's own fixed batch when it has a compensation request.
+
+## Contractor Employees (2026-12-01)
+
+Owner brief 2026-12-01: register contractors and their workers, enrol the workers on the biometric devices and monitor HEADCOUNT and daily PRESENT / ABSENT only (no hours, late, shifts, OT, salary). HR page `/hr/Contracters-emp` (also `/hr/contractor-employees`), sidebar Employees -> Contractor Employees. **A contract worker is NOT an Employee**: own tables, no column points at `employees`, and nothing in payroll, the attendance engine, leave, compensation, reports, MD analytics, the apps or notifications reads them. Code: `api/models/contract_workforce.py`, `api/contract_workforce/` (`ingest.py` the punch hook, `service.py` rules, `views.py` + `urls.py` the HR API, `scheduler.py` the nightly job). Tests: `api/tests_contract_workforce.py`.
+
+**Tables (migration 0206_contract_workforce, additive: 5 new tables + the unit link table, nothing existing altered).**
+- `Contractor` (`contract_contractors`): `name` (unique case-insensitively, checked by the API), `firm_name`, `contact_person`, `phone`, `email`, `gstin` (15 chars, upper case), `address`, `units` (M2M Branch, table `contract_contractor_units`; none = not tied to a unit), `status` (`active` | `inactive`), `notes`, `created_by`, `updated_by`, timestamps.
+- `ContractWorker` (`contract_workers`): `code` (unique, `CW-0001`..., given by the system), `device_user_id` (unique, the id enrolled on the devices, given by the system), `name`, `phone`, `gender` (`male` | `female` | `other` | ""), `contractor` (FK PROTECT), `unit` (FK Branch, SET_NULL), `work_type`, `joining_date`, `status` (`active` | `left`), `left_on` (the last working day), `id_proof_type`, `id_proof_number` (the full value; the API only ever returns it masked to the last 4 characters and the audit stores it masked), `notes`, `created_by`, `updated_by`, timestamps.
+- `ContractWorkerDevice` (`contract_worker_devices`): `worker` (CASCADE), `device` (FK BiometricDevice, CASCADE; NULL = any device / a punch whose device the HRMS cannot name), `enrolled`, `enrolled_at`, `enrolled_by` ("First punch (automatic)" when a punch enrolled it), `first_punch_at`, `last_punch_at`, timestamps. Unique (worker, device) + one NULL-device row per worker (partial unique).
+- `ContractPunch` (`contract_punches`): `worker` (CASCADE), `date`, `time`, `device_serial`, `device` (FK SET_NULL, additive to the brief), `source` (`adms` | `connector` | `fetch` | `sync` | `push` | `excel`), `created_at`. Unique (worker, date, time, device_serial); the writer also skips a punch already held for the same worker, day and time from ANY device or road, so a re-fetch or a punch that arrives by push and by a read never doubles.
+- `ContractPresenceDay` (`contract_presence_days`): `worker` (CASCADE), `date`, `status` (`present` | `absent`), `first_punch`, `last_punch`, `punch_count`, `unit` + `contractor` (snapshots, SET_NULL), timestamps. Unique (worker, date).
+
+**Device user ids.** `service.next_identifiers()` under a PostgreSQL advisory lock: the next number of the range `CONTRACT_WORKER_DEVICE_ID_START` (Django setting or env, default **900001**), above the highest contract id so far, skipping every value used as an `Employee.employee_code`, an `Employee.biometric_device_id`, a `BiometricDeviceUser.user_id` (read from a device) or an `UnmatchedPunch.device_user_id`. **Employee create / edit / bulk upload / onboarding refuse a code equal to a contract worker's device id** (`service.employee_code_conflict`, in `employee_views._create_employee_from_data`, the employee PATCH and `onboarding/records.code_problem`).
+
+**Who counts on a day D** (`service.registered_q` / `state_on`): joined on or before D (no joining date = always; the API defaults it to the day of creation) and not left before D. PRESENT = at least one punch recorded that day; ABSENT = counts that day and no punch. Today's absent is live; the nightly job (`scheduler.py`, 00:20 IST + a catch-up 90 s after start, idempotent, the last 7 days) writes an absent row for every past day without one, with the unit / contractor of that moment. A late punch turns an absent row present. Headcount by unit / contractor uses the day's snapshot when the day has a row. Marking a worker left (or moving the joining date) removes their absent rows outside the new window (present rows are facts and stay).
+
+**Biometric paths (every one checks the contract ids FIRST, before any employee and before "unmatched").** A contract id becomes a `ContractPunch` + a present `ContractPresenceDay` + the device link's first / last punch (the first punch from a device marks the worker enrolled on it), and NOTHING in `AttendanceLog`, `Attendance` or `UnmatchedPunch`, even if an Employee with that code exists. The write never raises (logged; the employee punches of the batch are unaffected).
+
+| Path | Hook | source |
+|---|---|---|
+| ADMS push `/iclock/cdata?table=ATTLOG` | `adms_views._handle_attlog`: one look-up per push; the result log line adds `contract_workers=N (new M)` | `adms` (device from the SN) |
+| Sync Biometric / Auto Sync / `sync_biometric` command | `biometric_sync._ingest_punches` (result gains `contract`) | `sync` (the device pulled) |
+| Attendance -> Manual Import (`attendance/manual-import/upload`) | the same `_ingest_punches` | `excel` |
+| Device Control -> Data Fetch (direct or via a connector job) | `device_fetch._process_device`: per device and in the run summary `contractPunches` (in range) and `contractRecorded` (newly written; 0 for a preview); a run limited to some employees takes none | `fetch` |
+| Site Connector's own reads `POST /api/connector/punches` | `device_fetch.ingest_from_connector` (reply gains `contractPunches`, `contractRecorded`) | `connector` |
+| JSON push `POST /api/biometric/punch` | `attendance_views.biometric_punch`: `201 {ok, contractWorker: true, recorded, punchTime, date}` | `push` |
+| Punch View upload `POST /api/attendance/punches/import` | `punch_views.punch_import`: a row of a contract id (no Punch ID) is a contract punch; a Punch ID row moved onto a contract id is a row error. Reply gains `contractPunches`, `contractRecorded` (0 on preview) | `excel` |
+| Skipped list | `device_health.record_unmatched_punch` refuses a contract id (backstop) | - |
+
+Existing `UnmatchedPunch` rows of an id that later became a contract worker's are left alone (no automatic move); with the numbering above that cannot happen for system-given ids.
+
+**HR API** (`/api/contract-workforce/...`, `@require_hr`, permission key `employees.contract` - GET needs View, every change Edit; branch scoped by unit: a unit login sees and changes only its unit's workers and the contractors supplying its unit or no unit; a new worker of a unit login gets that unit). camelCase; refusals `{error, code}` (`name_required`, `duplicate_name` 409, `invalid_gstin`, `invalid_phone`, `invalid_email`, `contractor_required`, `contractor_not_found` 404, `contractor_inactive`, `unit_required`, `unit_not_found` 404, `unit_out_of_scope` 403, `immutable`, `invalid_left_on`, `invalid_enrolled`, `device_not_found` 404, `future_date`, `invalid_date`, `invalid_month`, `not_found` 404 ...). Every change writes an `AuditLog` row, module `contract_workforce`.
+
+| Method | Path | Body / reply |
+|---|---|---|
+| GET | `summary?date=&unitId=` | `{date, registered, present, absent, notEnrolled, enrolledNeverPunched, byContractor: [{id, name, registered, present, absent}], byUnit: [{id (null = no unit), name, registered, present, absent}], contractors (active ones), asOf}`; `byContractor` also lists active contractors with no worker that day (zeros) |
+| GET | `lookups` | `{contractors: [{id, name, status}], units: [{id, name, code}], devices: [DEVICE], workTypes: [string], idProofTypes, genders, deviceIdStart}` |
+| GET | `devices` | `{results: [DEVICE]}`, DEVICE = `{id, label, unit: null, isActive}` (devices carry no unit in this schema) |
+| GET, POST | `contractors?q=&status=active\|inactive&unitId=` | list `{results: [CONTRACTOR], total, counts: {all, active, inactive}}`; create `{name*, firmName, contactPerson, phone, email, gstin, address, unitIds: [], status, notes}` -> 201 CONTRACTOR |
+| GET, PATCH, DELETE | `contractors/<id>` | one; partial change (same keys); DELETE = deactivate (kept with its workers) -> CONTRACTOR |
+| GET, POST | `workers?q=&contractorId=&unitId=&status=active\|left&enrolled=yes\|no\|never_punched&today=present\|absent\|not_joined\|left&page=&pageSize=` (50, max 200) | list `{results: [WORKER], total, page, pageSize, counts: {all, active, left}}`; create `{name*, contractorId*, unitId*, phone, gender, workType, joiningDate (default today), idProofType, idProofNumber, notes, enrolled?: bool, deviceId?}` -> 201 WORKER + `enrolMessage` ("Enrol this number on the device: 900012") |
+| GET, PATCH | `workers/<id>` | WORKER (+ `recentPunches: [{date, time, source, device}]`, last 20); PATCH the create keys + `status: active` (rejoin, clears leftOn) / `status: left` + `leftOn`; `code` / `deviceUserId` cannot change |
+| POST | `workers/<id>/leave` | `{leftOn}` (default today, not in the future, not before joining) -> WORKER |
+| POST | `workers/<id>/enrol` | `{deviceId: id \| null (any device), enrolled: true \| false}` -> WORKER |
+| GET | `workers/<id>/presence?month=YYYY-MM` | `{workerId, month, days: [{date, status: present\|absent\|not_joined\|left\|upcoming, firstPunch, lastPunch, punchCount}], totals: {present, absent}}` |
+| GET | `presence?date=&unitId=&contractorId=&status=present\|absent&q=` | `{date, counts: {registered, present, absent}, results: [{id, workerId (= id), code, deviceUserId, name, workType, unit: {id, name}, contractor: {id, name}, status, firstPunch, lastPunch, punchCount, enrolled}]}` (counts before the status filter) |
+| GET | `export?date=&...` | the same list as `contract-presence-YYYY-MM-DD.xlsx` |
+
+- **CONTRACTOR** `{id, name, firmName, contactPerson, phone, email, gstin, address, units: [{id, name}], unitIds, status, notes, workerCount, activeCount, presentToday, createdBy, createdAt, updatedBy, updatedAt}` (counts within the caller's unit scope).
+- **WORKER** `{id, code, deviceUserId, name, phone, gender, contractor: {id, name}, unit: {id, name} | null, workType, joiningDate, status, leftOn, idProofType, idProofMasked ("********9012"), notes, enrolled, enrolledDevices: [{id (null = any device), name, enrolled, enrolledAt, enrolledBy, firstPunchAt, lastPunchAt}], firstPunchAt, lastPunchAt, today: {status: present|absent|not_joined|left, firstPunch}, createdBy, createdAt, updatedBy, updatedAt}`. Times `HH:MM:SS`; datetimes ISO with +05:30.
+
+**Permission keys** (permission_tree.py; unset = follow the Employees section): `employees.contract` (page, routes `/hr/Contracters-emp`, `/hr/contractor-employees`, API `contract-workforce`), tabs `employees.contract.overview` (`contract-workforce/summary`), `employees.contract.workers` (`contract-workforce/workers`), `employees.contract.contractors` (`contract-workforce/contractors`), `employees.contract.presence` (`contract-workforce/presence`, `contract-workforce/export`). `lookups` and `devices` belong to the page key.
+
+**Endpoint Sharing.** Dataset `contract_headcount` (shared_datasets.CONTRACT_HEADCOUNT), worked out live on every call (`Dataset.compute`, served through `shared_datasets.fetch_page`, which the public call and the admin preview both use). Rows: the total first, then one per contractor, then one per unit: `{date, scope: total|contractor|unit, id, name, registered, present, absent, notEnrolled, enrolledNeverPunched}` (the last two on the total row only). Filters `date` (default today; a future day is a 400 `invalid_parameter`), `unitId`, `scope`. New key category **`contract`** (`KEY_CATEGORIES = staff, production, contract`; `SharedEndpointKey.category` is a varchar(12), no migration): the dataset declares `category_required="contract"`, so only a contract key reads it (a staff / production / older uncategorised key gets 0 rows), and a contract key reads 0 rows from every other dataset. Key create refuses a staff / production key on a `contract_headcount` endpoint and a contract key on any other endpoint (400). Catalog additions: each dataset's `categoryScope` may be `"contract"` and it carries `keyCategories`; the catalog has `categories: [{key, label ("Staff" | "Production" | "Contract workers"), datasets}]`. Messages changed: key category "Choose which data this key may read: Staff, Production or Contract workers.", preview "The preview category must be staff, production or contract."
+
+## Forms — employee data collection (2026-12-01)
+
+Owner brief 2026-12-01: HR builds forms that collect or verify employee master data; employees answer on a public link with no login; HR approves / rejects EACH answer and one **Apply to profile** writes only the approved ones. HR page `/hr/Forms-creation` (`/hr/forms` redirects; sidebar Payroll -> Forms, after Reports); the employee's page `/f/<token>`. Code: `api/models/forms.py`, `api/employee_fields.py` (the field catalog), `api/forms_module/` (`definitions.py` forms, `public.py` the link, `review.py` decisions + apply, `files.py` uploads, `views.py`, `urls.py`). Migration **0207_forms** (additive: six new tables, no data). Tests: `api/tests_forms.py`.
+
+**Tables.** `form_definitions` (title, description, `token` unique = the link part, `kind` master_data|custom (one master form: partial unique constraint `forms_one_master_form`), `mode` missing_only|verify_existing|custom_fields, `status` draft|open|closed, `enabled`, `opens_at`, `closes_at`, `closed_message`, `audience_type` all|filters|selected, `audience_filters` JSON {employmentType, branchIds, departmentIds}, `audience_employee_ids` JSON, `allow_resubmit_while_pending`, `link_regenerated_at`, created/updated by/at) · `form_sections` (form, title, description, order) · `form_fields` (form, section, label, help, `type` text|textarea|number|date|dropdown|checkbox|multi_checkbox|file|phone|email, `options` JSON [string], required, order, `mapping` = a catalog key or null = custom, `validation` JSON {min, max, minLength, maxLength, regex, regexMessage, accept}) · `form_submissions` (form, employee, `status` pending|approved|rejected|partially_approved|correction_requested|applied|partially_applied, `version`, `previous` -> the replaced one, `superseded_at`, mode, ip, reviewed by/at, remark, correction remark / field ids / by / at, applied by/at, `history` JSON [{at, by, action, detail}]) · `form_submission_values` (submission, field (SET_NULL) + snapshots `field_label/type/mapping`, `section_title`, `existing_value` (the profile value when sent; **masked** for a sensitive field), `new_value` JSON, `change_kind` added|modified|same|custom, `file` (default storage = Postgres FileBlob, `form_uploads/`), file name / type / size, `decision` pending|approved|rejected, remark, decided by/at, applied by/at, **`applied_old_value`** = the exact value Apply replaced, unmasked) · `form_access_attempts` (form, employee_code as typed, employee, ip, success, `outcome` ok|wrong|locked|closed|not_in_audience, user agent, created_at; pruned after 30 days).
+
+**The field catalog** (`employee_fields.py`; `GET /api/forms/field-catalog` -> `{sections: [{key, label}], fields: [{key, label, section, sectionLabel, type, choices, sensitive, employeeEditable, writable, readOnly, help, validation, requires?}]}`). Sections and keys: **personal** first_name, last_name, gender (Male/Female/Other, stored male/female/other), date_of_birth, blood_group, nationality, photo (file, jpg/png/webp -> Employee.photo_url, compressed) · **contact** phone (10-digit mobile), email · **address** address · **emergency** emergency_name, emergency_relation, emergency_phone (parts of Employee.emergency_contact, stored "Name (Relation) Phone") · **family** father_name, mother_name, spouse_name, spouse_date_of_birth, child1..3_name, child1..3_date_of_birth (FamilyDependent rows by relation and order) · **education** edu_<10th|12th|diploma|ug|pg>_<institution|course (not 10th)|board_university|year|score> (one EmployeeEducation row per level) · **experience** job1..2_<company|designation|from_date|to_date|reason_for_leaving> (EmployeeExperience rows in order; last salary is never asked) · **bank** bank_name, bank_account (sensitive), bank_ifsc · **government_ids** aadhaar_number, pan_number (both inside Employee.id_proof as "Aadhaar <12 digits> | PAN <PAN>", anything else there is kept), uan_number, esi_number, pf_number (all sensitive) · **employment** (HR only: shown read-only, never collected or written) employee_code, employment_type, department, designation, branch, join_date, reporting_manager, workstation, zone, staff_tier. **No salary field exists in the catalog.** Education / experience read like the Employee Profile does (its own rows once it keeps them, else the Staff Onboarding rows); a write first copies the onboarding rows over. `requires`: a spouse's / child's date of birth needs the name, child 2 needs child 1, a course / year / score needs the institution, job 2 needs job 1 (checked at submit and at apply). "Missing" = None, "", a placeholder (-, NA, N/A, nil, none, 0 ...) or an all-zero number. Masking = the last 4 characters (`••••••••1234`).
+
+**Rules.** Identity on the link = employee code (case-insensitive) + date of birth as on the profile (YYYY-MM-DD, DD-MM-YYYY or DD/MM/YYYY). A wrong try answers `400 {error: "The employee code and date of birth do not match our records.", code: "no_match", attemptsLeft}` whether or not the code exists. **5 wrong tries for one code on one form, or 30 from one address (any form), lock it for 15 minutes** (`429 {code: "locked", retryAfterSeconds}`; the right date of birth is refused meanwhile). Every try is logged (FormAccessAttempt). After a match: a signed session (30 minutes, that employee + that form; a regenerated link ends it), sent back as the `X-Form-Session` header (allowed by CORS) or a `session` multipart field. Audience = ACTIVE employees only. Modes: **missing_only** = only the mapped fields empty on THIS profile (+ custom fields; nothing left -> `complete: true`, "Your details are complete, thank you."); **verify_existing** = every field with its current value (sensitive masked), Correct (`confirmed`) = a "same" answer, only changes count; **custom_fields** = every field, current values shown. A correction request shows only the asked fields (all when none named) with HR's remark and the earlier answer (non-sensitive). Status: any pending answer -> pending; else applied / partially_applied once something is applied; else rejected / approved / partially_approved; "same" answers need no decision (all same -> approved). A waiting submission blocks a re-send (`409 already_pending`) unless `allowResubmitWhilePending`; a re-send / correction is version n+1 (`previous`) and the old one is `superseded_at` (lists show the latest only); a correction carries over every answer HR did not ask about and every applied one. **Apply** writes only approved, not-yet-applied answers in one transaction (required fields first), never an empty value, keeps the replaced value in `applied_old_value`, records each profile section's change in the Employee Profile history (`employee_profile.record_change`: EmployeeProfileChange + an Activity Logs row, sensitive values masked) and stamps `applied_at/by`; custom answers are only marked accepted. Rejected answers never touch the profile. Files: PDF / JPG / PNG / WEBP, 5 MB each (25 MB a submission), checked by content.
+
+**Access.** HR routes are `require_hr`; the middleware maps the `forms` prefix to the key **`reports.forms`** (follows Reports until set): GET = View, the rest = Edit. Decide / request-correction / apply also need the approval right **`forms_verify`** ("Verify form submissions", group Forms, on top of Edit; roles keep "edit = approve" until it is set). A branch login sees and acts on its own unit's employees only (other units: 404, not counted). Audit: module `forms` (create / update / delete / decisions / corrections / apply), plus the profile history above. Throttle: scope **`forms_public`** 120/min per address on the three public routes.
+
+| Method | Path (`/api/`) | Body -> reply |
+|---|---|---|
+| GET | `forms` | `{items: [FORM without sections, with stats], total}`; creates the "Employee Master Data" form (draft, Missing data only, catalog fields grouped by section) the first time |
+| POST | `forms` | FORM_INPUT -> `201 FORM` |
+| GET / PATCH / DELETE | `forms/<id>` | FORM (with stats) / partial FORM_INPUT (+ `status`) -> FORM / `204`; DELETE refuses the master form (`409 default_form`) and a form with answers (`409 has_submissions`) |
+| POST | `forms/<id>/status` | `{status or action: open\|close\|closed\|draft, enabled?}` -> FORM; opening a form with no question: `400 no_fields` |
+| POST | `forms/<id>/regenerate-link` | -> `{id, token, publicPath, publicUrl, linkRegeneratedAt}` (the old link answers 404 at once) |
+| GET | `forms/field-catalog` | the catalog (above) |
+| GET | `forms/<id>/stats` | `{audience, submitted, pending, approved, rejected, partiallyApproved, correctionRequested, applied, partiallyApplied, notResponded}` (latest versions) |
+| GET | `forms/<id>/not-responded?q=&page=&pageSize=` | `{items: [EMPLOYEE_REF], total, page, pageSize}` |
+| GET | `forms/<id>/submissions?status=&q=&page=&pageSize=&includeSuperseded=` | `{items: [ROW], total, page, pageSize}` (`status` may be a comma list) |
+| GET | `forms/submissions/<sid>` | DETAIL |
+| POST | `forms/submissions/<sid>/decide` | `{fields: [{fieldId or valueId, decision: approved\|rejected\|pending, remark}], all?: approve\|reject, remark?}` -> DETAIL; a rejection needs a remark; applied / "same" answers refuse; `409 superseded / correction_requested` |
+| POST | `forms/submissions/<sid>/request-correction` | `{remark (required), fieldIds?}` -> DETAIL (status correction_requested); `409 already_applied` when everything is applied |
+| POST | `forms/submissions/<sid>/apply` | `{dryRun?}` -> `{dryRun, items: [{valueId, fieldId, label, mapping, sensitive, old, new, newFull?, custom?}], skipped: [{valueId, fieldId, label, reason}], applied, status, message}`; nothing to apply: `409 nothing_to_apply` |
+| GET | `forms/submissions/<sid>/file/<fieldId>` | `{url, fileName, expiresInSeconds}` - a signed short link |
+| GET | `forms/files/<valueId>?exp=&sig=` | the file (signed link, 15 min, no token) or with an HR token; `Content-Disposition: inline` |
+| GET | `public/forms/<token>` | `{title, description, open, closedMessage, opensAt, closesAt, mode, company: {name, logoUrl, tagline}, sessionMinutes}` - nothing personal; unknown token 404 |
+| POST | `public/forms/<token>/identify` | `{employeeCode, dateOfBirth}` -> IDENTIFY; `400 no_match`, `429 locked`, `403 form_closed / not_in_audience` |
+| POST | `public/forms/<token>/submit` | multipart (`values` JSON {fieldId: value}, `confirmed` JSON [fieldId], files as `file_<fieldId>`, `session`) or JSON {values, confirmed}; header `X-Form-Session` -> `201 {submissionId, version, status, message}`; `400 {code: invalid, errors: {fieldId: sentence}}`, `401 session_required / session_expired`, `409 already_pending` |
+
+- **FORM_INPUT** `{title, description, kind (POST only; master_data only when none exists), mode, opensAt, closesAt (a date alone = start / end of that day, India time), closedMessage, enabled, allowResubmitWhilePending, audience: {mode: all|filters|selected, employmentType: ""|staff|production, branchIds, departmentIds, employeeIds}, sections: [{id?, title, description, fields: [{id?, label, help, type, options, required, mapping, validation}]}]}`. `sections` replaces the structure (rows with a known id are kept). A mapped field takes the catalog's type and options; a catalog key at most once per form; HR-only keys are never required.
+- **FORM** `{id, title, description, kind, mode, status, enabled, open, closedMessage, customClosedMessage, opensAt, closesAt, audience: {mode, type, employmentType, branchIds, departmentIds, employeeIds}, allowResubmitWhilePending, token, publicPath ("/f/<token>"), publicUrl, linkRegeneratedAt, sectionCount, fieldCount, stats, createdAt, updatedAt, createdBy, updatedBy, sections: [{id, title, description, order, fields: [{id, sectionId, label, help, type, options, required, order, mapping, validation, sensitive, readOnly}]}]}`.
+- **EMPLOYEE_REF** `{id, name, code, department, designation, branch, employmentType, phone, photoUrl}`.
+- **ROW** `{id, formId, formTitle, employee: EMPLOYEE_REF, status, version, submittedAt, reviewedAt, reviewedBy, appliedAt, appliedBy, remark, correctionRemark, superseded, changedCount, fieldCount, approvedCount, rejectedCount, pendingCount, appliedCount}`.
+- **DETAIL** = ROW + `{formMode, values: [{id, valueId, fieldId, label, section, type, mapping, sensitive, existing (snapshot, masked if sensitive), current (the profile now, masked), new / newValue (masked if sensitive), newFull (sensitive only, only to an account with forms_verify), changeKind, decidable, decision, remark, decidedBy, decidedAt, fileUrl (signed link), fileName, fileSize, appliedAt, appliedBy}], history, correctionFieldIds, correctionRequestedBy, correctionRequestedAt, supersededAt, previousId, versions: [{id, version, status, submittedAt, superseded}], canDecide, canApply}`.
+- **IDENTIFY** `{session, expiresAt, employee: EMPLOYEE_REF (photoUrl = signed link), mode, form: {id, title, description}, fields: [{id, label, help, type, options, required, validation, mapping, mapped, sensitive, readOnly, verify, existing (masked if sensitive), hasExisting, previousValue, section (title), sectionId, sectionDescription, correctionRemark}], sections: [{id, title, description}], previous: {id, status, version, submittedAt, remark, correctionRemark, correctionFieldIds, fieldRemarks: {fieldId: remark}, decisions: [{fieldId, label, decision, remark}]} | null, canSubmit, complete, message}`.
+
+## Employee Profile + Documents (2026-12-01)
+
+Owner brief 2026-12-01: the HRMS employee page `/hr/employees/:id` becomes one row of tabs (Overview, Personal, Contact & Emergency, Employment, Education & Experience, Family, Bank & IDs, Salary & Statutory, Documents, History), each section with its own Edit, every edit audited old -> new, and a Documents tab that gathers every document the HRMS keeps for the employee, with versions, a view log and time-limited share links. Code: `api/employee_profile.py` (sections, rights, masking, edits, audit, history), `api/employee_documents.py` (aggregation, files, upload / replace, share links), `api/employee_profile_views.py`, `api/urls_employee_profile.py`; models `api/models/employee_profile.py`, **migration 0208** (additive: seven new tables, nothing else changes). Tests: `api/tests_employee_profile.py`.
+
+**The apps are untouched.** `GET /api/employees/<id>`, `/api/my/family` and `/api/my/documents` (mobile app, Employee Web App) keep their exact shapes and read the same columns / rows the profile edits, so they show a saved change at once; an upload here is an `EmployeeDocument` row, so it is in the employee's own Documents screen too.
+
+### Rights (permission_tree.py; Account Management)
+
+| Key | Section(s) | Unset it follows |
+|---|---|---|
+| `employees.profile.personal` (tab) | personal | the page `employees.profile` -> `employees` |
+| `employees.profile.contact` (tab) | contact, emergency | the page |
+| `employees.profile.employment` (tab) | employment, other | the page |
+| `employees.profile.education` (tab) | education, experience | the page |
+| `employees.profile.family` (tab) | family | the page |
+| `employees.profile.bank` (existing) | bank | the page |
+| `employees.profile.government_ids` (new, `inherits` bank) | governmentIds, statutory (PF / ESI / UAN, Co Emp / TDS) | `employees.profile.bank` (it covered "PF, ESI, PAN and Aadhaar" before) |
+| `employees.profile.salary` (existing) | salary | the page |
+| `employees.profile.documents` (existing) | documents | the page |
+
+- **View** of a section = its key at View or Edit. Without it a sensitive section (bank, governmentIds, statutory, salary) comes back **masked** (`masked: true`; ID numbers as `XXXX XXXX 1234` via `onboarding/crypto.mask`, everything else null) and a plain one **hidden** (`hidden: true`, values null; lists `[]`). An experience row's `lastSalary` is null without salary access (`hr_automation.variables.salary_visible`).
+- **Edit** of a section needs: the Employees section at Edit (the permission middleware's gate for every write under `/api/employees/`), View of the section, and then the section key at Edit **when the role sets it** (or the key it inherits: government_ids -> bank); **unset**, the old "Edit employee" right (`employees.edit`), which is what edited these fields before. So every existing role keeps exactly what it had: whoever used the Edit Employee form edits the same fields here; a role that set a section key to View / Hidden gets no Edit there. `other` is never editable.
+- **Documents**: View = `employees.profile.documents`; while that key is unset, each item also needs the right its own module's endpoint needs (`employee-documents/<id>/file` -> Documents -> Extra documents, onboarding letters / uploads -> Staff Onboarding, exit files -> Resignations, generated letters -> Offer and experience letters), so nothing becomes visible to a role that could not open it before (`hiddenCount` says how many were left out). A salary letter also needs salary access. Edit (upload, replace, share, revoke) = the documents key at Edit when set, else `recruitment.documents.employee.extra` at Edit (who uploaded before).
+- Branch logins see only their branch's employees (404 otherwise). Super Admin: everything. The Managing Director: what `effective_permissions` gives (Employees at Edit).
+
+### Endpoints (HR token; errors are `{error, code?, errors?: {field: message}}`)
+
+| Method | Path (`/api/`) | Reply |
+|---|---|---|
+| GET | `employees/<id>/profile` | `{employee: HEADER, sections: SECTIONS, completeness, permissions: {canView: {section: bool}, canEdit: {section: bool}}, editable: {section: [field]}, options, meta, recentActivity: [HISTORY_ROW] (5)}` |
+| PATCH (PUT) | `employees/<id>/profile/<section>` | body = the section's fields (only changed ones need be sent), or `{items: [...]}` / a bare list for education, experience, family. `{ok, section, changes: [CHANGE], profile: (as GET)}`. `governmentIds` also as `government-ids` / `government_ids` |
+| GET | `employees/<id>/profile/history?page=&pageSize=(<=100)&section=` | `{items: [HISTORY_ROW], total, page, pageSize}` newest first |
+| GET | `employees/<id>/documents` | `{employeeId, categories: [{key, label, count, items: [DOC]}] (onboarding, employment, employee, exit), total, hiddenCount, permissions: {canView, canUpload, canShare}, uploadCategories: [{value, label}], limits: {maxBytes, extensions}, shareDays: {default: 7, min: 1, max: 30}}` |
+| POST | `employees/<id>/documents` | multipart `file` + `category` (an EmployeeDocument category; `docType` accepted; default staff_letter / production_employee_documents by employment type). pdf, jpg, jpeg, png, webp, docx; 10 MB; the first bytes must match the extension. 201 DOC |
+| GET | `employees/<id>/documents/<key>/file?download=1&version=N` | the file (`inline` / `attachment`, `Cache-Control: private, no-store`), logged as view / download |
+| POST | `employees/<id>/documents/<key>/replace` | multipart `file` (+ `note`): EmployeeDocument only (409 `not_replaceable` for letters and onboarding / exit uploads). DOC with the new `version` |
+| GET | `employees/<id>/documents/<key>/history` | `{key, title, fileName, versions: [{version, current, key, fileName, size, uploadedAt, by, replacedAt, replacedBy, fileUrl}], views: [EVENT], shares: [SHARE], events: [EVENT] (200 newest)}` |
+| POST | `employees/<id>/documents/<key>/share` | `{days}` (1-30, default 7) -> 201 `{...SHARE, url, key}`; `url` = `<api origin>/api/shared-docs/<token>`. Generated letters, revoked letters: 409 `not_shareable` |
+| DELETE | `employees/<id>/documents/<key>/shares/<shareId>` (also `employees/<id>/documents/shares/<shareId>`) | SHARE with `status: "revoked"` |
+| GET | `shared-docs/<token>` | **public** (no login; on the permission tests' allowlist): the file inline (`?download=1` attachment), `X-Robots-Tag: noindex`, `Referrer-Policy: no-referrer`; 404 unknown token, **410** expired / revoked / document gone, 429 over 60 opens a minute per address. Every open (and every refused one) is logged |
+
+- **HEADER** `{id, employeeCode, name, firstName, lastName, photoUrl (the signed photo link, never base64), designationId, designationTitle, departmentId, departmentName, branchId, branchName, unitCode, employmentType, status, joinDate, isConfirmed, hod: PERSON | null (the effective Department Head, hod_scope), reportingManager: PERSON | null, isFactory}`; PERSON `{id, name, employeeCode, designationTitle}`.
+- **SECTIONS** (editable fields in bold):
+  - `personal` {**firstName**, **lastName**, fullName, **gender** (male/female/other), **dateOfBirth**, age, **bloodGroup** (A+ ... O-), **nationality**, **fatherName**, **motherName**, **photoUrl** (send a `data:image/...` to replace, null to remove; the signed link sent back changes nothing)}
+  - `contact` {**phone**, **email**, **address**, branchAddress}; `emergency` {**emergencyContact**} (the free text the apps read)
+  - `employment` {**employeeCode**, **employmentType**, **departmentId**, departmentName, **designationId**, designationTitle, **branchId**, branchName, unitCode, **role**, **joinDate**, **reportingManagerId**, reportingManager, hod, **workstation**, **zone**, **staffTier**, **probationEndDate**, **confirmationDate**, isConfirmed, **biometricDeviceId**, status (changed by the status switch, `employees.status`), isFactory, factoryLabel, productionPayCycle, currentShift {id, name, startTime, endTime, effectiveFrom, effectiveTo, saturdayOff}, shift (text), exitDate (an accepted resignation's last working day), promotions [{effectiveDate, fromDepartment, fromDesignation, toDepartment, toDesignation, notes, by}]}
+  - `education` [{id, level (10th/12th/diploma/ug/pg/other), course, institution, boardUniversity, yearOfPassing, score}]; `experience` [{id, company, designation, fromDate, toDate, lastSalary, reasonForLeaving}]. Until HR first saves one, they are the Staff Onboarding candidate's rows (`meta.educationSource` / `experienceSource` = profile / onboarding / none); a save replaces the profile's rows and never touches the onboarding submission.
+  - `family` [{id, name, relation (spouse/child/father/mother/sibling/other; a label is accepted), relationLabel, dateOfBirth, isInsuranceNominee, coveredUnderHealthScheme}]: a save keeps rows by `id`, adds rows without one, removes the missing ones (the same `family_dependents` rows `/api/my/family` reads).
+  - `bank` {**bankName**, **bankAccount** (6-20 digits), **bankIfsc** (SBIN0001234)}
+  - `governmentIds` {**aadhaarNumber** (12 digits), **panNumber** (ABCDE1234F), **voterId**, **passportNumber**, **drivingLicence**, **idProof** (the old free text)}. Aadhaar and PAN are stored Fernet-encrypted (`EmployeeProfileDetail`, the key of `onboarding/crypto.py`); until HR saves the section, Aadhaar / PAN are the onboarding candidate's (`meta.governmentIdsSource`), and the first save keeps them.
+  - `statutory` {**pfNumber**, **esiNumber** (10 or 17 digits), **uanNumber** (12 digits), coEmpEnabled, tdsEnabled, tdsPercent, pfEsiCategory (co_emp/tds/none)} - Co Emp / TDS change only on Employees -> Co Emp.
+  - `salary` {**salaryType** (monthly/weekly), **salaryAmount**, **salaryBreakup** (salary_split JSON keys), **salaryPerShift**, productionPayCycle, initialSalary, increments [{effectiveDate, previousSalary, newSalary, percent, notes, by}]}
+  - `other` {hasPassword, passwordUpdatedAt, lastMobileLoginAt, locationTrackingEnabled, createdAt, updatedAt} (read only)
+- **Saving a section.** A key of another section (or unknown) is refused (400 `unknown_fields`, nothing saved); read-only keys of the section are ignored. Format checks run only on a value that changed, so an older record always saves as it is (400 `invalid` + `errors`). Every field the Edit Employee form saves goes through `employee_views._employee_update_locked` (the PATCH `/api/employees/<id>` rule) with only the changed fields: branch scope and the "no branch" refusal, a new Unit Code on a branch move, employee-code uniqueness and the contract-worker clash, Staff / Production department and designation kinds, the 50% + 50% salary split (`salary_split.resolve`), photo compression, the production shift auto-assignment; its refusal is passed on as it is and nothing is saved. The fields that form never had (nationality, reporting manager, workstation, zone, staff tier, probation / confirmation dates, UAN, the government IDs) are checked here and written in the same transaction (the employee row locked).
+- **Audit.** A save that changed something writes `EmployeeProfileChange` {section, summary, changes: [CHANGE], changed_by, hr_user_id, audit_log_id} and gives the Activity Logs row of the same save (`AuditLog` module `employees`, written by the old rule, else a new one) the same old / new values, so History lists it once. CHANGE `{field, label, old, new, masked}` with display values (names for ids, `₹43,000.00`, dates); Aadhaar / PAN are recorded masked, never in full. Lists record `"<Section> added"` / `"<Section> removed"` rows.
+- **HISTORY_ROW** `{id ("chg-<id>" | "log-<id>"), kind (profile | document | activity), section, sectionLabel, summary, changes: [CHANGE], by, at}`: the profile's changes + document actions + the older Activity Logs rows about the employee (Edit Employee form, Add Employee ...). Values of a section the viewer may not see are masked.
+- **completeness** `{percent, filled, total, missing: [{section, field, label}]}` over gender, date of birth, blood group, nationality, parents' names, photo, phone, email, address, emergency contact, department, designation, join date, reporting manager, bank name / account / IFSC, Aadhaar, PAN, education, family, salary (per shift for production) and, for Co Emp employees, PF / ESI / UAN - on the stored values.
+
+### Documents
+
+- Categories: **onboarding** (Staff Onboarding letters `IssuedLetter` module onboarding; the candidate's uploads the insert did not copy, `OnboardingDocument`; uploaded offer letters; the generated Offer Letter), **employment** (letters of any other module; uploaded staff letters), **employee** (identity proofs, certificates, bank passbook, production documents - `EmployeeDocument`, including the verified onboarding uploads copied there at the insert), **exit** (offboarding letters: acknowledgement, acceptance, LWD, no dues, relieving, experience / service certificates, F&F statement, farewell; the resignation evidence; clearance files; uploaded resignation letters; the generated Experience Letter). Promotions and increments store no letter.
+- Keys: `emp-<id>`, `letter-<id>`, `onb-<id>`, `resignation-<id>`, `clearance-<id>`, `generated-offer`, `generated-experience`. Nothing is copied: each file is served from the row and stored file (FileBlob) that owns it.
+- **DOC** `{key, source (employee_document|letter|onboarding_document|resignation_evidence|clearance_file|generated), sourceId, title, fileName, category, categoryLabel, docType, docTypeLabel, fileType, extension, size, uploadedAt, issuedAt, date, by, version, status (current|revoked|superseded|uploaded|verified|...), generated, salaryRelated, note, previewUrl, downloadUrl, canReplace, canShare, historyCount (older versions + log events), activeShares}`. Generated letters point at their own endpoints (`employees/<id>/offer-letter/pdf`, `.../experience-letter/pdf?lastWorkingDate=`), have no versions and cannot be shared.
+- **Versions.** A replaced EmployeeDocument keeps its old file as an `EmployeeDocumentVersion` row pointing at the same stored file (no copy); the document row carries the new file, name, uploader and time (its id and key stay). A superseded letter is a version of the letter that superseded it; a replaced onboarding upload, of the current one.
+- **SHARE** `{id, status (active|expired|revoked), days, createdBy, createdAt, expiresAt, revokedAt, revokedBy, openCount, lastOpenedAt}`; only the token's SHA-256 is stored (`DocumentShareLink.token_hash`), so a lost link cannot be shown again - make a new one. **EVENT** `{id, action (view|download|upload|replace|share|share_revoked|shared_open|shared_refused), by, actorType (hr|public), at, ip, detail, shareId}`.
+
+### Tables (migration 0208)
+
+| Table | Model | Columns |
+|---|---|---|
+| `employee_education` | EmployeeEducation | employee_id, level, course, institution, board_university, year_of_passing, score, sort, created_at, updated_at |
+| `employee_experience` | EmployeeExperience | employee_id, company, designation, from_date, to_date, last_salary, reason_for_leaving, sort, created_at, updated_at |
+| `employee_profile_details` | EmployeeProfileDetail | employee_id (1-1), aadhaar_number (encrypted), pan_number (encrypted), voter_id, passport_number, driving_licence, updated_at |
+| `employee_profile_changes` | EmployeeProfileChange | employee_id, section, summary, changes (JSON), changed_by, hr_user_id, audit_log_id, created_at |
+| `employee_document_versions` | EmployeeDocumentVersion | employee_id, document_id (SET NULL), doc_key, version, file (the old stored name), original_filename, uploaded_by, uploaded_at, replaced_by, replaced_at |
+| `document_share_links` | DocumentShareLink | employee_id, doc_key, title, token_hash (unique), days, created_by, hr_user_id, created_at, expires_at, revoked_at, revoked_by, open_count, last_opened_at |
+| `document_access_log` | DocumentAccessLog | employee_id, doc_key, action, share_id, actor_type, actor_name, hr_user_id, ip, user_agent, detail, created_at |
 
 ## Settings & Configuration
 

@@ -66,7 +66,7 @@ function makeServer(initial: CompensationSettings) {
   const server = {
     current: structuredClone(initial) as CompensationSettings,
     puts: [] as Put[],
-    refuse: null as { status: number; error: string } | null,
+    refuse: null as { status: number; error: string; code?: string } | null,
     down: false,
     nextId: 100,
     /** The warnings the next save answers with. */
@@ -79,7 +79,10 @@ function makeServer(initial: CompensationSettings) {
     if (init?.method === "PUT") {
       const body = JSON.parse(String(init.body)) as Put;
       server.puts.push(body);
-      if (server.refuse) return { status: server.refuse.status, body: { error: server.refuse.error } };
+      if (server.refuse) {
+        const { status, error, code } = server.refuse;
+        return { status, body: code ? { error, code } : { error } };
+      }
       const now = server.current;
       for (const group of ["allowance", "birthday"] as const) {
         const change = body[group] as { enabled?: boolean; effectiveFrom?: string } | undefined;
@@ -98,6 +101,10 @@ function makeServer(initial: CompensationSettings) {
         now.allowanceRules = body.allowanceRules.map((r) => ({ ...r, id: r.id ?? server.nextId++ }));
       }
       if (body.shiftRules) now.shiftRules = body.shiftRules.map((r) => ({ ...r, id: r.id ?? server.nextId++ }));
+      // the claim window (2026-12-01): the keys sent replace the saved ones, the kinds merge
+      const expiry = body.expiry as Partial<NonNullable<CompensationSettings["expiry"]>> | undefined;
+      if (expiry && now.expiry)
+        now.expiry = { ...now.expiry, ...expiry, types: { ...now.expiry.types, ...expiry.types } };
       return server.bare ? { ok: true } : { ...now, warnings: server.warnings };
     }
     return server.current;
@@ -120,13 +127,17 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-async function open(initial: CompensationSettings = SEEDED, props: { readOnly?: boolean } = {}) {
+async function open(
+  initial: CompensationSettings = SEEDED,
+  props: { readOnly?: boolean } = {},
+  me: Record<string, unknown> = {},
+) {
   const made = makeServer(initial);
   server = made.server;
   page = await renderMdPage(
     () => <CompensationTab {...props} />,
     {
-      "/api/auth/me": { role: "hr", employeeId: null, name: "Test HR", isSuperAdmin: true, permissions: {} },
+      "/api/auth/me": { role: "hr", employeeId: null, name: "Test HR", isSuperAdmin: true, permissions: {}, ...me },
       "/api/compensation/settings": made.handler,
     },
     { path: "/hr/settings?tab=compensation" },
@@ -1097,5 +1108,213 @@ describe("Settings -> Compensation: the claim workflow and the quarters rule", (
     await page!.click("#compensation-quarter-switch");
     await press("Save Compensation Settings");
     expect(JSON.stringify(server.puts[0])).not.toContain("quarterRuleHistory");
+  });
+});
+
+// ── Claim window & expiry (owner brief 2026-12-01) ──
+
+/** The seeded settings as a server with the claim window answers them (compensation_settings_views._expiry_body), with
+ *  the claim deadline of 2026-12-02 (claim until the 8th of the next month, carry-forward off). */
+const WITH_EXPIRY: CompensationSettings = {
+  ...SEEDED,
+  expiry: {
+    enabled: true,
+    validity: "month",
+    validityDays: 30,
+    claimUntilDay: 8,
+    carryForwardEnabled: false,
+    carryFromDay: 29,
+    carryUntilDay: 2,
+    useDayInWindow: true,
+    pendingStaysValid: true,
+    types: { otAllowance: true, otShift: true, holidayWork: true, balance: true },
+    appliesFrom: null,
+    typeLabels: {
+      otAllowance: "OT allowance (Type 1)",
+      otShift: "OT shift (Type 2)",
+      holidayWork: "Sunday / holiday work",
+      balance: "Compensation balance",
+    },
+    ruleText: "compensation can be requested until the 8th of the next month, for a day of the month it was earned in.",
+    note: "Changes apply from the moment they are saved. Compensation that already expired is never restored.",
+    examples: [
+      {
+        earned: "2026-10-12",
+        useBy: "2026-11-08",
+        claimBy: "2026-11-08",
+        usableFrom: "2026-10-01",
+        usableUntil: "2026-10-31",
+        label: "Earned 12 Oct: claim by 8 Nov, for a day in October",
+      },
+    ],
+  },
+};
+
+const checked = (selector: string) => q(selector)?.getAttribute("aria-checked");
+const disabled = (selector: string) => (q(selector) as HTMLButtonElement | HTMLInputElement | null)?.disabled;
+const example = (day: string) => text(`[data-testid="expiry-example-${day}"]`);
+async function click(selector: string) {
+  await act(async () => q(selector)!.click());
+  await page!.settle();
+}
+
+describe("Settings -> Compensation: claim window & expiry", () => {
+  it("draws the saved rule, the server's note and the example worked out in the browser", async () => {
+    await open(WITH_EXPIRY);
+    expect(q('[data-testid="compensation-expiry"] h3')?.textContent).toBe("Claim window & expiry");
+    expect(checked("#compensation-expiry-switch")).toBe("true");
+    expect(checked('[data-testid="expiry-validity-month"]')).toBe("true");
+    expect(disabled("#compensation-expiry-days")).toBe(true);
+    // the claim deadline (2026-12-02): the 8th of the next month
+    expect(value("#compensation-expiry-claim-until")).toBe("8");
+    expect(disabled("#compensation-expiry-claim-until")).toBe(false);
+    // the carry-forward ships off: its days are greyed out
+    expect(checked("#compensation-expiry-carry-switch")).toBe("false");
+    expect(disabled("#compensation-expiry-carry-from")).toBe(true);
+    expect(value("#compensation-expiry-carry-from")).toBe("29");
+    expect(value("#compensation-expiry-carry-until")).toBe("2");
+    expect(checked("#compensation-expiry-use-day-switch")).toBe("true");
+    expect(checked("#compensation-expiry-pending-switch")).toBe("true");
+    for (const kind of ["otAllowance", "otShift", "holidayWork", "balance"]) {
+      expect(q(`[data-testid="expiry-type-${kind}"]`)?.getAttribute("data-state"), kind).toBe("checked");
+    }
+    expect(text('[data-testid="expiry-note"]')).toBe(WITH_EXPIRY.expiry!.note);
+    expect(example("2026-11-12")).toContain("Earned 12 Nov 2026");
+    expect(example("2026-11-12")).toContain("claim by 8 Dec 2026, use on a November day");
+    expect(example("2026-11-30")).toContain("claim by 8 Dec 2026, use on a November day");
+    expect(example("2027-02-28")).toContain("claim by 8 Mar 2027, use on a February day");
+    expect(text('[data-testid="expiry-rule-text"]')).toContain("Saved rule: compensation can be requested");
+    expect(text('[data-testid="expiry-applies-from-note"]')).toContain("applies to everything");
+    // the contents strip names it
+    expect(page!.text()).toContain("Claim window & expiry");
+    expect(q('[data-testid="expiry-unsupported"]')).toBeNull();
+  });
+
+  it("greys out the deadline and the carry-forward with the days rule, the carry days while it is off, and everything under its own switch", async () => {
+    await open(WITH_EXPIRY);
+    await click('[data-testid="expiry-validity-days"]');
+    expect(disabled("#compensation-expiry-days")).toBe(false);
+    expect(disabled("#compensation-expiry-claim-until")).toBe(true);
+    expect(disabled("#compensation-expiry-carry-switch")).toBe(true);
+    // the example follows: claimed within 30 days of the earned day
+    expect(example("2026-11-12")).toContain("claim by 12 Dec 2026, use on a November day");
+    await click('[data-testid="expiry-validity-month"]');
+    expect(disabled("#compensation-expiry-claim-until")).toBe(false);
+    expect(disabled("#compensation-expiry-carry-switch")).toBe(false);
+    await click("#compensation-expiry-carry-switch");
+    expect(checked("#compensation-expiry-carry-switch")).toBe("true");
+    expect(disabled("#compensation-expiry-carry-from")).toBe(false);
+    expect(disabled("#compensation-expiry-carry-until")).toBe(false);
+    expect(example("2026-11-30")).toContain("claim by 8 Dec 2026, use from 1 Nov 2026 to 2 Dec 2026");
+    await click("#compensation-expiry-switch");
+    expect(disabled('[data-testid="expiry-validity-month"]')).toBe(true);
+    expect(disabled("#compensation-expiry-claim-until")).toBe(true);
+    expect(disabled("#compensation-expiry-use-day-switch")).toBe(true);
+    expect(disabled("#compensation-expiry-pending-switch")).toBe(true);
+    expect(disabled('[data-testid="expiry-type-balance"]')).toBe(true);
+    expect(disabled("#compensation-expiry-applies-from")).toBe(true);
+    expect(example("2026-11-12")).toContain("never expires");
+  });
+
+  it("works the example out again as values are typed, and checks them before anything is sent", async () => {
+    await open(WITH_EXPIRY);
+    // 0 = the end of the earned month
+    await page!.type("#compensation-expiry-claim-until", "0");
+    expect(example("2026-11-12")).toContain("claim by 30 Nov 2026, use on a November day");
+    await page!.type("#compensation-expiry-claim-until", "29");
+    expect(page!.text()).toContain("Must be from 0 to 28.");
+    expect(saveButton().disabled).toBe(true);
+    expect(text('[data-testid="save-bar"]')).toContain("Claim window & expiry, Claim deadline");
+    await page!.type("#compensation-expiry-claim-until", "8");
+    await click("#compensation-expiry-carry-switch");
+    await page!.type("#compensation-expiry-carry-from", "1");
+    expect(page!.text()).toContain("from the 1st would carry the whole month");
+    expect(saveButton().disabled).toBe(true);
+    expect(server.puts).toHaveLength(0);
+  });
+
+  it("asks before saving a change to the window, listing it, then sends the expiry block", async () => {
+    await open(WITH_EXPIRY);
+    await page!.type("#compensation-expiry-claim-until", "5");
+    await click("#compensation-expiry-pending-switch");
+    await click('[data-testid="expiry-type-otShift"]');
+    await page!.type("#compensation-expiry-applies-from", "2026-11-01");
+    await press("Save Compensation Settings");
+    expect(server.puts).toHaveLength(0);
+    const dialog = q('[data-testid="compensation-confirm"]')!;
+    expect(dialog).not.toBeNull();
+    const lines = qa('[data-testid="compensation-confirm-changes"] li').map((li) =>
+      (li.textContent ?? "").replace(/\s+/g, " ").trim(),
+    );
+    expect(lines).toEqual([
+      "Claim deadlineDay 8 of the next monthDay 5 of the next month",
+      "Requests sent in time stay validOnOff",
+      "Applies toAll four kindsOT allowance (Type 1), Sunday / holiday work, Compensation balance",
+      "Applies to compensation earned fromEverything1 Nov 2026",
+    ]);
+    expect(dialog.textContent).toContain(WITH_EXPIRY.expiry!.note!);
+    await act(async () => q('[data-testid="compensation-confirm-confirm"]')!.click());
+    await page!.settle();
+    expect(server.puts).toHaveLength(1);
+    expect(server.puts[0].expiry).toEqual({
+      enabled: true,
+      validity: "month",
+      validityDays: 30,
+      claimUntilDay: 5,
+      carryForwardEnabled: false,
+      carryFromDay: 29,
+      carryUntilDay: 2,
+      useDayInWindow: true,
+      pendingStaysValid: false,
+      types: { otAllowance: true, otShift: false, holidayWork: true, balance: true },
+      appliesFrom: "2026-11-01",
+    });
+    expect(saveBar().dataset.dirty).toBe("false");
+    expect(value("#compensation-expiry-claim-until")).toBe("5");
+  });
+
+  it("saves without asking when only another setting changed (the window is sent as saved)", async () => {
+    await open(WITH_EXPIRY);
+    await page!.type(aria("Rule 3: allowance minutes"), "45");
+    await press("Save Compensation Settings");
+    expect(q('[data-testid="compensation-confirm"]')).toBeNull();
+    expect(server.puts).toHaveLength(1);
+    expect(server.puts[0].expiry).toMatchObject({ enabled: true, claimUntilDay: 8, appliesFrom: null });
+  });
+
+  it("shows an older server's missing rule with the defaults, greyed out, and never sends it", async () => {
+    await open(SEEDED);
+    expect(q('[data-testid="expiry-unsupported"]')).not.toBeNull();
+    expect(disabled("#compensation-expiry-switch")).toBe(true);
+    expect(disabled("#compensation-expiry-claim-until")).toBe(true);
+    expect(disabled('[data-testid="expiry-validity-days"]')).toBe(true);
+    expect(example("2026-11-30")).toContain("claim by 8 Dec 2026");
+    await page!.type(aria("Rule 3: allowance minutes"), "45");
+    await press("Save Compensation Settings");
+    expect(server.puts).toHaveLength(1);
+    expect("expiry" in server.puts[0]).toBe(false);
+  });
+
+  it("lets a branch login read the company-wide rules but not change them", async () => {
+    await open(WITH_EXPIRY, {}, { isSuperAdmin: false, branchId: 3, branchName: "Unit 2" });
+    expect(text('[data-testid="settings-branch-notice"]')).toContain("company-wide");
+    expect(disabled("#compensation-expiry-switch")).toBe(true);
+    expect(disabled("#compensation-allowance-switch")).toBe(true);
+    expect(saveButton().disabled).toBe(true);
+  });
+
+  it("locks the tab when the server refuses a save as a branch login's", async () => {
+    await open(WITH_EXPIRY);
+    server.refuse = {
+      status: 403,
+      error: "Compensation rules apply to the whole company.",
+      code: "company_wide_settings",
+    };
+    await page!.type(aria("Rule 3: allowance minutes"), "45");
+    await press("Save Compensation Settings");
+    expect(server.puts).toHaveLength(1);
+    expect(q('[data-testid="settings-branch-notice"]')).not.toBeNull();
+    expect(text('[data-testid="compensation-save-error"]')).toContain("only an administrator");
+    expect(disabled("#compensation-expiry-switch")).toBe(true);
   });
 });

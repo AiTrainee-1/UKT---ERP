@@ -786,9 +786,23 @@ def _iso(value) -> str | None:
     return value.isoformat() if value else None
 
 
-def use_json(u, *, for_role: str = "hr", cfg=None) -> dict:
+_DETAIL_UNSET = object()
+
+
+def uses_json(rows, *, for_role: str = "hr", cfg=None) -> list[dict]:
+    """A list of uses as use_json returns them, with their compensation details (compDetail) read once for the whole
+    list (compensation_detail.py)."""
+    from . import compensation_detail
+
+    rows = list(rows)
+    details = compensation_detail.use_details(rows)
+    return [use_json(u, for_role=for_role, cfg=cfg, detail=details.get(u.pk)) for u in rows]
+
+
+def use_json(u, *, for_role: str = "hr", cfg=None, detail=_DETAIL_UNSET) -> dict:
     """One use as every endpoint returns it (HR, the employee, the Department Head; `for_role` only changes
-    `canWithdraw`). Needs employee__department / designation / branch select_related for a list."""
+    `canWithdraw`). Needs employee__department / designation / branch select_related for a list. Since 2026-12-02,
+    additive: compDetail (compensation_detail.py), passed by a list (uses_json), else read here for this one use."""
     from . import approval_workflow as approval
 
     emp = u.employee
@@ -847,7 +861,15 @@ def use_json(u, *, for_role: str = "hr", cfg=None) -> dict:
         "withdrawnAt": _iso(u.withdrawn_at),
         "canWithdraw": can_withdraw,
         "approval": approval.progress(WORKFLOW, u, cfg),
+        # the request's complete details, the same on every screen (2026-12-02); null when they could not be built
+        "compDetail": _use_detail(u) if detail is _DETAIL_UNSET else detail,
     }
+
+
+def _use_detail(u) -> dict | None:
+    from . import compensation_detail
+
+    return compensation_detail.use_detail(u)
 
 
 def entitlement_json(ent: Entitlement, *, for_role: str = "hr") -> dict:
@@ -892,7 +914,7 @@ def entitlement_json(ent: Entitlement, *, for_role: str = "hr") -> dict:
         "canPlace": ent.can_place,
         "placeMessage": ent.place_message,
         "portions": [{"key": p, "label": PORTION_LABEL[p], "days": number(PORTION_DAYS[p])} for p in PORTIONS],
-        "uses": [use_json(u, for_role=for_role, cfg=cfg) for u in ent.uses],
+        "uses": uses_json(ent.uses, for_role=for_role, cfg=cfg),
         "eligibleDates": [o.to_json() for o in ent.options],
         "creditClaim": (
             {

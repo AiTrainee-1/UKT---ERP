@@ -43,10 +43,13 @@ Keys (POST .../keys body, GET .../keys items)
   * `category` is REQUIRED and is exactly "staff" or "production": the key can only ever read that kind of employee's data
     (shared_datasets.apply_category, enforced on every public call). Refused (400) when it contradicts the endpoint's locked
     employmentType filter (such a key would read nothing).
+  * or "contract" (2026-12-01): a Contract workers key, the ONLY kind that can read the contract_headcount data set, and it
+    reads nothing else. A contract key on any other endpoint, or a staff / production key on a contract_headcount endpoint,
+    is refused (400).
   * the expiry is EXPLICIT: exactly one of `permanent: true` (a real boolean; stored as expires_at NULL) or `expiresAt` - a
     date YYYY-MM-DD (the end of that day, factory time) or an ISO date-time (a naive one is factory time) - must be sent;
     neither or both is a 400. The expiry must be in the future and at most MAX_KEY_LIFETIME_DAYS away.
-  * a key item is {id, label, prefix, category: "staff" | "production" | null, permanent, createdBy, createdAt, expiresAt,
+  * a key item is {id, label, prefix, category: "staff" | "production" | "contract" | null, permanent, createdBy, createdAt, expiresAt,
     revokedAt, lastUsedAt, lastUsedIp, status}. category null = a key made before categories existed: it stays unscoped (sees
     both kinds) until it is revoked and recreated; new keys can no longer be made without a category.
 
@@ -741,7 +744,7 @@ def _delete(request: Request, pk: int) -> Response:
 
 
 KEY_EXPIRY_CHOICE = "Choose when the key expires, or make it a permanent key."
-KEY_CATEGORY_CHOICE = "Choose which data this key may read: Staff or Production."
+KEY_CATEGORY_CHOICE = "Choose which data this key may read: Staff, Production or Contract workers."
 
 
 def _parse_expiry(raw) -> datetime:
@@ -768,10 +771,10 @@ def _parse_expiry(raw) -> datetime:
 
 
 def _key_category(data) -> str:
-    """The category of a new key: exactly "staff" or "production" (nothing else, not even "" or "all": every new key is
-    limited to one kind of data)."""
+    """The category of a new key: exactly "staff", "production" or "contract" (nothing else, not even "" or "all": every new
+    key is limited to one kind of data)."""
     raw = data.get("category")
-    if not isinstance(raw, str) or raw not in sd.CATEGORIES:
+    if not isinstance(raw, str) or raw not in sd.KEY_CATEGORIES:
         raise ManageError(KEY_CATEGORY_CHOICE)
     return raw
 
@@ -795,7 +798,20 @@ def _key_expiry(data) -> datetime | None:
 
 
 def _check_category_fits_endpoint(ep: SharedEndpoint, category: str) -> None:
-    """An endpoint locked to one employment type can only be read by a key of that type: the other would see nothing."""
+    """An endpoint locked to one employment type can only be read by a key of that type: the other would see nothing. The
+    same for the category a dataset requires (the contract workers' headcount): a key of any other category would read
+    nothing from it, and a Contract workers key reads nothing from any other dataset."""
+    dataset = sd.get_dataset(ep.dataset)
+    required = dataset.category_required if dataset is not None else None
+    if required is not None and category != required:
+        raise ManageError(
+            f"This endpoint shares the {dataset.label.lower()}: only a {sd.CATEGORY_LABELS[required]} key can read it."
+        )
+    if required is None and category not in sd.CATEGORIES:
+        raise ManageError(
+            f"A {sd.CATEGORY_LABELS.get(category, category)} key reads only the contract workers' headcount: make a Staff "
+            "or Production key for this endpoint."
+        )
     locked = (ep.locked_filters or {}).get("employmentType")
     if locked in sd.CATEGORIES and locked != category:
         raise ManageError(
@@ -909,8 +925,8 @@ def endpoint_preview(request: Request, pk: int) -> Response:
     try:
         limit = _int(data, "limit", "The limit", 1, 5) or 5
         category = data.get("category")  # None = not sent: unscoped
-        if category is not None and (not isinstance(category, str) or category not in sd.CATEGORIES):
-            raise ManageError("The preview category must be staff or production.")
+        if category is not None and (not isinstance(category, str) or category not in sd.KEY_CATEGORIES):
+            raise ManageError("The preview category must be staff, production or contract.")
         raw = data.get("filters")
         if raw is None:
             raw = {}
@@ -929,9 +945,10 @@ def endpoint_preview(request: Request, pk: int) -> Response:
     except sd.FilterError as exc:
         return Response({"error": exc.message, "parameter": exc.param}, status=400)
     fields = sd.effective_fields(dataset, ep.fields)
-    queryset = sd.apply_category(dataset, sd.build_queryset(dataset, values, fields), category)
-    total = queryset.count()
-    rows = sd.shape_rows(dataset, fields, queryset[:limit])
+    try:
+        total, rows = sd.fetch_page(dataset, values, fields, category, 0, limit)
+    except sd.FilterError as exc:
+        return Response({"error": exc.message, "parameter": exc.param}, status=400)
     cap, _default = paging_limits(ep, dataset)
     return Response(
         {
@@ -1115,7 +1132,7 @@ def _guide(request: Request, ep: SharedEndpoint) -> dict:
         "meta": {
             "endpoint": ep.slug,
             "dataset": dataset.key,
-            "category": "staff",
+            "category": dataset.category_required or "staff",
             "fields": fields,
             "page": 1,
             "pageSize": default,
@@ -1228,6 +1245,7 @@ def _guide(request: Request, ep: SharedEndpoint) -> dict:
             "allowNoOrigin": ep.allow_no_origin,
             "notes": [
                 "Every API key is limited to ONE category of data, Staff or Production, chosen when the key is made (meta.category says which). The key only ever returns that category's rows, whatever parameters are sent: asking for the other category returns nothing, and meta.total counts only the key's own category. Departments, branches and designations list only those that have employees of the category; the holiday calendar is the same for both. An older key made before categories existed returns both (meta.category is null): revoke it and make a new one to limit it.",
+                "A Contract workers key reads ONLY the contract workers' headcount (contract_headcount), and that data set can be read by no Staff or Production key.",
                 "A key either has an expiry date and time, after which it stops working (401), or is permanent and works until it is revoked.",
                 "Origins protect browsers only: a script outside a browser can send any Origin header. The API key is what protects the data.",
                 "Never put the key in a web page's source: anyone can read it. Call from your own server and pass the data on.",

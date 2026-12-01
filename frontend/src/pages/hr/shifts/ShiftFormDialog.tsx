@@ -229,7 +229,14 @@ export default function ShiftFormDialog({
               options={[
                 { value: "staff", label: "Staff", sub: "Paid monthly, lunch break", icon: <Users size={14} /> },
                 ...(editing?.shiftType === "production"
-                  ? [{ value: "production" as ShiftType, label: "Production", sub: "Paid per shift", icon: <Factory size={14} /> }]
+                  ? [
+                      {
+                        value: "production" as ShiftType,
+                        label: "Production",
+                        sub: "Paid per shift",
+                        icon: <Factory size={14} />,
+                      },
+                    ]
                   : []),
               ]}
             />

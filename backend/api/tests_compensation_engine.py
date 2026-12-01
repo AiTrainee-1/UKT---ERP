@@ -145,7 +145,8 @@ class CompBase(TestCase):
         ps.save()
         seed_default_rules()
         CompensationConfig.objects.all().delete()
-        self.config = set_config(claims_from=OLD_RULES_UNTIL)
+        # the claim window / expiry (2026-12-01) is OFF here: these tests use dates long past; tests_comp_expiry covers it
+        self.config = set_config(claims_from=OLD_RULES_UNTIL, expiry_enabled=False)
         self.shift = make_shift()
         self.emp = self.new_staff(self.CODE)
 

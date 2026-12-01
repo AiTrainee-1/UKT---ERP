@@ -122,6 +122,7 @@ class ReadTests(SettingsBase):
                 "updatedBy",
                 "updatedAt",
                 "claims",
+                "expiry",  # the claim window / expiry rules (2026-12-01, migration 0205)
             },
         )
         self.assertEqual(b["masterEnabled"], True)
@@ -143,7 +144,9 @@ class ReadTests(SettingsBase):
         self.assertEqual(plain(b["birthday"]), {"enabled": False, "effectiveFrom": None})
         # the claim workflow: its effective date (forward only: minFrom, the earliest a PUT accepts) and the plain
         # explanations
-        self.assertEqual(set(b["claims"]), {"from", "fromText", "help", "minFrom"})
+        # (+ the OT claims-on-a-chosen-date date, read-only: 2026-11-30, migration 0204)
+        self.assertEqual(set(b["claims"]), {"from", "fromText", "help", "minFrom", "otClaimsFrom", "otClaimsFromText"})
+        self.assertEqual(b["claims"]["otClaimsFrom"], "2026-11-01")
         self.assertEqual(b["claims"]["from"], str(base.OLD_RULES_UNTIL))
         for group, key in (("allowance", "help"), ("birthday", "help"), ("shift", "quarterRuleHelp")):
             self.assertTrue(b[group][key].startswith("From the claims date on"), group)

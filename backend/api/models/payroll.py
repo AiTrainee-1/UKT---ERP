@@ -1516,6 +1516,11 @@ class CompensationDayAnnouncement(models.Model):
         ordering = ["-date"]
 
 
+def default_expiry_types() -> dict:
+    """Every kind of compensation the expiry rule may cover, all covered (CompensationConfig.expiry_types)."""
+    return {"otAllowance": True, "otShift": True, "holidayWork": True, "balance": True}
+
+
 class CompensationConfig(models.Model):
     """The Compensation tab of Settings: one row (pk=1) of switches and thresholds. Every feature has its own
     switch; PayrollSettings.compensation_feature_enabled stays the master switch above all of them. The
@@ -1560,6 +1565,45 @@ class CompensationConfig(models.Model):
     ot_quarter_rule_history = models.JSONField(
         default=list, blank=True, db_default=[], db_column="ot_quarter_rule_history"
     )
+    # ── OT claims on a chosen date (owner brief 2026-11-30, migration 0204, ot_claims.py) ──────────────────────────
+    # From this day (a) no automatic Type 1 allowance applies to any ARRIVAL, and (b) a Type 1 allowance / a Type 2 OT shift
+    # value is claimed by the employee (or assigned by HR) on a CHOSEN date. claims_from keeps governing everything else.
+    # See ot_claims_apply_on().
+    ot_claims_from = models.DateField(
+        default=date(2026, 11, 1), db_default=date(2026, 11, 1), db_column="ot_claims_from"
+    )
+    # ── Compensation expiry / claim window (owner brief 2026-12-01, migration 0205, comp_window.py) ────────────────
+    # Compensation EARNED on day E can only be requested (and used) inside its window; what is not requested by the window
+    # end expires (comp_expiry.py). Company-wide, Settings -> Compensation -> `expiry`; applied from the moment saved.
+    EXPIRY_MONTH = "month"
+    EXPIRY_DAYS = "days"
+    EXPIRY_VALIDITY_CHOICES = [(EXPIRY_MONTH, "Until the end of the month earned in"), (EXPIRY_DAYS, "A number of days")]
+    expiry_enabled = models.BooleanField(default=True, db_default=True, db_column="expiry_enabled")
+    expiry_validity = models.CharField(
+        max_length=8, choices=EXPIRY_VALIDITY_CHOICES, default=EXPIRY_MONTH, db_default=EXPIRY_MONTH,
+        db_column="expiry_validity",
+    )
+    expiry_validity_days = models.IntegerField(default=30, db_default=30, db_column="expiry_validity_days")
+    # month mode: compensation earned in month M may be REQUESTED until this day of M+1 (0 = the last day of M); it is
+    # still USED only on days of M (owner 2026-12-02, migration 0209, comp_window.py)
+    expiry_claim_until_day = models.IntegerField(default=8, db_default=8, db_column="expiry_claim_until_day")
+    # month mode only: earned on/after carry_from_day of a month -> usable until carry_until_day of the next month.
+    # Switched OFF by the owner on 2026-12-02 (default False; migration 0209 set the stored value to False)
+    expiry_carry_enabled = models.BooleanField(default=False, db_default=False, db_column="expiry_carry_enabled")
+    expiry_carry_from_day = models.IntegerField(default=29, db_default=29, db_column="expiry_carry_from_day")
+    expiry_carry_until_day = models.IntegerField(default=2, db_default=2, db_column="expiry_carry_until_day")
+    # the day it is used on (the day an allowance covers / a credit is placed on / the day off) must be in the window too
+    expiry_use_day_in_window = models.BooleanField(default=True, db_default=True, db_column="expiry_use_day_in_window")
+    # False: a request still waiting when its window ends is cancelled (rejected with a note) by the expiry job
+    expiry_pending_survives = models.BooleanField(default=True, db_default=True, db_column="expiry_pending_survives")
+    # which compensation the rule covers: {"otAllowance", "otShift", "holidayWork", "balance"} -> bool
+    expiry_types = models.JSONField(
+        default=default_expiry_types, blank=True,
+        db_default={"otAllowance": True, "otShift": True, "holidayWork": True, "balance": True},
+        db_column="expiry_types",
+    )
+    # compensation earned before this day never expires; null = everything already earned follows the rule
+    expiry_applies_from = models.DateField(null=True, blank=True, db_column="expiry_applies_from")
     updated_by = models.TextField(null=True, blank=True, db_column="updated_by")
     updated_at = models.DateTimeField(auto_now=True, db_column="updated_at")
 
@@ -1577,6 +1621,11 @@ class CompensationConfig(models.Model):
         a fresh install with no history to protect) = every day. The single place both the claims (BE-1) and the engine /
         detection (BE-2) ask; the feature switches (allowance_enabled, birthday_enabled ...) are checked by the callers."""
         return self.claims_from is None or day >= self.claims_from
+
+    def ot_claims_apply_on(self, day: date) -> bool:
+        """Whether `day` (an arrival, an OT date) is on or after ot_claims_from (owner brief 2026-11-30): no automatic Type 1
+        allowance for an arrival from that day on, and OT from that day on is claimed / assigned on a chosen date."""
+        return self.ot_claims_from is None or day >= self.ot_claims_from
 
     def birthday_claims_apply_on(self, day: date) -> bool:
         """Whether the birthday `day` follows the claim rules (a normal working day: worked = a 1.00 credit to claim,
@@ -1748,6 +1797,12 @@ class HolidayWorkClaim(models.Model):
                 condition=models.Q(status__in=["pending", "approved"], overtime_record__isnull=False),
                 name="uniq_open_comp_claim_per_ot",
             ),
+            # OT claims on a chosen date (2026-11-30, migration 0204): at most one open Type 1 allowance placed on a day.
+            models.UniqueConstraint(
+                fields=["employee", "use_date"],
+                condition=models.Q(kind="ot_allowance", status__in=["pending", "approved"], use_date__isnull=False),
+                name="uniq_open_ot_allowance_per_day",
+            ),
         ]
 
 
@@ -1766,6 +1821,8 @@ class CompensationLedger(models.Model):
     SOURCE_REDEMPTION = "redemption"
     SOURCE_OT_SHIFT = "ot_shift"
     SOURCE_BIRTHDAY = "birthday"
+    # a debit removing the unused remainder of a credit whose claim window ended (owner 2026-12-01, comp_expiry.py)
+    SOURCE_EXPIRED = "expired"
 
     employee = models.ForeignKey(
         Employee, on_delete=models.CASCADE, db_column="employee_id", related_name="compensation_ledger",
@@ -1784,6 +1841,15 @@ class CompensationLedger(models.Model):
     note = models.TextField(null=True, blank=True)
     created_by = models.TextField(null=True, blank=True, db_column="created_by")
     created_at = models.DateTimeField(auto_now_add=True, db_column="created_at")
+    # ── compensation expiry (owner 2026-12-01, migration 0205, comp_expiry.py): an `expired` debit names the credit whose
+    # unused remainder it removes - a ledger credit, or a legacy Alternative Day credit (CompensationLeaveCredit) ──
+    expires_entry = models.ForeignKey(
+        "self", on_delete=models.SET_NULL, null=True, blank=True, db_column="expires_entry_id", related_name="expiries",
+    )
+    expires_leave_credit = models.ForeignKey(
+        CompensationLeaveCredit, on_delete=models.SET_NULL, null=True, blank=True, db_column="expires_leave_credit_id",
+        related_name="expiries",
+    )
 
     class Meta:
         db_table = "compensation_ledger"

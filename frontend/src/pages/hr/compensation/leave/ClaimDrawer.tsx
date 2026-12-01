@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { Link } from "wouter";
 import { ArrowRight } from "lucide-react";
 import { ApprovalTrail } from "@/components/ApprovalTrail";
+import { CompensationDetailPanel, compDetailOf } from "@/components/compensation-detail";
 import { Button } from "@/components/ui/button";
 import type { CompensationClaim } from "@/lib/api-client/custom-hooks";
 import { DetailDrawer, DrawerFields, DrawerSection, StatusChip, fmtDateTime } from "@/pages/hr/outpass-visitors/kit";
@@ -105,10 +106,34 @@ function sourceFields(claim: CompensationClaim): { label: string; value: ReactNo
   }
 }
 
+/** What the claim put on (or took off) the balance, with links to the entry in Credits and to the employee's balance. */
+function BalanceSection({ c }: { c: CompensationClaim }) {
+  return (
+    <DrawerSection title="Balance" testId="claim-drawer-ledger">
+      <p className="text-sm text-slate-700" data-testid="claim-drawer-effect">
+        {claimEffectText(c)}
+      </p>
+      <div className="flex flex-wrap gap-x-4 gap-y-1">
+        {c.status === "approved" && claimTouchesLedger(c) && (
+          <GoTo href={creditLink(c.employeeId, c.id)} testId="claim-drawer-credit-link">
+            {c.kind === "use_balance" ? "See the entry in Credits" : "See the credit in Credits"}
+          </GoTo>
+        )}
+        <GoTo href={balanceLink(c.employeeId)} testId="claim-drawer-balance-link">
+          Open the balance of {c.employeeName}
+        </GoTo>
+      </div>
+    </DrawerSection>
+  );
+}
+
 /**
  * One claim in full: what it is, what it is based on (the Sunday worked, the OT times, the birthday, the day off asked
  * for), its approval trail with who decided, and what it put on (or took off) the balance, with links to the entry in
- * Credits and to the employee's balance. A claim still waiting can be withdrawn from here.
+ * Credits and to the employee's balance. A claim still waiting can be withdrawn from here; a date HR chose that waits for
+ * HR is decided here too (`decision`: the list's Approve / Reject). With the server's full details (owner brief
+ * 2026-12-02) the claim, its basis and its approval are the shared Compensation details panel, with every punch of the
+ * day earned and of the day asked for.
  */
 export function ClaimDrawer({
   claim,
@@ -116,16 +141,25 @@ export function ClaimDrawer({
   canWithdraw,
   pausedReason,
   onWithdraw,
+  decision,
 }: {
   claim: CompensationClaim | null;
   onClose: () => void;
   canWithdraw: boolean;
   pausedReason: string;
   onWithdraw: (claim: CompensationClaim) => void;
+  /** HR's Approve / Reject of a date HR chose, when it is HR's turn. */
+  decision?: ReactNode;
 }) {
   const c = claim;
   const source = c ? sourceLink(c) : null;
   const decided = c ? decisionLine(c) : null;
+  const comp = c ? compDetailOf(c) : null;
+  const trailGraphic = c?.approval ? (
+    <div className="overflow-x-auto pb-1">
+      <ApprovalTrail approval={c.approval} submittedBy={c.raisedByRole === "employee" ? "Employee" : "HR"} />
+    </div>
+  ) : null;
   return (
     <DetailDrawer
       open={c !== null}
@@ -137,7 +171,9 @@ export function ClaimDrawer({
       footer={
         c && (
           <>
-            {c.status === "pending" && (
+            {decision}
+            {/* as in the list: a date HR decides now offers Approve / Reject instead of Withdraw */}
+            {!decision && c.status === "pending" && (
               <Button
                 type="button"
                 variant="outline"
@@ -157,7 +193,23 @@ export function ClaimDrawer({
         )
       }
     >
-      {c && (
+      {c && comp && (
+        <>
+          <p className="text-xs text-slate-500" data-testid="claim-drawer-meta">
+            Claim #{c.id}
+            {[c.department, c.branch].filter(Boolean).length > 0 &&
+              ` · ${[c.department, c.branch].filter(Boolean).join(" · ")}`}
+          </p>
+          <CompensationDetailPanel detail={comp} testId="claim-drawer-detail" approvalSlot={trailGraphic} />
+          {source && (
+            <GoTo href={source.href} testId="claim-drawer-source-link">
+              {source.label}
+            </GoTo>
+          )}
+          <BalanceSection c={c} />
+        </>
+      )}
+      {c && !comp && (
         <>
           <DrawerSection title="The claim" testId="claim-drawer-claim">
             <div className="flex flex-wrap items-center gap-2">
@@ -194,11 +246,7 @@ export function ClaimDrawer({
           </DrawerSection>
 
           <DrawerSection title="Approval" testId="claim-drawer-approval">
-            {c.approval && (
-              <div className="overflow-x-auto pb-1">
-                <ApprovalTrail approval={c.approval} submittedBy={c.raisedByRole === "employee" ? "Employee" : "HR"} />
-              </div>
-            )}
+            {trailGraphic}
             <p className="text-sm text-slate-700">
               {c.status === "pending" && c.hrStep
                 ? c.stage === "hr"
@@ -213,21 +261,7 @@ export function ClaimDrawer({
             {c.reviewComment && <p className="text-sm italic text-slate-600">“{c.reviewComment}”</p>}
           </DrawerSection>
 
-          <DrawerSection title="Balance" testId="claim-drawer-ledger">
-            <p className="text-sm text-slate-700" data-testid="claim-drawer-effect">
-              {claimEffectText(c)}
-            </p>
-            <div className="flex flex-wrap gap-x-4 gap-y-1">
-              {c.status === "approved" && claimTouchesLedger(c) && (
-                <GoTo href={creditLink(c.employeeId, c.id)} testId="claim-drawer-credit-link">
-                  {c.kind === "use_balance" ? "See the entry in Credits" : "See the credit in Credits"}
-                </GoTo>
-              )}
-              <GoTo href={balanceLink(c.employeeId)} testId="claim-drawer-balance-link">
-                Open the balance of {c.employeeName}
-              </GoTo>
-            </div>
-          </DrawerSection>
+          <BalanceSection c={c} />
         </>
       )}
     </DetailDrawer>

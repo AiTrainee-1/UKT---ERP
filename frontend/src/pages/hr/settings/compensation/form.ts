@@ -5,6 +5,15 @@ import type { CompensationSettings, CompensationSettingsInput } from "@/lib/api-
 import { parseNumber, type NumberRule } from "../payroll/form";
 import { formatDay } from "../payroll/preview";
 import { formatDuration, formatUntil, MINUTES_PER_DAY, parseUntil, saysNextDay } from "./time";
+import {
+  expiryDraftFrom,
+  expiryInput,
+  firstExpiryProblem,
+  sameExpiry,
+  validateExpiry,
+  type ExpiryDraft,
+  type ExpiryErrors,
+} from "./expiry";
 
 // ── the form ──
 
@@ -55,6 +64,8 @@ export type CompensationDraft = {
    * days before it keep the old automatic rules.
    */
   claimsFrom: string;
+  /** Claim window & expiry (2026-12-01); null when the server does not report it (an older backend: nothing is sent). */
+  expiry: ExpiryDraft | null;
 };
 
 export const LABEL_MAX = 80;
@@ -118,6 +129,7 @@ export function draftFrom(s: CompensationSettings): CompensationDraft {
     birthdayEnabled: birthday.enabled === true,
     birthdayFrom: birthday.effectiveFrom ?? "",
     claimsFrom: s.claims?.from ?? "",
+    expiry: expiryDraftFrom(s.expiry),
   };
 }
 
@@ -186,6 +198,7 @@ export function sameDraft(a: CompensationDraft, b: CompensationDraft): boolean {
     a.birthdayEnabled === b.birthdayEnabled &&
     a.birthdayFrom === b.birthdayFrom &&
     a.claimsFrom === b.claimsFrom &&
+    sameExpiry(a.expiry ?? null, b.expiry ?? null) &&
     a.allowanceRules.length === b.allowanceRules.length &&
     a.allowanceRules.every((r, i) => sameAllowanceRow(r, b.allowanceRules[i])) &&
     a.shiftRules.length === b.shiftRules.length &&
@@ -283,6 +296,8 @@ export type Validation = {
   shiftTable: string | null;
   /** Type 2 is on but neither Relaxation nor Payment is: HR could not assign anything (the server refuses it too). */
   shiftMode: string | null;
+  /** Claim window & expiry, per box (empty when nothing is wrong or the server does not report it). */
+  expiry: ExpiryErrors;
   /** The first problem in reading order, as a sentence for the Save bar. */
   first: string | null;
   ok: boolean;
@@ -394,10 +409,13 @@ export function validateDraft(
     saved.claimsMinFrom ?? "",
   );
 
+  const expiry = draft.expiry ? validateExpiry(draft.expiry) : {};
+
   const rowText = (what: string, rows: RowErrors[]) =>
     rows.flatMap((e, i) => Object.values(e).map((msg) => `${what}, rule ${i + 1}: ${msg}`));
   const problems = [
     claimsFrom && `Claims date: ${claimsFrom}`,
+    firstExpiryProblem(expiry),
     allowanceFrom && `Type 1 start date: ${allowanceFrom}`,
     allowanceTable,
     ...rowText("Type 1", allowanceRows),
@@ -418,6 +436,7 @@ export function validateDraft(
     shiftRows,
     shiftTable,
     shiftMode,
+    expiry,
     first: problems[0] ?? null,
     ok: problems.length === 0,
   };
@@ -455,6 +474,8 @@ export function toInput(draft: CompensationDraft, saved?: { claimsFrom?: string 
   const claimsMoved = !!saved && draft.claimsFrom !== "" && draft.claimsFrom !== (saved.claimsFrom ?? "");
   return {
     ...(claimsMoved ? { claims: { from: draft.claimsFrom } } : {}),
+    // only to a server that reports it: a guessed rule is never written to an older backend
+    ...(draft.expiry ? { expiry: expiryInput(draft.expiry) } : {}),
     allowance: {
       enabled: draft.allowanceEnabled,
       ...(draft.allowanceFrom ? { effectiveFrom: draft.allowanceFrom } : {}),

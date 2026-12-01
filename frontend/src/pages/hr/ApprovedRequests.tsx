@@ -5,6 +5,7 @@ import HrLayout from "@/components/HrLayout";
 import { RefreshButton } from "@/components/PageRefreshBar";
 import { PipelineSummary } from "@/components/ApprovalTrail";
 import { RejectReasonDialog } from "@/components/RejectReasonDialog";
+import { CompensationDetailPanel, compDetailOf } from "@/components/compensation-detail";
 import { DateRangeBar, OutsideRangeNote, useDateRange } from "@/components/date-range";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
@@ -146,6 +147,8 @@ export default function ApprovedRequests() {
   // the On-Duty approval asks first (it accepts the captured punches); every rejection asks for its reason
   const [approving, setApproving] = useState<HubItem | null>(null);
   const [rejecting, setRejecting] = useState<HubItem | null>(null);
+  // a compensation request being rejected: what it is, shown in the reject dialog (owner brief 2026-12-02)
+  const rejectingComp = useMemo(() => (rejecting ? compDetailOf(rejecting) : null), [rejecting]);
   const [rejectError, setRejectError] = useState<string | null>(null);
   const [handling, setHandling] = useState<HubItem | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -648,6 +651,11 @@ export default function ApprovedRequests() {
         onCancel={() => setRejecting(null)}
         onConfirm={(reason) => void confirmRejection(reason)}
         testIdPrefix="request-reject"
+        details={
+          rejectingComp ? (
+            <CompensationDetailPanel detail={rejectingComp} compact testId="request-reject-comp" />
+          ) : undefined
+        }
       />
       <HandleDialog
         item={handling}

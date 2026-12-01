@@ -134,6 +134,8 @@ class PlacementBase(TestCase):
                 "pay_enabled": True,
                 "claims_from": CLAIMS_FROM,
                 "ot_quarter_rule_history": [],
+                # the claim window / expiry (2026-12-01) is off here: tests_comp_expiry covers it
+                "expiry_enabled": False,
             },
         )
         Holiday.objects.create(name="Test Festival", date=HOLIDAY)
