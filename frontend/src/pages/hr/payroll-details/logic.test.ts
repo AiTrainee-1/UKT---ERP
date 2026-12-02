@@ -198,14 +198,18 @@ describe("the days", () => {
     // staff payroll records a half day as a present day at half a shift
     expect(kind({ shifts: 0.5 })).toBe("half");
     expect(kind({ shifts: 0.5, flags: ["late_in"] })).toBe("half");
-    expect(kind({ shifts: 0.75 })).toBe("present");
+    // 0.75 and 0.25 of a shift have colours of their own (owner 2026-12-02); a Late In stays a tag on the card
+    expect(kind({ shifts: 0.75 })).toBe("three_quarter");
+    expect(kind({ shifts: 0.75, flags: ["late_in"] })).toBe("three_quarter");
+    expect(kind({ shifts: 0.25 })).toBe("quarter");
+    expect(kind({ shifts: 1, isLate: true })).toBe("late");
     expect(kind({ status: "absent", shifts: 0.5 })).toBe("absent");
     expect(kind({ status: "holiday" })).toBe("holiday");
     expect(kind({ status: "week_off" })).toBe("weekoff");
     expect(kind({ status: "PRESENT" })).toBe("present");
     expect(kind({ status: "something new" })).toBe("other");
-    expect(DAY_KINDS).toHaveLength(20);
-    expect(new Set(DAY_KINDS).size).toBe(20);
+    expect(DAY_KINDS).toHaveLength(22);
+    expect(new Set(DAY_KINDS).size).toBe(22);
   });
 
   it("tells Casual Leave, compensations, On-Duty, Sundays and holidays apart", () => {

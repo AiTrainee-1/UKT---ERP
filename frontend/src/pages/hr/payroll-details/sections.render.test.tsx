@@ -52,8 +52,22 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const openStaff = (suffix = "") => openLoaded(`/hr/payroll/details/101${suffix}`, { fromPayroll: true });
-const openProduction = () => openLoaded("/hr/production-payroll/details/301", { fromPayroll: true });
+/** The colour key is folded away by default (owner 2026-12-02): the tests below read it, so they open it first. */
+const showKey = async () => {
+  const toggle = q("pd-legend-toggle");
+  if (toggle && toggle.getAttribute("aria-pressed") !== "true") {
+    click(toggle);
+    await settle(5);
+  }
+};
+const openStaff = async (suffix = "") => {
+  await openLoaded(`/hr/payroll/details/101${suffix}`, { fromPayroll: true });
+  await showKey();
+};
+const openProduction = async () => {
+  await openLoaded("/hr/production-payroll/details/301", { fromPayroll: true });
+  await showKey();
+};
 
 describe("the days of the period", () => {
   const cell = (date: string) => must(`pd-day-${date}`);
@@ -111,7 +125,8 @@ describe("the days of the period", () => {
     );
     expect(cell("2026-10-22").getAttribute("aria-label")).toContain("Half day");
     expect(text(cell("2026-10-22"))).toContain("0.5 shifts");
-    expect(text(cell("2026-10-01"))).not.toContain("shift"); // a full staff day needs no shift count
+    // every card says the shifts the day earned (owner 2026-12-02), a full staff day too
+    expect(text(q("pd-earned-2026-10-01"))).toBe("Earned 1 shift");
     expect(cell("2026-10-06").getAttribute("aria-label")).toBe("Tue, 6 Oct 2026: Absent. flagged: Absent");
     // a day with no last punch says so in words, not as stray dashes
     expect(text(cell("2026-10-27"))).toContain("in 09:02");
@@ -158,20 +173,22 @@ describe("the days of the period", () => {
     const fill = (date: string) => cell(date).dataset.fill;
     // one colour of its own for each of the six categories
     expect(fill("2026-10-15")).toBe("permission");
-    expect(cell("2026-10-15").className).toContain("bg-blue-100");
+    expect(cell("2026-10-15").className).toContain("bg-blue-200");
     expect(fill("2026-10-19")).toBe("excess_permission");
     expect(cell("2026-10-19").className).toContain("bg-rose-200");
     expect(fill("2026-10-21")).toBe("on_duty");
-    expect(cell("2026-10-21").className).toContain("bg-teal-100");
+    expect(cell("2026-10-21").className).toContain("bg-teal-300");
     expect(fill("2026-10-16")).toBe("on_duty_punch"); // On-Duty AND an approved geo-punch: the punch colours the cell
-    expect(cell("2026-10-16").className).toContain("bg-indigo-100");
+    expect(cell("2026-10-16").className).toContain("bg-indigo-200");
     expect(fill("2026-10-27")).toBe("missed_punch"); // payroll flagged a missing punch
-    expect(cell("2026-10-27").className).toContain("bg-fuchsia-100");
+    expect(cell("2026-10-27").className).toContain("bg-violet-200");
     expect(fill("2026-10-13")).toBe("late");
-    expect(cell("2026-10-13").className).toContain("bg-amber-100");
+    // Late In: a green (worked) card, the amber on its border only (owner 2026-12-02)
+    expect(cell("2026-10-13").className).toContain("bg-emerald-200");
+    expect(cell("2026-10-13").className).toContain("border-amber-500");
     // a plain day keeps its status colour and has no tag
     expect(fill("2026-10-01")).toBeUndefined();
-    expect(cell("2026-10-01").className).toContain("bg-emerald-50");
+    expect(cell("2026-10-01").className).toContain("bg-emerald-200");
     expect(cell("2026-10-01").querySelectorAll("[data-mark]")).toHaveLength(0);
     // every category of a day is a tag, in one fixed order
     const tags = (date: string) =>
@@ -184,9 +201,9 @@ describe("the days of the period", () => {
     // a day that was not worked, or cut to half, keeps the colour of that: it is what the pay follows
     expect(fill("2026-10-22")).toBeUndefined();
     // a half day: split half red (not worked) / half green (worked), apart from Late In's amber and a holiday's blend
-    expect(cell("2026-10-22").className).toContain("from-red-300 from-50% to-emerald-300 to-50%");
+    expect(cell("2026-10-22").className).toContain("from-red-200 from-50% to-emerald-200 to-50%");
     expect(tags("2026-10-22")).toEqual(["permission"]);
-    expect(cell("2026-10-06").className).toContain("bg-red-100");
+    expect(cell("2026-10-06").className).toContain("bg-red-200");
     expect(cell("2026-10-16").getAttribute("aria-label")).toContain("On-Duty, On-Duty punch");
   });
 
@@ -362,7 +379,7 @@ describe("the days of the period", () => {
     expect(cell("2026-10-08").dataset.kind).toBe("half");
     expect(text(cell("2026-10-08"))).toContain("0.5 shifts");
     expect(text(cell("2026-10-05"))).toContain("1 shift"); // production is paid per shift: a full day says so too
-    expect(text(cell("2026-10-11"))).not.toContain("shift"); // a day off earned none
+    expect(text(q("pd-earned-2026-10-11"))).toBe("Holiday"); // a day off earned none: it says what it is
     expect(cell("2026-10-10").dataset.kind).toBe("absent");
     expect(cell("2026-10-11").dataset.kind).toBe("holiday");
   });
@@ -495,10 +512,10 @@ describe("the calendar's kinds of day, Sync and the salary split-up", () => {
     expect(text(cell("2026-10-04"))).toContain("Sunday");
     // a Sunday somebody worked shows what they did (with its compensation), not "holiday"
     expect(cell("2026-10-11").dataset.kind).toBe("sunday_worked");
-    expect(cell("2026-10-11").className).toContain("from-orange-200");
+    expect(cell("2026-10-11").className).toContain("from-orange-200 to-emerald-200");
     // a Sunday nobody worked is a plain blank cell; a holiday is always the pink-to-green gradient
     expect(cell("2026-10-04").className).not.toContain("gradient");
-    expect(cell("2026-10-02").className).toContain("from-pink-200");
+    expect(cell("2026-10-02").className).toContain("from-pink-200 to-emerald-200");
     expect(text(cell("2026-10-11"))).toContain("09:00–17:30");
     expect(text(cell("2026-10-11"))).toContain("Worked on a day off");
     click(cell("2026-10-02"));
@@ -514,13 +531,14 @@ describe("the calendar's kinds of day, Sync and the salary split-up", () => {
     });
     await openStaff();
     expect(cell("2026-10-01").dataset.kind).toBe("casual");
-    expect(cell("2026-10-01").className).toContain("bg-sky-100");
+    expect(cell("2026-10-01").className).toContain("bg-sky-200");
     expect(text(cell("2026-10-01"))).toContain("Casual Leave");
     expect(cell("2026-10-03").dataset.kind).toBe("early");
-    expect(cell("2026-10-03").className).toContain("bg-fuchsia-100");
-    expect(cell("2026-10-05").className).toContain("bg-indigo-100");
-    expect(cell("2026-10-12").className).toContain("bg-lime-100");
-    expect(cell("2026-10-13").className).toContain("bg-amber-100"); // Late In
+    expect(cell("2026-10-03").className).toContain("bg-emerald-200");
+    expect(cell("2026-10-03").className).toContain("border-fuchsia-500");
+    expect(cell("2026-10-05").className).toContain("bg-indigo-200");
+    expect(cell("2026-10-12").className).toContain("bg-lime-200");
+    expect(cell("2026-10-13").className).toContain("border-amber-500"); // Late In
     expect(text(q("pd-legend-casual"))).toBe("Casual Leave1");
     expect(text(q("pd-legend-ot_comp"))).toBe("OT Compensation1");
   });
@@ -889,5 +907,20 @@ describe("a half-filled answer", () => {
     expect(q("pd-attendance-empty")).not.toBeNull();
     expect(text(q("pd-position"))).toBe("1 of 1");
     await settle(10);
+  });
+});
+
+describe("the colour key", () => {
+  it("is folded away until Show details opens it, and Hide details folds it again", async () => {
+    await openLoaded("/hr/payroll/details/101", { fromPayroll: true });
+    expect(q("pd-legend")).toBeNull();
+    expect(text(q("pd-legend-toggle"))).toBe("Show details");
+    click(must("pd-legend-toggle"));
+    await settle(5);
+    expect(q("pd-legend")).not.toBeNull();
+    expect(text(q("pd-legend-toggle"))).toBe("Hide details");
+    click(must("pd-legend-toggle"));
+    await settle(5);
+    expect(q("pd-legend")).toBeNull();
   });
 });

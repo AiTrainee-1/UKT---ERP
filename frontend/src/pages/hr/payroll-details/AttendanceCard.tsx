@@ -1,5 +1,5 @@
 import { useMemo, useState, type ReactNode } from "react";
-import { CalendarDays, CalendarRange, Check, ListFilter, Loader2, RefreshCw, Table2, X } from "lucide-react";
+import { CalendarDays, CalendarRange, Check, ListFilter, Loader2, Palette, RefreshCw, Table2, X } from "lucide-react";
 import {
   CompensationChip,
   CompensationLegend,
@@ -39,6 +39,7 @@ import {
   sectionDomId,
   statusLabel,
   trimNumber,
+  weekdayOffset,
   type CalendarCell,
   type DayKind,
 } from "./logic";
@@ -83,6 +84,8 @@ export function AttendanceCard({
   const [kindFilter, setKindFilter] = useState<DayKind | "all">("all");
   const [markFilter, setMarkFilter] = useState<DayMark | "all">("all");
   const [flaggedOnly, setFlaggedOnly] = useState(false);
+  // the colour key is folded away until asked for (owner 2026-12-02): "Show details" opens it
+  const [keyOpen, setKeyOpen] = useState(false);
 
   // Sync: the days read again from the attendance records as they stand now (an approval given after the payroll was
   // generated shows up). The payroll's own figures are never changed by it.
@@ -199,9 +202,59 @@ export function AttendanceCard({
         <>
           <div className="mb-4 space-y-3 print:hidden" data-testid="pd-attendance-toolbar">
             <SyncNote failed={live.isError} sync={synced?.calendarSync ?? null} always={pressed} />
-            {view === "calendar" && (
+            <div className="flex flex-wrap items-center gap-2">
+              {view === "calendar" && (
+                <ToggleChip
+                  pressed={keyOpen}
+                  onClick={() => setKeyOpen((v) => !v)}
+                  testId="pd-legend-toggle"
+                  title="The colour of each kind of day, with how many there are (click one to show only those days)"
+                >
+                  <Palette size={12} /> {keyOpen ? "Hide details" : "Show details"}
+                </ToggleChip>
+              )}
+              {view === "table" && (
+                <FilterSelect
+                  value={kindFilter}
+                  onChange={(v) => setKindFilter(v as DayKind | "all")}
+                  label="Filter the days by status"
+                  testId="pd-status-filter"
+                  className="w-full sm:w-56"
+                >
+                  <option value="all">All statuses ({tableDays.length})</option>
+                  {DAY_KINDS.filter((k) => counts[k] > 0).map((k) => (
+                    <option key={k} value={k}>
+                      {DAY_KIND_META[k].label} ({counts[k]})
+                    </option>
+                  ))}
+                </FilterSelect>
+              )}
+              <ToggleChip
+                pressed={flaggedOnly}
+                onClick={() => setFlaggedOnly((v) => !v)}
+                testId="pd-flagged-only"
+                disabled={flaggedCount === 0 && !flaggedOnly}
+              >
+                <ListFilter size={12} /> Flagged only <span className="tabular-nums opacity-70">{flaggedCount}</span>
+              </ToggleChip>
+              {filtering && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setKindFilter("all");
+                    setMarkFilter("all");
+                    setFlaggedOnly(false);
+                  }}
+                  className="text-xs font-semibold text-slate-500 underline-offset-2 hover:underline"
+                  data-testid="pd-days-clear"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+            {view === "calendar" && keyOpen && (
               <div
-                className="grid items-start gap-x-8 gap-y-1 rounded-xl border border-slate-100 bg-slate-50/50 px-3 py-2 2xl:grid-cols-2"
+                className="grid items-start gap-x-8 gap-y-1 rounded-2xl border border-slate-100 bg-white px-4 py-3 shadow-[0_8px_24px_-22px_rgba(15,23,42,0.6)] 2xl:grid-cols-2"
                 data-testid="pd-legend"
               >
                 {/* two columns, each a stack of groups; every group's chips sit on the same grid, so they line up */}
@@ -284,46 +337,6 @@ export function AttendanceCard({
                 ))}
               </div>
             )}
-            <div className="flex flex-wrap items-center gap-2">
-              {view === "table" && (
-                <FilterSelect
-                  value={kindFilter}
-                  onChange={(v) => setKindFilter(v as DayKind | "all")}
-                  label="Filter the days by status"
-                  testId="pd-status-filter"
-                  className="w-full sm:w-56"
-                >
-                  <option value="all">All statuses ({tableDays.length})</option>
-                  {DAY_KINDS.filter((k) => counts[k] > 0).map((k) => (
-                    <option key={k} value={k}>
-                      {DAY_KIND_META[k].label} ({counts[k]})
-                    </option>
-                  ))}
-                </FilterSelect>
-              )}
-              <ToggleChip
-                pressed={flaggedOnly}
-                onClick={() => setFlaggedOnly((v) => !v)}
-                testId="pd-flagged-only"
-                disabled={flaggedCount === 0 && !flaggedOnly}
-              >
-                <ListFilter size={12} /> Flagged only <span className="tabular-nums opacity-70">{flaggedCount}</span>
-              </ToggleChip>
-              {filtering && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setKindFilter("all");
-                    setMarkFilter("all");
-                    setFlaggedOnly(false);
-                  }}
-                  className="text-xs font-semibold text-slate-500 underline-offset-2 hover:underline"
-                  data-testid="pd-days-clear"
-                >
-                  Clear
-                </button>
-              )}
-            </div>
           </div>
 
           {/* Days the employee used a compensation (only when the details endpoint sends the marker) */}
@@ -334,62 +347,92 @@ export function AttendanceCard({
           {view === "calendar" ? (
             <div data-testid="pd-calendar">
               <div className="overflow-x-auto">
-                {/* a tinted board: lines between the days, between the weeks, and a gutter that names each week */}
+                {/* the board (owner 2026-12-02 redesign), in the look of the payroll tiles: four soft corner colours that
+                    blend, a wave in each corner, a thick coloured bottom edge; the weekdays as a header row, each week a pill */}
                 <div
-                  className="min-w-[19rem] overflow-hidden rounded-2xl border border-slate-200 bg-slate-50/70"
+                  className="relative min-w-[19rem] overflow-hidden rounded-2xl border border-violet-100 border-b-4 border-b-violet-300 bg-white bg-[radial-gradient(55%_45%_at_0%_0%,var(--color-sky-100),transparent),radial-gradient(55%_45%_at_100%_0%,var(--color-violet-100),transparent),radial-gradient(55%_45%_at_0%_100%,var(--color-indigo-100),transparent),radial-gradient(55%_45%_at_100%_100%,var(--color-pink-100),transparent)] p-1.5 shadow-[0_12px_28px_-20px_rgba(76,29,149,0.45)] sm:p-3"
                   data-testid="pd-calendar-board"
                 >
-                  <div className={cn(WEEK_GRID, "border-b border-slate-200 bg-slate-100 text-center")}>
-                    <div className="py-2 text-[10px] font-semibold text-slate-400">Wk</div>
+                  {/* decoration only: the soft waves of the payroll tiles, one in each corner (violet top-right, indigo
+                      bottom-left, sky top-left, pink bottom-right; owner 2026-12-02) */}
+                  <svg
+                    aria-hidden="true"
+                    viewBox="0 0 160 80"
+                    preserveAspectRatio="none"
+                    className="pointer-events-none absolute -right-2 -top-2 h-28 w-80 text-violet-200/80"
+                  >
+                    <path fill="currentColor" d="M20 0H160V70C140 76 122 56 100 50C78 44 66 30 54 18C44 8 32 3 20 0Z" />
+                  </svg>
+                  <svg
+                    aria-hidden="true"
+                    viewBox="0 0 160 80"
+                    preserveAspectRatio="none"
+                    className="pointer-events-none absolute -bottom-2 -left-2 h-24 w-72 rotate-180 text-indigo-200/60"
+                  >
+                    <path fill="currentColor" d="M20 0H160V70C140 76 122 56 100 50C78 44 66 30 54 18C44 8 32 3 20 0Z" />
+                  </svg>
+                  <svg
+                    aria-hidden="true"
+                    viewBox="0 0 160 80"
+                    preserveAspectRatio="none"
+                    className="pointer-events-none absolute -left-2 -top-2 h-28 w-80 -scale-x-100 text-sky-200/70"
+                  >
+                    <path fill="currentColor" d="M20 0H160V70C140 76 122 56 100 50C78 44 66 30 54 18C44 8 32 3 20 0Z" />
+                  </svg>
+                  <svg
+                    aria-hidden="true"
+                    viewBox="0 0 160 80"
+                    preserveAspectRatio="none"
+                    className="pointer-events-none absolute -bottom-2 -right-2 h-24 w-72 -scale-y-100 text-pink-200/70"
+                  >
+                    <path fill="currentColor" d="M20 0H160V70C140 76 122 56 100 50C78 44 66 30 54 18C44 8 32 3 20 0Z" />
+                  </svg>
+                  <div className={cn(WEEK_GRID, "relative gap-1 pb-1.5 text-center sm:gap-2 sm:pb-2")}>
+                    <div className="py-1.5 text-[10px] font-semibold text-slate-400">Wk</div>
                     {CALENDAR_HEADERS.map((h) => (
                       <div
                         key={h}
                         className={cn(
-                          "border-l border-slate-200 py-2 text-[11px] font-semibold text-slate-600",
-                          h === "Sun" && "bg-orange-100/80 text-orange-700",
+                          "rounded-lg py-1.5 text-[11px] font-semibold",
+                          h === "Sun"
+                            ? "bg-orange-50 text-orange-600"
+                            : "bg-white text-slate-600 ring-1 ring-slate-100",
                         )}
                       >
                         {h}
                       </div>
                     ))}
                   </div>
-                  {weeks.map((week, i) => {
-                    const dayNumbers = week.flatMap((c) => (c.type === "day" ? [c.dayNumber] : []));
-                    return (
-                      <div
-                        key={i}
-                        className={cn(WEEK_GRID, "border-b border-slate-200 last:border-b-0")}
-                        data-week={i + 1}
-                      >
-                        <div
-                          className="flex items-center justify-center bg-slate-100/80 text-[10px] font-bold text-slate-400"
-                          title={`Week ${i + 1}: ${dayNumbers[0]}${dayNumbers.length > 1 ? ` to ${dayNumbers[dayNumbers.length - 1]}` : ""}`}
-                        >
-                          W{i + 1}
-                        </div>
-                        {week.map((cell, col) => (
+                  <div className="relative space-y-1 sm:space-y-2">
+                    {weeks.map((week, i) => {
+                      const dayNumbers = week.flatMap((c) => (c.type === "day" ? [c.dayNumber] : []));
+                      return (
+                        <div key={i} className={cn(WEEK_GRID, "gap-1 sm:gap-2")} data-week={i + 1}>
                           <div
-                            key={cell.key}
-                            className={cn(
-                              "relative min-w-0 border-l border-slate-200 p-1 sm:p-1.5",
-                              col === 6 && "bg-orange-50/60",
-                              cell.type === "blank" && "bg-slate-100/50",
-                            )}
+                            className="flex items-center justify-center"
+                            title={`Week ${i + 1}: ${dayNumbers[0]}${dayNumbers.length > 1 ? ` to ${dayNumbers[dayNumbers.length - 1]}` : ""}`}
                           >
-                            <CalendarDay
-                              cell={cell}
-                              accent={accent}
-                              selected={cell.type === "day" && cell.date === selectedDay}
-                              dimmed={filtering && cell.type === "day" && !visible.has(cell.date)}
-                              showMonth={monthsShown > 1}
-                              alwaysShifts={payrollKind === "production"}
-                              onSelect={(date) => onSelectDay(date === selectedDay ? null : date)}
-                            />
+                            <span className="rounded-md bg-white px-1 py-0.5 text-[10px] font-bold text-slate-400 ring-1 ring-slate-100">
+                              W{i + 1}
+                            </span>
                           </div>
-                        ))}
-                      </div>
-                    );
-                  })}
+                          {week.map((cell) => (
+                            <div key={cell.key} className="relative min-w-0">
+                              <CalendarDay
+                                cell={cell}
+                                accent={accent}
+                                selected={cell.type === "day" && cell.date === selectedDay}
+                                dimmed={filtering && cell.type === "day" && !visible.has(cell.date)}
+                                showMonth={monthsShown > 1}
+                                alwaysShifts={payrollKind === "production"}
+                                onSelect={(date) => onSelectDay(date === selectedDay ? null : date)}
+                              />
+                            </div>
+                          ))}
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
               {filtering && rows.length === 0 && (
@@ -444,7 +487,7 @@ const KIND_GROUPS: { title: string; testId: string; kinds: DayKind[] }[] = [
   {
     title: "Worked",
     testId: "pd-status-legend",
-    kinds: ["inprogress", "present", "late", "early", "half", "onduty", "onduty_pending"],
+    kinds: ["inprogress", "present", "late", "early", "half", "three_quarter", "quarter", "onduty", "onduty_pending"],
   },
   { title: "Leave", testId: "pd-leave-legend", kinds: ["casual", "unpaid", "leave", "onleave", "absent"] },
   { title: "Paid extras", testId: "pd-comp-legend", kinds: ["comp", "sunday_comp", "ot_comp"] },
@@ -546,7 +589,7 @@ function LegendRow({ title, testId, children }: { title: string; testId: string;
 /** The words a cell carries under its date when the kind needs more than a code: the holiday's name, "Casual Leave" ... */
 function captionOf(day: PayrollDay, kind: DayKind): string {
   if (kind === "holiday") return day.holidayName || "Holiday";
-  if (kind === "weekoff") return "Sunday";
+  if (kind === "weekoff") return "";
   if (day.workedOffDay) return day.holidayName ? `Worked: ${day.holidayName}` : "Worked on a day off";
   if (kind === "casual") return "Casual Leave";
   if (kind === "onduty" || kind === "onduty_pending") return day.onDuty?.label ?? DAY_KIND_META[kind].label;
@@ -555,7 +598,32 @@ function captionOf(day: PayrollDay, kind: DayKind): string {
   return "";
 }
 
+/** The Early Out pill of the day panel (a white card: solid colour). */
 const EARLY_OUT_PILL = "bg-fuchsia-600 text-white";
+
+/** The weekday beside a card's date (Monday first, as weekdayOffset counts). */
+const WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+
+/** A tag on a day card: white, with the category's colour in its text, so it reads on every card colour. */
+const TAG =
+  "hidden whitespace-nowrap rounded bg-white px-1 text-[9px] font-extrabold leading-4 shadow-sm sm:inline-block";
+
+const TAG_TEXT: Record<DayMark, string> = {
+  late: "text-amber-700",
+  permission: "text-blue-700",
+  excess_permission: "text-rose-700",
+  on_duty: "text-teal-700",
+  on_duty_punch: "text-indigo-700",
+  missed_punch: "text-violet-700",
+};
+
+/** The shifts a day earned, for its card (owner 2026-12-02: on every card); a paid holiday and a day off say what they are. */
+function earnedText(day: PayrollDay, kind: DayKind, perShift: boolean): string {
+  if (kind === "weekoff") return "Day off";
+  if (kind === "holiday" && !day.shifts) return perShift ? "Holiday" : "Paid holiday";
+  const shifts = day.shifts ?? 0;
+  return `Earned ${trimNumber(shifts)} ${shifts === 1 ? "shift" : "shifts"}`;
+}
 
 function CalendarDay({
   cell,
@@ -575,12 +643,12 @@ function CalendarDay({
   accent: Accent;
   onSelect: (date: string) => void;
 }) {
-  if (cell.type === "blank") return <div aria-hidden="true" className="min-h-[3.25rem] sm:min-h-[6rem]" />;
+  if (cell.type === "blank") return <div aria-hidden="true" className="min-h-[3.25rem] sm:min-h-[6.5rem]" />;
   const label = showMonth && cell.dayNumber === 1 ? dayMonth(cell.date) : String(cell.dayNumber);
   if (!cell.day || !cell.kind) {
     return (
       <div
-        className="min-h-[3.25rem] rounded-xl border border-dashed border-slate-200 p-1 text-xs font-bold text-slate-300 sm:min-h-[6rem] sm:p-2"
+        className="min-h-[3.25rem] rounded-xl border border-dashed border-slate-200 bg-white/60 p-1 text-xs font-bold text-slate-300 sm:min-h-[6.5rem] sm:p-2"
         title={`${dateLong(cell.date)}: not a working day, or no record`}
         data-testid={`pd-day-${cell.date}`}
         data-kind="none"
@@ -640,17 +708,36 @@ function CalendarDay({
         data-selected={selected ? "true" : "false"}
         data-hr-edit={edit?.status}
         className={cn(
-          "group relative flex h-full w-full min-h-[3.25rem] flex-col overflow-hidden rounded-xl border p-1.5 text-left transition-shadow sm:min-h-[6rem] sm:p-2",
-          fill ? cn(MARK_META[fill].cell, "border-l-4", MARK_META[fill].bar) : cn(meta.cell, "border-l-4", meta.bar),
+          // the card (owner 2026-12-02 redesign): white washed in the day's colour, a thick bottom edge in it, a soft shadow
+          "group relative flex h-full w-full min-h-[3.25rem] flex-col overflow-hidden rounded-xl border p-1.5 text-left sm:rounded-2xl",
+          // a modern card edge (owner 2026-12-02): a hairline border in the day's colour, a soft layered shadow and a faint
+          // inner highlight (Late In / Early Out keep their bold coloured border)
+          "shadow-[0_1px_2px_rgba(15,23,42,0.06),0_10px_22px_-16px_rgba(15,23,42,0.45)]",
+          !selected && "ring-1 ring-inset ring-white/60",
+          "sm:min-h-[6.5rem] sm:p-2",
+          // hover: the card lifts and its colour lightens a little; a click presses it in (owner 2026-12-02)
+          "transition-[transform,box-shadow,filter] duration-200 ease-out",
+          "hover:-translate-y-0.5 hover:shadow-lg hover:brightness-[1.06]",
+          "active:translate-y-0 active:scale-[0.97] active:shadow-sm active:brightness-95 active:duration-75",
+          "motion-reduce:transform-none motion-reduce:transition-none",
+          fill ? MARK_META[fill].tile : meta.tile,
           selected && cn("ring-2 ring-offset-1", accent.ring),
           dimmed && "opacity-30",
-          "hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400",
+          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400",
         )}
       >
         <span className={cn("flex items-start justify-between gap-1", edit && "pr-2.5")}>
-          <span className="text-xs font-black leading-none sm:text-sm">{label}</span>
+          <span className="flex min-w-0 items-baseline gap-1.5">
+            <span className="text-xs font-black leading-none sm:text-base">{label}</span>
+            <span
+              className="hidden truncate text-[11px] font-bold leading-none opacity-90 sm:inline"
+              data-testid={`pd-weekday-${cell.date}`}
+            >
+              {WEEKDAYS[weekdayOffset(cell.date)] ?? ""}
+            </span>
+          </span>
           <span
-            className="rounded bg-white/70 px-1 py-px text-[9px] font-bold leading-none opacity-90 max-[339px]:hidden"
+            className="rounded-md bg-white px-1.5 py-0.5 text-[10px] font-extrabold leading-none text-slate-900 shadow-sm ring-1 ring-black/10 max-sm:hidden"
             aria-hidden="true"
           >
             {meta.short}
@@ -665,66 +752,65 @@ function CalendarDay({
           />
         )}
         {caption && (
-          <span className="mt-1 hidden truncate text-[10px] font-semibold leading-tight sm:block">{caption}</span>
+          <span className="mt-1 hidden truncate text-[11px] font-bold leading-tight sm:block">{caption}</span>
         )}
         {punches && (
-          <span className="mt-0.5 hidden text-[10px] leading-tight tabular-nums opacity-80 sm:block">{punches}</span>
+          <span className="mt-0.5 hidden text-[11px] font-bold leading-tight tabular-nums sm:block">{punches}</span>
         )}
-        {!running && day.shifts !== null && day.shifts !== 0 && (alwaysShifts || day.shifts !== 1) && (
-          <span className="hidden text-[10px] font-semibold leading-tight opacity-80 sm:block">
-            {trimNumber(day.shifts)} {day.shifts === 1 ? "shift" : "shifts"}
+        {!running && (
+          <span
+            className="mt-0.5 hidden text-[11px] font-extrabold leading-tight sm:block"
+            data-testid={`pd-earned-${cell.date}`}
+          >
+            {earnedText(day, kind, alwaysShifts)}
           </span>
         )}
         <span className="mt-auto flex flex-wrap items-center gap-0.5 pt-1" data-testid={`pd-marks-${cell.date}`}>
           {compensation && <CompensationSymbol day={day} decorative className="mr-0.5" />}
           {lateIn && (
             <span data-mark="late" title="Late In">
+              <span className={cn(TAG, "text-amber-700")}>Late In</span>
               <span
-                className={cn(
-                  "hidden whitespace-nowrap rounded px-1 text-[9px] font-bold leading-4 sm:inline-block",
-                  MARK_META.late.pill,
-                )}
-              >
-                Late In
-              </span>
-              <span className={cn("inline-block h-2 w-2 rounded-full sm:hidden", MARK_META.late.swatch)} />
+                className={cn("inline-block h-2 w-2 rounded-full ring-1 ring-white sm:hidden", MARK_META.late.swatch)}
+              />
             </span>
           )}
           {earlyOut && (
             <span data-mark="early_out" title="Early Out">
-              <span
-                className={cn(
-                  "hidden whitespace-nowrap rounded px-1 text-[9px] font-bold leading-4 sm:inline-block",
-                  EARLY_OUT_PILL,
-                )}
-              >
-                Early Out
-              </span>
-              <span className="inline-block h-2 w-2 rounded-full bg-fuchsia-600 sm:hidden" />
+              <span className={cn(TAG, "text-fuchsia-700")}>Early Out</span>
+              <span className="inline-block h-2 w-2 rounded-full bg-fuchsia-600 ring-1 ring-white sm:hidden" />
             </span>
           )}
           {penalty && (
             <span data-mark="penalty_early_out" title="Penalty Early Out">
-              <span className="hidden whitespace-nowrap rounded bg-red-600 px-1 text-[9px] font-bold leading-4 text-white sm:inline-block">
-                Penalty EO
-              </span>
-              <span className="inline-block h-2 w-2 rounded-full bg-red-600 sm:hidden" />
+              <span className={cn(TAG, "text-red-700")}>Penalty EO</span>
+              <span className="inline-block h-2 w-2 rounded-full bg-red-600 ring-1 ring-white sm:hidden" />
             </span>
           )}
           {marks.map((mark) => (
             <span key={mark} data-mark={mark} title={MARK_META[mark].label}>
+              <span className={cn(TAG, TAG_TEXT[mark])}>{MARK_META[mark].short}</span>
               <span
-                className={cn(
-                  "hidden whitespace-nowrap rounded px-1 text-[9px] font-bold leading-4 sm:inline-block",
-                  MARK_META[mark].pill,
-                )}
-              >
-                {MARK_META[mark].short}
-              </span>
-              <span className={cn("inline-block h-2 w-2 rounded-full sm:hidden", MARK_META[mark].swatch)} />
+                className={cn("inline-block h-2 w-2 rounded-full ring-1 ring-white sm:hidden", MARK_META[mark].swatch)}
+              />
             </span>
           ))}
         </span>
+        {!running && day.shifts !== null && day.shifts > 0 && (
+          // the shifts earned as one smooth bar (owner 2026-12-02: no dashed line): full, three quarters, half, a quarter
+          <span
+            className="mt-1.5 hidden h-1.5 overflow-hidden rounded-full bg-black/10 sm:block"
+            aria-hidden="true"
+            title={`${trimNumber(day.shifts)} ${day.shifts === 1 ? "shift" : "shifts"}`}
+            data-testid={`pd-meter-${cell.date}`}
+            data-shifts={day.shifts}
+          >
+            <span
+              className={cn("block h-full rounded-full", meta.meter)}
+              style={{ width: `${Math.min(100, Math.max(0, day.shifts * 100))}%` }}
+            />
+          </span>
+        )}
       </button>
       {edit && (
         <HrEditBadge

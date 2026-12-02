@@ -165,6 +165,8 @@ export type DayKind =
   | "late"
   | "early"
   | "half"
+  | "three_quarter"
+  | "quarter"
   | "absent"
   | "unpaid"
   | "leave"
@@ -188,6 +190,8 @@ export const DAY_KINDS: DayKind[] = [
   "late",
   "early",
   "half",
+  "three_quarter",
+  "quarter",
   "casual",
   "unpaid",
   "leave",
@@ -217,6 +221,11 @@ type KindLook = {
   swatch: string;
   /** The solid left edge of a cell. */
   bar: string;
+  /** The calendar card (owner 2026-12-02): a soft colour of its own and black text; Late In / Early Out a green (worked)
+   *  card with the status colour on its border and a soft fade of it from the bottom-left corner, where the tag sits. */
+  tile: string;
+  /** The filled part of the card's shift meter. */
+  meter: string;
 };
 
 /**
@@ -235,6 +244,8 @@ export const DAY_KIND_META: Record<DayKind, KindLook> = {
     cell: "border-dashed border-slate-300 bg-slate-50 text-slate-700",
     swatch: "bg-slate-400",
     bar: "border-l-slate-400",
+    tile: "border-dashed border-slate-300 border-b-slate-400 bg-slate-100 text-slate-950",
+    meter: "bg-slate-500",
   },
   present: {
     label: "Present",
@@ -243,6 +254,8 @@ export const DAY_KIND_META: Record<DayKind, KindLook> = {
     cell: "border-emerald-200 bg-emerald-50 text-emerald-900",
     swatch: "bg-emerald-500",
     bar: "border-l-emerald-500",
+    tile: "border-emerald-300 border-b-emerald-500 bg-emerald-200 text-slate-950",
+    meter: "bg-emerald-600",
   },
   late: {
     label: "Late In",
@@ -251,6 +264,8 @@ export const DAY_KIND_META: Record<DayKind, KindLook> = {
     cell: "border-amber-300 bg-amber-100 text-amber-950",
     swatch: "bg-amber-500",
     bar: "border-l-amber-500",
+    tile: "border-4 border-amber-500 bg-emerald-200 bg-[radial-gradient(150%_110%_at_0%_100%,var(--color-amber-400)_0%,transparent_60%)] text-slate-950",
+    meter: "bg-emerald-600",
   },
   early: {
     label: "Early Out",
@@ -259,6 +274,8 @@ export const DAY_KIND_META: Record<DayKind, KindLook> = {
     cell: "border-fuchsia-300 bg-fuchsia-100 text-fuchsia-950",
     swatch: "bg-fuchsia-500",
     bar: "border-l-fuchsia-500",
+    tile: "border-4 border-fuchsia-500 bg-emerald-200 bg-[radial-gradient(150%_110%_at_0%_100%,var(--color-fuchsia-400)_0%,transparent_60%)] text-slate-950",
+    meter: "bg-emerald-600",
   },
   half: {
     label: "Half day",
@@ -268,6 +285,29 @@ export const DAY_KIND_META: Record<DayKind, KindLook> = {
     cell: "border-red-300 bg-gradient-to-br from-red-300 from-50% to-emerald-300 to-50% text-slate-950",
     swatch: "bg-gradient-to-br from-red-500 from-50% to-emerald-500 to-50%",
     bar: "border-l-red-500",
+    tile: "border-red-300 border-b-red-400 bg-gradient-to-br from-red-200 from-50% to-emerald-200 to-50% text-slate-950",
+    meter: "bg-red-500",
+  },
+  // 0.75 and 0.25 of a shift (owner 2026-12-02: colours of their own): soft yellow for most of a shift, orange for a quarter
+  three_quarter: {
+    label: "0.75 shift",
+    short: "¾",
+    hint: "Three quarters of a shift was earned (a quarter was cut).",
+    cell: "border-yellow-300 bg-yellow-100 text-yellow-950",
+    swatch: "bg-yellow-400",
+    bar: "border-l-yellow-500",
+    tile: "border-yellow-300 border-b-yellow-500 bg-yellow-200 text-slate-950",
+    meter: "bg-yellow-600",
+  },
+  quarter: {
+    label: "0.25 shift",
+    short: "¼",
+    hint: "Only a quarter of a shift was earned.",
+    cell: "border-orange-300 bg-orange-100 text-orange-950",
+    swatch: "bg-orange-500",
+    bar: "border-l-orange-500",
+    tile: "border-orange-300 border-b-orange-500 bg-orange-200 text-slate-950",
+    meter: "bg-orange-600",
   },
   absent: {
     label: "Absent",
@@ -276,6 +316,8 @@ export const DAY_KIND_META: Record<DayKind, KindLook> = {
     cell: "border-red-300 bg-red-100 text-red-950",
     swatch: "bg-red-500",
     bar: "border-l-red-500",
+    tile: "border-red-300 border-b-red-500 bg-red-200 text-slate-950",
+    meter: "bg-red-500",
   },
   unpaid: {
     label: "Unpaid leave",
@@ -284,6 +326,8 @@ export const DAY_KIND_META: Record<DayKind, KindLook> = {
     cell: "border-purple-300 bg-purple-100 text-purple-950",
     swatch: "bg-purple-500",
     bar: "border-l-purple-500",
+    tile: "border-purple-300 border-b-purple-500 bg-purple-200 text-slate-950",
+    meter: "bg-purple-600",
   },
   leave: {
     label: "Paid leave",
@@ -292,6 +336,8 @@ export const DAY_KIND_META: Record<DayKind, KindLook> = {
     cell: "border-purple-300 bg-purple-100 text-purple-950",
     swatch: "bg-purple-500",
     bar: "border-l-purple-500",
+    tile: "border-purple-300 border-b-purple-500 bg-purple-200 text-slate-950",
+    meter: "bg-purple-600",
   },
   onleave: {
     label: "Other leave",
@@ -300,6 +346,8 @@ export const DAY_KIND_META: Record<DayKind, KindLook> = {
     cell: "border-purple-300 bg-purple-100 text-purple-950",
     swatch: "bg-purple-500",
     bar: "border-l-purple-500",
+    tile: "border-purple-300 border-b-purple-500 bg-purple-200 text-slate-950",
+    meter: "bg-purple-600",
   },
   casual: {
     label: "Casual Leave",
@@ -308,6 +356,8 @@ export const DAY_KIND_META: Record<DayKind, KindLook> = {
     cell: "border-sky-300 bg-sky-100 text-sky-950",
     swatch: "bg-sky-500",
     bar: "border-l-sky-500",
+    tile: "border-sky-300 border-b-sky-500 bg-sky-200 text-slate-950",
+    meter: "bg-sky-600",
   },
   onduty: {
     label: "On-Duty",
@@ -316,6 +366,8 @@ export const DAY_KIND_META: Record<DayKind, KindLook> = {
     cell: "border-teal-300 bg-teal-100 text-teal-950",
     swatch: "bg-teal-600",
     bar: "border-l-teal-600",
+    tile: "border-teal-400 border-b-teal-600 bg-teal-300 text-slate-950",
+    meter: "bg-teal-700",
   },
   onduty_pending: {
     label: "On-Duty not verified",
@@ -324,6 +376,8 @@ export const DAY_KIND_META: Record<DayKind, KindLook> = {
     cell: "border-dashed border-teal-400 bg-white text-teal-900",
     swatch: "bg-white ring-2 ring-teal-500",
     bar: "border-l-teal-400",
+    tile: "border-2 border-dashed border-teal-400 border-b-teal-500 bg-white text-slate-950",
+    meter: "bg-teal-500",
   },
   comp: {
     label: "Compensation",
@@ -332,6 +386,8 @@ export const DAY_KIND_META: Record<DayKind, KindLook> = {
     cell: "border-lime-400 bg-lime-100 text-lime-950",
     swatch: "bg-lime-500",
     bar: "border-l-lime-600",
+    tile: "border-lime-300 border-b-lime-500 bg-lime-200 text-slate-950",
+    meter: "bg-lime-600",
   },
   sunday_comp: {
     label: "Sunday Compensation",
@@ -340,6 +396,8 @@ export const DAY_KIND_META: Record<DayKind, KindLook> = {
     cell: "border-pink-300 bg-pink-100 text-pink-950",
     swatch: "bg-pink-500",
     bar: "border-l-pink-500",
+    tile: "border-pink-300 border-b-pink-500 bg-pink-200 text-slate-950",
+    meter: "bg-pink-600",
   },
   ot_comp: {
     label: "OT Compensation",
@@ -348,6 +406,8 @@ export const DAY_KIND_META: Record<DayKind, KindLook> = {
     cell: "border-indigo-300 bg-indigo-100 text-indigo-950",
     swatch: "bg-indigo-500",
     bar: "border-l-indigo-500",
+    tile: "border-indigo-300 border-b-indigo-500 bg-indigo-200 text-slate-950",
+    meter: "bg-indigo-600",
   },
   holiday: {
     label: "Holiday",
@@ -356,6 +416,8 @@ export const DAY_KIND_META: Record<DayKind, KindLook> = {
     cell: "border-pink-300 bg-gradient-to-br from-pink-200 to-emerald-200 text-pink-950",
     swatch: "bg-gradient-to-br from-pink-400 to-emerald-400",
     bar: "border-l-pink-500",
+    tile: "border-pink-300 border-b-pink-500 bg-gradient-to-br from-pink-200 to-emerald-200 text-slate-950",
+    meter: "bg-pink-600",
   },
   weekoff: {
     label: "Sunday off",
@@ -364,6 +426,8 @@ export const DAY_KIND_META: Record<DayKind, KindLook> = {
     cell: "border-slate-200 bg-white text-slate-400",
     swatch: "bg-white ring-1 ring-slate-300",
     bar: "border-l-slate-300",
+    tile: "border-slate-200 border-b-slate-300 bg-white text-slate-950",
+    meter: "bg-slate-400",
   },
   holiday_worked: {
     label: "Worked holiday",
@@ -372,6 +436,8 @@ export const DAY_KIND_META: Record<DayKind, KindLook> = {
     cell: "border-pink-300 bg-gradient-to-br from-pink-200 to-emerald-200 text-pink-950",
     swatch: "bg-gradient-to-br from-pink-400 to-emerald-400",
     bar: "border-l-pink-500",
+    tile: "border-pink-300 border-b-pink-500 bg-gradient-to-br from-pink-200 to-emerald-200 text-slate-950",
+    meter: "bg-emerald-600",
   },
   sunday_worked: {
     label: "Worked Sunday",
@@ -380,6 +446,8 @@ export const DAY_KIND_META: Record<DayKind, KindLook> = {
     cell: "border-orange-300 bg-gradient-to-br from-orange-200 to-emerald-200 text-orange-950",
     swatch: "bg-gradient-to-br from-orange-400 to-emerald-400",
     bar: "border-l-orange-500",
+    tile: "border-orange-300 border-b-orange-500 bg-gradient-to-br from-orange-200 to-emerald-200 text-slate-950",
+    meter: "bg-emerald-600",
   },
   other: {
     label: "Other",
@@ -388,6 +456,8 @@ export const DAY_KIND_META: Record<DayKind, KindLook> = {
     cell: "border-dashed border-slate-300 bg-white text-slate-600",
     swatch: "bg-white ring-1 ring-slate-300",
     bar: "border-l-slate-300",
+    tile: "border-dashed border-slate-300 border-b-slate-400 bg-white text-slate-950",
+    meter: "bg-slate-500",
   },
 };
 
@@ -444,6 +514,9 @@ export function dayKind(day: KindInput): DayKind {
   if (od) return "onduty_pending";
   if (status === "half_shift" || status === "half_day" || flags.includes("half_day") || day.shifts === 0.5)
     return "half";
+  // 0.75 and 0.25 of a shift have colours of their own (owner 2026-12-02); a Late In / Early Out stays a tag on the card
+  if (day.shifts === 0.75) return "three_quarter";
+  if (day.shifts === 0.25) return "quarter";
   if (day.isLate || flags.includes("late_in")) return "late";
   if (day.isEarlyOut || day.isPenaltyEarlyOut || flags.includes("early_out")) return "early";
   return "present";
@@ -468,7 +541,7 @@ export const MARK_KEYS: DayMark[] = [
  */
 export const MARK_META: Record<
   DayMark,
-  { label: string; short: string; hint: string; cell: string; bar: string; pill: string; swatch: string }
+  { label: string; short: string; hint: string; cell: string; bar: string; pill: string; swatch: string; tile: string }
 > = {
   late: {
     label: "Late attendance",
@@ -478,6 +551,7 @@ export const MARK_META: Record<
     bar: "border-l-amber-500",
     pill: "bg-amber-500 text-white",
     swatch: "bg-amber-500",
+    tile: "border-4 border-amber-500 bg-emerald-200 bg-[radial-gradient(150%_110%_at_0%_100%,var(--color-amber-400)_0%,transparent_60%)] text-slate-950",
   },
   permission: {
     label: "Permission",
@@ -487,6 +561,7 @@ export const MARK_META: Record<
     bar: "border-l-blue-600",
     pill: "bg-blue-600 text-white",
     swatch: "bg-blue-600",
+    tile: "border-blue-300 border-b-blue-500 bg-blue-200 text-slate-950",
   },
   excess_permission: {
     label: "Excess permission",
@@ -496,6 +571,7 @@ export const MARK_META: Record<
     bar: "border-l-rose-600",
     pill: "bg-rose-600 text-white",
     swatch: "bg-rose-600",
+    tile: "border-rose-300 border-b-rose-500 bg-rose-200 text-slate-950",
   },
   on_duty: {
     label: "On-Duty",
@@ -505,6 +581,7 @@ export const MARK_META: Record<
     bar: "border-l-teal-600",
     pill: "bg-teal-600 text-white",
     swatch: "bg-teal-600",
+    tile: "border-teal-400 border-b-teal-600 bg-teal-300 text-slate-950",
   },
   on_duty_punch: {
     label: "On-Duty punch",
@@ -514,15 +591,17 @@ export const MARK_META: Record<
     bar: "border-l-indigo-600",
     pill: "bg-indigo-600 text-white",
     swatch: "bg-indigo-600",
+    tile: "border-indigo-300 border-b-indigo-500 bg-indigo-200 text-slate-950",
   },
   missed_punch: {
     label: "Missed punch",
     short: "Missed",
     hint: "A punch was missing, or was added by an approved Missing Punch request.",
-    cell: "border-fuchsia-300 bg-fuchsia-100 text-fuchsia-950",
-    bar: "border-l-fuchsia-600",
-    pill: "bg-fuchsia-600 text-white",
-    swatch: "bg-fuchsia-600",
+    cell: "border-violet-300 bg-violet-100 text-violet-950",
+    bar: "border-l-violet-600",
+    pill: "bg-violet-600 text-white",
+    swatch: "bg-violet-600",
+    tile: "border-violet-300 border-b-violet-500 bg-violet-200 text-slate-950",
   },
 };
 
