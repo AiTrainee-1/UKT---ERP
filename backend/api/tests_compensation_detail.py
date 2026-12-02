@@ -484,10 +484,10 @@ class EveryKindTests(DetailBase):
             d["requested"], {"date": "2026-10-20", "label": "Tue 20 Oct 2026", "portion": "first_half", "shifts": 0.5}
         )
         self.assertEqual(d["value"], {"shifts": 0.5, "minutes": None, "text": "0.50 day"})
-        # Birthday Compensation keeps its own rule: placed in the birthday month
-        self.assertEqual((d["stage"], d["reason"], d["expiresOn"]), ("Waiting for HR", "Family function", "2026-10-31"))
-        self.assertEqual((d["claimBy"], d["usableFrom"], d["usableUntil"]), ("2026-10-31", "2026-10-01", "2026-10-31"))
-        self.assertEqual(d["expiryLabel"], "Claim by 31 Oct (for an October day)")
+        # Birthday Compensation: requested until the 8th of the next month (2026-12-02), placed in the birthday month
+        self.assertEqual((d["stage"], d["reason"], d["expiresOn"]), ("Waiting for HR", "Family function", "2026-11-08"))
+        self.assertEqual((d["claimBy"], d["usableFrom"], d["usableUntil"]), ("2026-11-08", "2026-10-01", "2026-10-31"))
+        self.assertEqual(d["expiryLabel"], "Claim by 8 Nov (for an October day)")
         self.assertEqual([e["action"] for e in d["trail"]], ["submitted", "approved"])
 
     def test_birthday_compensation_withdrawn(self):

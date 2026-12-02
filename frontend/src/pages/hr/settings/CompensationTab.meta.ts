@@ -111,7 +111,7 @@ const BLOCKS: Omit<SettingMeta, "tab">[] = [
     section: S.expiry,
     title: "Applies to",
     purpose:
-      "The kinds of compensation that expire: OT allowance (Type 1), OT shift (Type 2), Sunday / holiday work, and every credit in the compensation balance (each by its own earned day). Birthday Compensation keeps its own rule, the birthday month.",
+      "The kinds of compensation that expire: OT allowance (Type 1), OT shift (Type 2), Sunday / holiday work, and every credit in the compensation balance (each by its own earned day). Birthday Compensation follows the same request deadline (the claim-until day of the next month); its days stay in the birthday month.",
     keywords: [
       "type 1",
       "type 2",
@@ -173,7 +173,7 @@ const BLOCKS: Omit<SettingMeta, "tab">[] = [
     section: S.type2,
     title: "Type 2: shift-based compensation",
     purpose:
-      "When on, a staff member who works past the shift end is listed on Compensation, OT Detection, with a credit of 0.25, 0.50, 0.75 or 1 shift: under the quarters rule from a quarter of their own shift, otherwise (and before the claims date) from more than the threshold. It is not automatic: the employee or HR claims it and the Department Head approves it into the compensation balance, or HR pays it while Payment is on. One day is paid or credited, never both.",
+      "When on, a staff member who works past the shift end is listed on Compensation, OT Detection, with a credit of 0.25, 0.50, 0.75 or 1 shift: under the quarters rule from a quarter of their own shift, otherwise (and before the claims date) from more than the threshold. It is not automatic: the employee picks the day in the apps, or HR uses Choose date (never without a date); the Department Head, then HR, approve it and the day off is applied on the chosen day (a day of the month it was earned, requested by the 8th of the next month), or HR pays it while Payment is on. One day is paid or given, never both.",
     keywords: ["ot", "overtime", "type 2", "shift", "quarter", "half", "claim", "compensation", "switch", "detection"],
   },
   {
@@ -251,7 +251,7 @@ const BLOCKS: Omit<SettingMeta, "tab">[] = [
     section: S.holidayWork,
     title: "B. Work on Sundays and company holidays",
     purpose:
-      "When on, staff who worked on a Sunday or a company holiday can get 0.25, 0.50, 0.75 or 1 shift of compensation leave. The employee (in the apps) or HR claims it, and it counts only once the Department Head approves it in Approvals; then it is added to the employee's compensation balance.",
+      "When on, staff who worked on a Sunday, a declared holiday or an off Saturday get compensation at the system value of the day: the shifts the attendance gives it from the punches, in quarters, at most 1.00 shift (less than a quarter gives nothing). The employee (in the apps, Claims → OT shift (Type 2)) or HR claims only that value, and it counts only once the Department Head, then HR approve it. It is used on a day of the month it was earned in and requested by the 8th of the next month.",
     keywords: [
       "sunday",
       "holiday",
@@ -269,7 +269,7 @@ const BLOCKS: Omit<SettingMeta, "tab">[] = [
     section: S.birthday,
     title: "C. Birthday leave",
     purpose:
-      "When on, the birthday (from the date of birth on the employee record) is a normal working day, judged from attendance. Absent or on approved leave that day: paid Birthday leave (1.00 shift), no leave balance used. Present or half day: one 1.00 credit the employee or HR claims and the Department Head approves into the balance.",
+      "When on, the birthday (from the date of birth on the employee record) is a normal working day, judged from attendance. Absent or on approved leave that day: paid Birthday leave (1.00 shift), no leave balance used. Present or half day: 1.00 day of Birthday Compensation, placed by the employee or HR on working days of the birthday month (a full day or two halves) and approved by the Department Head, then HR; it must be requested by the 8th of the next month, after which it lapses.",
     keywords: ["birthday", "date of birth", "dob", "paid leave", "claim", "credit", "compensation leave", "switch"],
   },
   {

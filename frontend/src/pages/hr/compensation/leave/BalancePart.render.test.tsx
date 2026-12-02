@@ -106,7 +106,12 @@ const balanceAsked = () =>
     world.requests().filter((r) => !r.includes("employeeId=")),
     BALANCE_API,
   )!;
-const ledgerAsked = () => lastQuery(world.requests(), LEDGER_API)!;
+// the list's own request (Credits also counts the expired debits apart, with source=expired)
+const ledgerAsked = () =>
+  lastQuery(
+    world.requests().filter((r) => !r.includes("source=expired")),
+    LEDGER_API,
+  )!;
 
 describe("the balances", () => {
   it("are their own nested subtab: the claim form, the claims and the credits are not on it", async () => {
@@ -123,10 +128,10 @@ describe("the balances", () => {
     expect(fara).toContain("Cutting");
     expect(text(q("balance-available-E21"))).toBe("1 shift");
     expect(text(q("balance-available-E24"))).toBe("0.25 shifts");
-    // the columns, in order: earned 2, used 0.50, waiting 0.50, available 1
+    // the columns, in order: earned 2, used 0.50, expired 0 (2026-12-02: apart from used), waiting 0.50, available 1
     const cells = [...rowOf("balance-table", 21)!.querySelectorAll("td")].map(text);
-    expect(cells.slice(1, 5)).toEqual(["2", "0.50", "0.50", "1 shift"]);
-    expect(cells[5]).toBe("12 Oct 2026");
+    expect(cells.slice(1, 6)).toEqual(["2", "0.50", "0", "0.50", "1 shift"]);
+    expect(cells[6]).toBe("12 Oct 2026");
   });
 
   it("total them in the tiles", async () => {
@@ -136,13 +141,26 @@ describe("the balances", () => {
     expect(text(q("balance-kpi-used-value"))).toBe("2.25");
     expect(text(q("balance-kpi-pending-value"))).toBe("0.50");
     expect(text(q("balance-kpi-total-value"))).toBe("1.25");
+    // what expired is its own tile (every row is on this page, so the page adds them up when the server does not)
+    expect(text(q("balance-kpi-expired-value"))).toBe("0");
+  });
+
+  it("show what expired apart from what was used, in the list and in the tiles (2026-12-02)", async () => {
+    world.balances[0] = { ...world.balances[0], expired: 0.5 };
+    await openBalance();
+    const cells = [...rowOf("balance-table", 21)!.querySelectorAll("td")].map(text);
+    // earned, used, EXPIRED, waiting, available
+    expect(cells.slice(1, 6)).toEqual(["2", "0.50", "0.50", "0.50", "1 shift"]);
+    expect(text(q("balance-kpi-expired-value"))).toBe("0.50");
+    expect(text(q("balance-kpi-used-value"))).toBe("2.25");
   });
 
   it("say how a balance comes about", async () => {
     await openBalance();
     const card = text(q("balance-card"));
     expect(card).toContain("Shifts earned from approved claims and earlier credits");
-    expect(card).toContain("what is waiting for the Department Head");
+    expect(card).toContain("what is waiting for approval");
+    expect(card).toContain("Expired, never counted as used");
   });
 
   it("filter by department, branch and name or code, each one asking the server", async () => {
@@ -199,7 +217,9 @@ describe("the drawer of a balance", () => {
     expect(text(q("ledger-available-value"))).toBe("1");
     // the use of the balance waiting for the HOD, with its link
     expect(text(q("ledger-waiting"))).toContain("0.50 shifts on 16 Oct 2026 · HOD: Suresh Raj");
-    expect(must("ledger-waiting-3007").getAttribute("href")).toBe(`${HOLIDAY}/claims?hmonth=all&hemp=21&hclaim=3007`);
+    expect(must("ledger-waiting-3007").getAttribute("href")).toBe(
+      `${HOLIDAY}/claims?hmonth=all&hkind=all&hemp=21&hclaim=3007`,
+    );
     const pending = lastQuery(world.requests(), "/api/compensation/claims")!;
     expect(Object.fromEntries(pending)).toMatchObject({
       employeeId: "21",
@@ -212,9 +232,11 @@ describe("the drawer of a balance", () => {
     expect(rows[0]).toContain("9 Oct 2026");
     expect(rows[0]).toContain("Redeemed as a day off (by HR)");
     expect(rows[0]).toContain("−0.50");
-    expect(rows[1]).toContain("Sunday / holiday work (approved by the Department Head)");
+    expect(rows[1]).toContain("Sunday / holiday work (approved claim)");
     expect(rows[1]).toContain("+1");
-    expect(must("ledger-claim-2990").getAttribute("href")).toBe(`${HOLIDAY}/claims?hmonth=all&hemp=21&hclaim=2990`);
+    expect(must("ledger-claim-2990").getAttribute("href")).toBe(
+      `${HOLIDAY}/redeemed?hmonth=all&hkind=all&hemp=21&hclaim=2990`,
+    );
     expect(rows[2]).toContain("Earlier Alternative-Day credit");
     expect(must("ledger-credits-link").getAttribute("href")).toBe(`${HOLIDAY}/credits?lmonth=all&lemp=21`);
   });
@@ -298,8 +320,9 @@ describe("the drawer of a balance", () => {
     await openBalance(`${BALANCE_PATH}?balemp=21`);
     await waitFor(() => !!q("ledger-claim-2990"), "the entries");
     click(must("ledger-claim-2990"));
-    await waitFor(() => window.location.pathname === `${HOLIDAY}/claims`, "Claims");
-    expect(params()).toEqual({ hmonth: "all", hemp: "21", hclaim: "2990" });
+    // an approved claim is under Redeemed, every kind (2026-12-02)
+    await waitFor(() => window.location.pathname === `${HOLIDAY}/redeemed`, "Redeemed");
+    expect(params()).toEqual({ hmonth: "all", hkind: "all", hemp: "21", hclaim: "2990" });
   });
 
   it("is open to a View Only role", async () => {
@@ -353,7 +376,7 @@ describe("Use balance: a day off HR chooses on the calendar, for the Department 
     expect(h.toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Sent to the Department Head" }));
     // every Compensation list is read again: the balance now shows 1 shift waiting and 0.50 available
     await waitFor(() => text(q("balance-available-E21")) === "0.50 shifts", "the new balance");
-    expect([...rowOf("balance-table", 21)!.querySelectorAll("td")].map(text)[3]).toBe("1");
+    expect([...rowOf("balance-table", 21)!.querySelectorAll("td")].map(text)[4]).toBe("1");
   });
 
   it("never offers more than is available, and not at all when nothing is", async () => {
@@ -491,6 +514,32 @@ describe("what pauses Use balance and Redeem", () => {
 });
 
 describe("Credits: every credit and debit", () => {
+  it("counts what expired apart from the days off taken, and filters on it (2026-12-02)", async () => {
+    world.ledger.push({
+      ...world.ledger[0],
+      id: 31,
+      type: "debit",
+      source: "expired",
+      sourceLabel: "Expired",
+      shifts: 0.5,
+      date: "2026-10-09",
+      claim: null,
+      counted: true,
+    });
+    await openCredits();
+    await waitFor(() => text(q("ledger-kpi-expired-value")) === "1", "the expired count");
+    expect(text(q("ledger-kpi-expired"))).toContain("−0.50 shifts, not used in time");
+    expect(
+      world
+        .requests()
+        .some((r) => r.startsWith(`${LEDGER_API}?`) && r.includes("source=expired") && r.includes("entryType=debit")),
+    ).toBe(true);
+    click(must("ledger-kpi-expired"));
+    expect(params().lsource).toBe("expired");
+    await waitFor(() => rowKeys("ledger-table").join() === "31", "the expired entries");
+    expect(text(rowOf("ledger-table", 31))).toContain("Expired: not used in its claim window");
+  });
+
   it("lists the month's entries, newest first, with the claim behind each", async () => {
     await openCredits();
     expect(Object.fromEntries(ledgerAsked())).toEqual({ month: "10", year: "2026", page: "1", pageSize: "25" });
@@ -499,8 +548,10 @@ describe("Credits: every credit and debit", () => {
     expect(indu).toContain("12 Oct 2026");
     expect(indu).toContain("Indu Nair");
     expect(indu).toContain("+1");
-    expect(indu).toContain("Sunday / holiday work (approved by the Department Head)");
-    expect(must("ledger-row-claim-3002").getAttribute("href")).toBe(`${HOLIDAY}/claims?hmonth=all&hemp=24&hclaim=3002`);
+    expect(indu).toContain("Sunday / holiday work (approved claim)");
+    expect(must("ledger-row-claim-3002").getAttribute("href")).toBe(
+      `${HOLIDAY}/redeemed?hmonth=all&hkind=all&hemp=24&hclaim=3002`,
+    );
     expect(text(rowOf("ledger-table", 15))).toContain("OT shift credit, Type 2 (approved by the Department Head)");
     const redeem = text(rowOf("ledger-table", 12));
     expect(redeem).toContain("−0.50");
@@ -551,7 +602,8 @@ describe("Credits: every credit and debit", () => {
     await openCredits();
     click(must("ledger-row-claim-3002"));
     await waitFor(() => !!q("claim-drawer-claim"), "the claim's drawer");
-    expect(window.location.pathname).toBe(`${HOLIDAY}/claims`);
+    // an approved claim opens under Redeemed (2026-12-02)
+    expect(window.location.pathname).toBe(`${HOLIDAY}/redeemed`);
     expect(text(q("claim-drawer"))).toContain("Indu Nair");
   });
 

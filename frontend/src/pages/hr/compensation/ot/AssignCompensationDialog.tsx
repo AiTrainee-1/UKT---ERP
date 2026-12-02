@@ -24,6 +24,7 @@ import {
   balanceLine,
   balanceRest,
   itemOfBalance,
+  itemPause,
   type OtAssignTarget,
 } from "./ot-assign-logic";
 import type { Pause } from "./ot-logic";
@@ -35,9 +36,10 @@ const TYPE_LABEL: Record<OtItemType, string> = {
 
 /**
  * "Assign compensation" (owner brief 2026-11-30): HR picks a staff employee, sees what the employee has (Type 1 allowances
- * and Type 2 shift values, GET /compensation/ot/balance), picks one available item, then the day on its calendar
- * (OtAssignBody), and assigns it. It applies at once. Only the item's type changes with the dropdown: the page has one row of
- * tabs, so nothing here is a tab.
+ * and Type 2 shift values, with the worked Sundays / holidays among them, GET /compensation/ot/balance), picks one
+ * available item, then the day on its calendar (OtAssignBody), and assigns it. An allowance applies at once; a Type 2 value
+ * is sent to the Department Head, then HR (owner 2026-12-02). Only the item's type changes with the dropdown: the page has
+ * one row of tabs, so nothing here is a tab.
  */
 export function AssignCompensationDialog({
   open,
@@ -86,7 +88,7 @@ function PickerBody({
     return (
       <OtAssignBody
         target={chosen}
-        pause={pauseFor(chosen.item.type)}
+        pause={itemPause(pauseFor(chosen.item.type), chosen.item)}
         onCancel={onClose}
         onDone={onClose}
         onBack={() => setChosen(null)}
@@ -113,8 +115,9 @@ function PickerBody({
           Assign OT compensation
         </DialogTitle>
         <DialogDescription>
-          Pick a staff employee, then one of their OT allowances (Type 1) or OT shift values (Type 2), then the day.
-          HR&apos;s assignment applies at once, with no Department Head step.
+          Pick a staff employee, then one of their OT allowances (Type 1) or OT shift values (Type 2, with the Sundays
+          and holidays they worked), then the day. An OT allowance applies at once; a Type 2 value is sent to the
+          Department Head, then HR, and is given only when HR approves it.
         </DialogDescription>
       </DialogHeader>
 
@@ -197,6 +200,12 @@ function BalancePart({
           <p>OT compensation is switched off in Settings, so nothing can be assigned now.</p>
         </Notice>
       )}
+      {type === "shift" && balance.hod?.problem && (
+        // a Type 2 value goes to the Department Head first (2026-12-02): say ahead what the server would refuse (no_hod)
+        <Notice accent="amber" testId="otac-no-hod">
+          <p>{balance.hod.problem}</p>
+        </Notice>
+      )}
       {typeOff && (
         <Notice accent="amber" testId="otac-type-off">
           <p>
@@ -264,11 +273,17 @@ function BalancePart({
               >
                 <span className="min-w-0 flex-1">
                   <span className="block text-sm font-semibold text-slate-900">
-                    OT of {dayText(item.workDate)} · {amountText(item)}
+                    {item.offDay ? (item.workLabel ?? "Sunday / holiday work") : "OT"} of {dayText(item.workDate)} ·{" "}
+                    {amountText(item)}
                   </span>
                   <span className="block truncate text-[11px] text-slate-500">
-                    {item.extraMinutes != null ? `${minutesText(item.extraMinutes)} past the shift end` : "Overtime"}
+                    {item.offDay
+                      ? "System value from the day's punches"
+                      : item.extraMinutes != null
+                        ? `${minutesText(item.extraMinutes)} past the shift end`
+                        : "Overtime"}
                     {item.lastPunch ? ` · last punch ${item.lastPunch}` : ""}
+                    {item.type === "shift" ? " · the Department Head, then HR" : ""}
                   </span>
                   {claimByLabel(item) && (
                     <span

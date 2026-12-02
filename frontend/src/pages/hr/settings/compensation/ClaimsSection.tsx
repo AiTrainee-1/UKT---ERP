@@ -76,7 +76,7 @@ export function ClaimsSection({ claimsFrom, claimsMinFrom, draft, patch, readOnl
         affects={[
           {
             where: "Compensation - OT Detection",
-            what: "each detected record shows whether it is claimable, waiting for the HOD, approved or rejected, with Claim for employee",
+            what: "each detected record shows whether it is available, waiting for the Department Head or HR, applied or rejected; a Type 2 record is placed with Choose date (the Department Head, then HR)",
             to: otPath("type-1"),
           },
           {

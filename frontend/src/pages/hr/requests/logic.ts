@@ -105,6 +105,11 @@ export type HubItem = {
   /** A compensation request's full details (owner brief 2026-12-02, components/compensation-detail): additive, read
    *  loosely; an older server sends none and the detail dialog keeps its general view. */
   compDetail?: unknown;
+  /** The employee's phone and their Department Head (owner brief 2026-12-02): additive, read loosely by timeline.ts. */
+  contact?: unknown;
+  /** Where the request stands, step by step, with times and delays (owner brief 2026-12-02): additive, read loosely by
+   *  timeline.ts; an older server sends none and the same is built from `approval` / `decided`. */
+  timeline?: unknown;
 };
 
 export type HubKind = {

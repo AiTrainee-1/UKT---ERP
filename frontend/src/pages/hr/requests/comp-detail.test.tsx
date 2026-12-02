@@ -1,8 +1,8 @@
 // Compensation request details (owner brief 2026-12-02) in the Requests hub: a compensation request whose row carries the
-// server's `compDetail` opens with the shared Compensation details panel (the day earned and why, the day asked for, the
-// moment it was sent and by whom, the reason, every punch of both days, the approval trail) in place of the general facts;
-// HR's Reject shows what is being rejected beside the reason. A row without `compDetail` (an older server) keeps today's
-// view.
+// server's `compDetail` opens with the shared Compensation details panel (what it is worth, the day earned and why, every
+// punch of both days) as its own details, under the sections every request has since 2026-12-02 (status, facts with the
+// day asked for and the moment it was sent, the approval timeline, the reason); HR's Reject shows what is being rejected
+// beside the reason. A row without `compDetail` (an older server) has the same view without the panel.
 
 import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -182,19 +182,23 @@ describe("the detail dialog of a compensation request", () => {
     const dialog = openDetail(ITEM);
     expect(text(q("request-comp-detail-type"))).toBe("OT shift compensation (Type 2)");
     expect(text(q("request-comp-detail-value"))).toBe("0.50 shift");
-    expect(text(q("request-comp-detail-stage-chip"))).toBe("Waiting for HR");
     expect(text(q("request-comp-detail-why"))).toContain("2 h 40 min past the shift end");
-    expect(text(q("request-comp-detail-requested"))).toContain("Thu 3 Dec 2026 · Full day");
-    expect(text(q("request-comp-detail-submitted"))).toContain("25 Nov 2026, 10:00:08 am · by Asha K (Employee)");
-    expect(text(q("request-comp-detail-reason"))).toContain("Stock count after the shift");
     expect(q("request-comp-detail-earned-day-punches")!.querySelectorAll("li")).toHaveLength(3);
     expect(text(q("request-comp-detail-requested-day-note"))).toBe("Still to come");
-    expect(text(q("request-comp-detail-trail-1"))).toContain("Count was needed");
-    // the pipeline graphic heads the Approval part
-    expect(q("request-comp-detail-approval")!.querySelector('[data-testid="approval-trail"]')).not.toBeNull();
-    // the general facts are not drawn twice
-    expect(q("request-facts")).toBeNull();
-    expect(q("decided-by")).toBeNull();
+    // where it stands, the date asked for, the moment it was sent and the reason: the dialog's own sections, the same for
+    // every kind (2026-12-02), so the panel does not draw them twice
+    expect(text(q("request-status-headline"))).toBe("Waiting for HR");
+    expect(text(q("request-requested"))).toBe("3 Dec 2026 · 0.50 shift");
+    expect(text(q("request-facts"))).toContain("by Asha K (Employee)");
+    expect(text(q("request-reason"))).toBe("Stock count after the shift");
+    for (const part of ["requested", "submitted", "reason", "approval", "status", "stage-chip"]) {
+      expect(q(`request-comp-detail-${part}`), part).toBeNull();
+    }
+    // the approval timeline: the Department Head's approval with its remark, HR's step waiting now
+    expect(q("request-timeline-hod")!.getAttribute("data-state")).toBe("approved");
+    expect(text(q("request-timeline-hod"))).toContain("Suresh Raj");
+    expect(text(q("request-timeline-hod"))).toContain("Count was needed");
+    expect(q("request-timeline-hr")!.getAttribute("data-state")).toBe("pending");
     // and HR's buttons stay
     expect(buttonNames(dialog)).toEqual(expect.arrayContaining(["Approve", "Reject", "Open in Compensation"]));
   });
@@ -202,7 +206,9 @@ describe("the detail dialog of a compensation request", () => {
   it("reads the details from the row's extra too", () => {
     openDetail({ ...ITEM, compDetail: undefined, extra: { ...ITEM.extra, compDetail: BIRTHDAY_DETAIL } });
     expect(text(q("request-comp-detail-type"))).toBe("Birthday Compensation");
-    expect(text(q("request-comp-detail-status"))).toBe("Rejected");
+    // the status is the hub's own (the banner), not drawn again by the panel
+    expect(q("request-comp-detail-status")).toBeNull();
+    expect(text(q("request-status-headline"))).toBe("Waiting for HR");
   });
 
   it("keeps today's view for a row without details (an older server)", () => {

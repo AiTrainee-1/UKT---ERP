@@ -219,14 +219,22 @@ class EntitlementTests(BirthdayCompBase):
         self.assertEqual(rules.entitlement(self.emp, TODAY, TODAY, refresh=True).state, "available")
 
     def test_after_the_month_what_was_not_placed_lapses(self):
+        # 2026-12-02 (owner): requested until the claim deadline, the 8th of the next month; placed in the birthday month
         april = date(2026, 4, 1)
         self.placed(TUE, "first_half")
         ent = self.entitlement(today=april)
         self.assertEqual(
+            (ent.state, ent.held, ent.available, ent.lapsed, ent.deadline),
+            ("available", Decimal("0.50"), Decimal("0.50"), Decimal("0.00"), date(2026, 4, 8)),
+        )
+        self.assertNotIn(APRIL, {o.date for o in ent.options}, "the days stay inside the birthday month")
+        april9 = date(2026, 4, 9)
+        ent = self.entitlement(today=april9)
+        self.assertEqual(
             (ent.state, ent.held, ent.available, ent.lapsed),
             ("lapsed", Decimal("0.50"), Decimal("0.00"), Decimal("0.50")),
         )
-        with mock.patch("api.birthday_compensation_service.ist_today", return_value=april):
+        with mock.patch("api.birthday_compensation_service.ist_today", return_value=april9):
             r = self.place(MON3, "second_half")
         self.assertEqual((r.status_code, r.json()["code"]), (400, "lapsed"), r.content)
 
@@ -257,7 +265,10 @@ class EntitlementTests(BirthdayCompBase):
         self.assertEqual(body["state"], "available")
         self.assertEqual(body["days"], {"total": 1.0, "held": 0.0, "used": 0.0, "available": 1.0, "lapsed": 0.0})
         self.assertEqual(body["month"]["label"], "March 2026")
-        self.assertEqual(body["lapsesOn"], "2026-03-31")
+        # the request deadline (2026-12-02: the 8th of the next month); the days stay in March (month.to)
+        self.assertEqual(
+            (body["lapsesOn"], body["claimBy"], body["month"]["to"]), ("2026-04-08", "2026-04-08", "2026-03-31")
+        )
         self.assertEqual(len(body["eligibleDates"]), 31)
         self.assertEqual(body["approvalPath"], "Employee or HR → HOD → HR")
         self.assertTrue(body["canPlace"])
@@ -489,6 +500,28 @@ class ApprovalTests(BirthdayCompBase):
         super().setUp()
         self.punch(TUE)
         self.use = self.placed(TUE)
+
+    def test_the_applied_list_and_the_department_heads_name(self):
+        # 2026-12-02: status=applied = every use not approved; every use names the employee's Department Head
+        from .compensation_shared import full_name
+
+        def listed(status):
+            body = self.client.get(HR_USES, {"status": status}, **self.admin).json()
+            return [(i["id"], i["status"], i["hodName"]) for i in body["items"]]
+
+        boss = full_name(self.boss)
+        self.assertEqual(listed("applied"), [(self.use.pk, "pending", boss)])
+        self.assertEqual(self.client.get(f"{HR_USES}/{self.use.pk}", **self.admin).json()["hodName"], boss)
+        self.approve_both(self.use)
+        self.assertEqual(listed("applied"), [])
+        self.assertEqual(listed("approved"), [(self.use.pk, "approved", boss)])
+        self.assertEqual(self.client.get(HR_USES, {"status": "given"}, **self.admin).status_code, 400)
+
+    def test_a_rejected_use_is_applied_not_approved(self):
+        r = self.hod_decide(self.use, "rejected")
+        self.assertEqual(r.status_code, 200, r.content)
+        body = self.client.get(HR_USES, {"status": "applied"}, **self.admin).json()
+        self.assertEqual([(i["id"], i["status"]) for i in body["items"]], [(self.use.pk, "rejected")])
 
     def test_the_department_head_then_hr(self):
         # HR cannot go first: the Department Head's step is mandatory

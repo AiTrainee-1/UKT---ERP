@@ -1,17 +1,6 @@
 import { useMemo, useState } from "react";
-import {
-  Cake,
-  CheckCircle,
-  ClipboardCheck,
-  Clock3,
-  Loader2,
-  PiggyBank,
-  SearchX,
-  Sun,
-  Timer,
-  UserCheck,
-  XCircle,
-} from "lucide-react";
+import { Link } from "wouter";
+import { CalendarCheck2, CheckCircle, ClipboardCheck, Loader2, SearchX, XCircle } from "lucide-react";
 import { SectionCard } from "@/components/payroll/kit/parts";
 import {
   AlertDialog,
@@ -28,10 +17,8 @@ import { CompensationDetailPanel, compDetailOf } from "@/components/compensation
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/hooks/use-toast";
 import {
-  CLAIM_KINDS,
   useDecidePlacement,
   useWithdrawCompensationClaim,
-  type ClaimKind,
   type ClaimsListParams,
   type ClaimsSummary,
   type CompensationClaim,
@@ -44,49 +31,67 @@ import {
   PersonCell,
   SearchFilter,
   SelectFilter,
-  StatRow,
-  StatTile,
   StatusChip,
   type DataColumn,
-  type TileTone,
 } from "@/pages/hr/outpass-visitors/kit";
-import { dateLong, dateShort, errorMessage, fmtShifts } from "../logic";
+import { dateLong, dateShort, errorMessage, fmtShifts, monthYearFromUrl } from "../logic";
 import { Notice, useSingleFlight } from "../ui";
 import { useClaimRight } from "../visible";
 import { ClaimDrawer } from "./ClaimDrawer";
 import {
-  CLAIM_STATUS_FILTER,
-  KIND_LABEL,
+  APPLIED_STATUS_OPTIONS,
   KIND_OPTIONS,
   RAISED_BY_OPTIONS,
-  STATUS_TONE,
   claimAmountText,
   claimDateDetail,
-  claimStatusText,
-  decisionLine,
+  kindFromSelect,
+  kindParamOf,
+  kindSelectValue,
   kindText,
-  raisedByText,
+  monthOf,
+  redeemedText,
+  requestState,
+  statusParamOf,
+  submittedText,
+  submittedWhen,
+  type ClaimsView,
 } from "./claims-logic";
 import { EmployeeChip, MonthFilter, OrgFilters } from "./LeaveFilters";
-import { idOf, monthChoice, monthChoiceLabel, pageOf, useLeaveUrl, type LeaveUrl } from "./leave-url";
+import { idOf, monthChoice, monthChoiceLabel, pageOf, useLeaveUrl, type LeaveUrl, type MonthChoice } from "./leave-url";
 import {
   canChooseDateFor,
   claimSource,
   hrMayApprovePlacement,
   hrMayRejectPlacement,
   placedDayLine,
-  placementChip,
+  placementRequestsLink,
 } from "./place-comp-logic";
 import { PlaceCompDialog, type PlaceCompTarget } from "./PlaceCompDialog";
 
 export const CLAIMS_PAGE_SIZE = 25;
 
-/** What the Claims section asks the server for, from its filters in the address. */
-export function claimsParamsOf(lu: LeaveUrl, today: string): ClaimsListParams {
-  const month = monthChoice(lu.hmonth, lu.hyear, today);
+/**
+ * The month Applied and Redeemed show: the one chosen in their filter (or every month), else the month of the day picked on
+ * Available (hdate), else the month its strip shows, else this month. So a day looked at on Available is the month its
+ * requests open on.
+ */
+export function claimsMonthOf(lu: LeaveUrl, today: string): MonthChoice {
+  if (lu.hmonth) return monthChoice(lu.hmonth, lu.hyear, today);
+  const picked = monthOf(lu.hdate);
+  if (picked) return { all: false, month: picked.month, year: picked.year };
+  if (lu.rmonth) {
+    const strip = monthYearFromUrl(lu.rmonth, lu.ryear, today);
+    return { all: false, month: strip.month, year: strip.year };
+  }
+  return monthChoice("", "", today);
+}
+
+/** What Applied (or Redeemed) asks the server for, from the filters in the address. */
+export function claimsParamsOf(lu: LeaveUrl, today: string, view: ClaimsView = "applied"): ClaimsListParams {
+  const month = claimsMonthOf(lu, today);
   return {
-    kind: lu.hkind || undefined,
-    status: lu.hstatus === "all" || lu.hstatus === "" ? undefined : lu.hstatus,
+    kind: kindParamOf(lu.hkind),
+    status: statusParamOf(view, lu.hstatus),
     ...(month.all ? { anyMonth: true } : { month: month.month, year: month.year }),
     employeeId: idOf(lu.hemp),
     departmentId: idOf(lu.hdept),
@@ -98,30 +103,9 @@ export function claimsParamsOf(lu: LeaveUrl, today: string): ClaimsListParams {
   };
 }
 
-const KIND_ICON: Record<ClaimKind, typeof Sun> = {
-  holiday_work: Sun,
-  ot_allowance: Clock3,
-  ot_shift: Timer,
-  birthday: Cake,
-  use_balance: PiggyBank,
-};
-
 /**
- * The kind tiles' own short labels: the full kind names ("OT shift credit (Type 2)") do not fit five narrow tiles, so each
- * tile says it in a word or two (the tooltip and the table keep the full name).
- */
-export const KIND_TILE_LABEL: Record<ClaimKind, string> = {
-  holiday_work: "Sunday work",
-  ot_allowance: "Allowance",
-  ot_shift: "OT credit",
-  birthday: "Birthday",
-  use_balance: "Day off",
-};
-
-/**
- * The hint of the "Waiting for HOD" tile. When days off wait too, the credits waiting to go in and the days off waiting to
- * come out, both with two decimals: "1.00 in · 0.50 out", or "none in · 0.50 out" when only days off wait. With no day
- * off waiting: "1.75 shifts to add". An older backend sends only the one total: "2 shifts".
+ * What waits, in a few words: the credits waiting to go in and the days off waiting to come out, "1.00 in · 0.50 out", or
+ * "1.75 shifts to add" with no day off waiting; an older backend: "2 shifts".
  */
 export function pendingHint(summary: ClaimsSummary | undefined): string {
   if (!summary) return "0 shifts";
@@ -132,24 +116,37 @@ export function pendingHint(summary: ClaimsSummary | undefined): string {
   return `${credit > 0 ? credit.toFixed(2) : "none"} in · ${use.toFixed(2)} out`;
 }
 
-const KIND_TONE: Record<ClaimKind, TileTone> = {
-  holiday_work: "amber",
-  ot_allowance: "indigo",
-  ot_shift: "indigo",
-  birthday: "rose",
-  use_balance: "teal",
+const VIEW_TEXT: Record<
+  ClaimsView,
+  { title: string; description: string; caption: string; empty: string; hint: string }
+> = {
+  applied: {
+    title: "Applied",
+    description:
+      "Every request sent and not given yet, from the employees' apps and from HR: who sent it and when, and where it waits (the Department Head, then HR), or why it was rejected. It reads itself again every 30 seconds.",
+    caption: "Compensation requests applied",
+    empty: "No request waiting or rejected",
+    hint: "Requests are filed under the day worked. Change the month or a filter; what can still be claimed is under Available, what was approved under Redeemed.",
+  },
+  redeemed: {
+    title: "Redeemed",
+    description:
+      "Every request approved: the day off it gave (or the credit it added to the balance), who sent it, and who approved it and when. It reads itself again every 30 seconds.",
+    caption: "Compensation requests redeemed",
+    empty: "No request approved",
+    hint: "Requests are filed under the day worked. Change the month or a filter; what still waits is under Applied.",
+  },
 };
 
 /**
- * Claims: every claim of every kind (Sunday / holiday work, OT allowance, OT shift credit, birthday credit, use of the
- * balance), whoever raised it, with where it stands in the Department Head's approval. Filtered by month (or every month),
- * kind, status, who raised it, department, branch and the employee's name or code; the tiles count them by status and by
- * kind (a click filters). A row opens its drawer: the approval trail, what the claim is based on, and what it put on the
- * balance (with links to Credits and the employee's balance). A claim still waiting can be withdrawn. An approved credit
- * with some still to place offers Choose date (the calendar, PlaceCompDialog); a date HR chose shows its stage and day off,
- * and HR approves or rejects it here once the Department Head has approved it.
+ * Applied or Redeemed (owner 2026-12-02): the Sunday / holiday work requests (or another kind, with the Kind filter) of a
+ * month, whoever sent them. Applied: waiting for the Department Head (named), waiting for HR (after the head's approval;
+ * HR approves or rejects it here or in Requests), or rejected with the remark; a waiting one can be withdrawn. Redeemed:
+ * approved, with the day off it gave and every approval with its time; an approved older credit with some still to place
+ * offers Choose date. A row opens its drawer with the request's complete details.
  */
 export function ClaimsPart({
+  view,
   query,
   canWithdraw,
   pausedReason,
@@ -157,6 +154,7 @@ export function ClaimsPart({
   warnings,
   onDismissWarnings,
 }: {
+  view: ClaimsView;
   query: ReturnType<typeof useCompensationClaims>;
   canWithdraw: boolean;
   pausedReason: string;
@@ -176,23 +174,20 @@ export function ClaimsPart({
   const decide = useDecidePlacement();
   const { reason: rightProblem } = useClaimRight();
   const once = useSingleFlight();
-  const month = monthChoice(lu.hmonth, lu.hyear, today);
+  const month = claimsMonthOf(lu, today);
   const rows = useMemo(() => query.data?.items ?? [], [query.data]);
-  const summary = query.data?.summary;
   const openId = idOf(lu.hclaim) ?? null;
   const open = openId === null ? null : (rows.find((r) => r.id === openId) ?? null);
   const employeeName = idOf(lu.hemp) ? (rows.find((r) => r.employeeId === idOf(lu.hemp))?.employeeName ?? null) : null;
+  const words = VIEW_TEXT[view];
+  // the kind is named on a row only when the list is not just Sunday / holiday work
+  const showKind = kindParamOf(lu.hkind) !== "holiday_work";
 
   const filter = (patch: Partial<LeaveUrl>) => setLu({ ...patch, hpage: "", hclaim: "" });
-  const filtersOn = [
-    lu.hkind,
-    lu.hstatus === "all" ? "" : lu.hstatus,
-    lu.hraised,
-    lu.hdept,
-    lu.hbranch,
-    lu.hq,
-    lu.hemp,
-  ].filter((v) => v !== "").length;
+  const statusOn = view === "applied" && (lu.hstatus === "pending" || lu.hstatus === "rejected");
+  const filtersOn = [lu.hkind, statusOn ? lu.hstatus : "", lu.hraised, lu.hdept, lu.hbranch, lu.hq, lu.hemp].filter(
+    (v) => v !== "",
+  ).length;
 
   const confirmWithdraw = async () => {
     if (!withdrawing) return;
@@ -225,186 +220,180 @@ export function ClaimsPart({
       }
     });
 
-  const columns = useMemo<DataColumn<CompensationClaim>[]>(
-    () => [
-      {
-        key: "employee",
-        header: "Employee",
-        cell: (c) => <PersonCell name={c.employeeName} code={c.employeeCode} sub={c.department} size={28} />,
-        text: (c) => `${c.employeeName} (${c.employeeCode})`,
-        minWidth: 180,
-        truncate: false,
-      },
-      {
-        key: "kind",
-        header: "Kind",
-        cell: (c) => (
+  const columns = useMemo<DataColumn<CompensationClaim>[]>(() => {
+    const employee: DataColumn<CompensationClaim> = {
+      key: "employee",
+      header: "Employee",
+      cell: (c) => <PersonCell name={c.employeeName} code={c.employeeCode} sub={c.department} size={28} />,
+      text: (c) => `${c.employeeName} (${c.employeeCode})`,
+      minWidth: 180,
+      truncate: false,
+    };
+    const date: DataColumn<CompensationClaim> = {
+      key: "date",
+      header: "Worked on",
+      cell: (c) => (
+        <div className="leading-tight">
+          <p className="font-semibold text-slate-900">{dateShort(c.workDate)}</p>
+          <p className="text-[11px] text-slate-500">
+            {showKind ? `${kindText(c)} · ` : ""}
+            {claimDateDetail(c)}
+          </p>
+        </div>
+      ),
+      text: (c) => `${dateLong(c.workDate)} · ${showKind ? `${kindText(c)} · ` : ""}${claimDateDetail(c)}`,
+      minWidth: 140,
+      maxWidth: 240,
+    };
+    const value: DataColumn<CompensationClaim> = {
+      key: "amount",
+      header: view === "applied" ? "Asked for" : "Redeemed as",
+      truncate: false,
+      minWidth: 150,
+      cell: (c) => {
+        const dayOff = placedDayLine(c);
+        return view === "applied" ? (
           <div className="leading-tight">
-            <p className="font-medium text-slate-900">{kindText(c)}</p>
-            <p className="text-[11px] text-slate-500">Raised by {raisedByText(c)}</p>
+            <p className="font-semibold text-slate-900">{claimAmountText(c)}</p>
+            <p className="text-[11px] text-slate-600" data-testid={`claim-dayoff-${c.id}`}>
+              {dayOff ?? (c.kind === "use_balance" ? `Day off on ${dateShort(c.workDate)}` : "To the balance")}
+            </p>
           </div>
-        ),
-        text: (c) => `${kindText(c)} · raised by ${raisedByText(c)}`,
-        minWidth: 170,
-      },
-      {
-        key: "date",
-        header: "Date",
-        cell: (c) => (
+        ) : (
           <div className="leading-tight">
-            <p className="font-semibold text-slate-900">{dateShort(c.workDate)}</p>
-            <p className="text-[11px] text-slate-500">{claimDateDetail(c)}</p>
+            <p className="font-semibold text-slate-900">{claimAmountText(c)}</p>
+            <p className="text-[11px] text-slate-600" data-testid={`claim-redeemed-${c.id}`}>
+              {redeemedText(c)}
+            </p>
           </div>
-        ),
-        text: (c) => `${dateLong(c.workDate)} · ${claimDateDetail(c)}`,
-        minWidth: 150,
-        maxWidth: 260,
+        );
       },
-      {
-        key: "amount",
-        header: "Claimed",
-        cell: (c) => <span className="font-semibold text-slate-900">{claimAmountText(c)}</span>,
-        minWidth: 100,
-      },
-      {
-        key: "status",
-        header: "Approval",
-        truncate: false,
-        minWidth: 170,
-        cell: (c) => {
-          const decided = decisionLine(c);
-          const stage = placementChip(c);
-          const dayOff = placedDayLine(c);
-          return (
-            <div className="flex flex-col items-start gap-0.5">
-              <StatusChip
-                tone={stage && c.stage === "hr" ? "amber" : (STATUS_TONE[c.status] ?? "slate")}
-                title={stage?.title}
-                testId={`claim-status-${c.id}`}
+    };
+    const submitted: DataColumn<CompensationClaim> = {
+      key: "submitted",
+      header: "Submitted",
+      truncate: false,
+      minWidth: 160,
+      hideOnPhone: true,
+      cell: (c) => (
+        <div className="leading-tight" data-testid={`claim-submitted-${c.id}`}>
+          <p className="text-slate-800">{submittedText(c)}</p>
+          {submittedWhen(c) && <p className="text-[11px] text-slate-500">{submittedWhen(c)}</p>}
+        </div>
+      ),
+      text: (c) => `${submittedText(c)}${submittedWhen(c) ? `, ${submittedWhen(c)}` : ""}`,
+    };
+    const status: DataColumn<CompensationClaim> = {
+      key: "status",
+      header: view === "applied" ? "Status" : "Approved by",
+      truncate: false,
+      minWidth: 190,
+      cell: (c) => {
+        const state = requestState(c);
+        return (
+          <div className="flex flex-col items-start gap-0.5">
+            <StatusChip tone={state.tone} testId={`claim-status-${c.id}`}>
+              {state.text}
+            </StatusChip>
+            {state.lines.map((line, i) => (
+              <span
+                key={line}
+                className="whitespace-normal text-[11px] leading-snug text-slate-600"
+                data-testid={i === 0 ? `claim-stage-${c.id}` : undefined}
               >
-                {stage?.text ?? claimStatusText(c)}
-              </StatusChip>
-              {stage?.done && (
-                <span className="text-[11px] text-slate-500" data-testid={`claim-stage-${c.id}`}>
-                  {stage.done}
-                </span>
-              )}
-              {dayOff && (
-                <span className="text-[11px] font-medium text-slate-700" data-testid={`claim-dayoff-${c.id}`}>
-                  {dayOff}
-                </span>
-              )}
-              {c.hrStep && c.status === "pending" ? null : c.status === "pending" ? (
-                <span className="text-[11px] text-slate-500" data-testid={`claim-hod-${c.id}`}>
-                  {c.hodName ? `HOD: ${c.hodName}` : "No Department Head assigned"}
-                </span>
-              ) : (
-                decided && (
-                  <span className="text-[11px] text-slate-500" data-testid={`claim-decision-${c.id}`}>
-                    {decided}
-                  </span>
-                )
-              )}
-            </div>
-          );
-        },
+                {line}
+              </span>
+            ))}
+            {c.status === "pending" && c.stage === "hr" && !hrMayApprovePlacement(c) && c.hrStep && (
+              <Link
+                href={placementRequestsLink(c.id)}
+                className="text-[11px] font-semibold text-indigo-700 underline-offset-2 hover:underline"
+                data-testid={`claim-decide-link-${c.id}`}
+              >
+                Decide it in Requests
+              </Link>
+            )}
+          </div>
+        );
       },
-      {
-        key: "actions",
-        header: <span className="sr-only">Actions</span>,
-        align: "right",
-        truncate: false,
-        cell: (c) => (
-          <div className="flex justify-end gap-2">
+    };
+    const actions: DataColumn<CompensationClaim> = {
+      key: "actions",
+      header: <span className="sr-only">Actions</span>,
+      align: "right",
+      truncate: false,
+      cell: (c) => (
+        <div className="flex justify-end gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="h-11 sm:h-8"
+            aria-label={`Details of the request of ${c.employeeName} for ${dateShort(c.workDate)}`}
+            onClick={() => setLu({ hclaim: String(c.id) })}
+            data-view-safe=""
+            data-testid={`claim-view-${c.id}`}
+          >
+            Details
+          </Button>
+          {canChooseDateFor(c) && (
             <Button
               type="button"
               size="sm"
-              variant="ghost"
+              variant="outline"
               className="h-11 sm:h-8"
-              aria-label={`Details of the claim of ${c.employeeName} for ${dateShort(c.workDate)}`}
-              onClick={() => setLu({ hclaim: String(c.id) })}
-              data-view-safe=""
-              data-testid={`claim-view-${c.id}`}
+              disabled={!canWithdraw || !!rightProblem}
+              aria-label={`Choose a day off for ${c.employeeName} from this credit`}
+              title={
+                !canWithdraw
+                  ? pausedReason
+                  : (rightProblem ??
+                    `Choose date: place the ${fmtShifts(c.leftToPlace ?? 0)} left of this credit on a day off for ${c.employeeName} and send it to the Department Head, then HR`)
+              }
+              onClick={() =>
+                setPlacing({
+                  employeeId: c.employeeId,
+                  employeeName: c.employeeName,
+                  employeeCode: c.employeeCode,
+                  source: claimSource(c.id),
+                })
+              }
+              data-testid={`claim-place-${c.id}`}
             >
-              Details
+              Choose date
             </Button>
-            {canChooseDateFor(c) && (
+          )}
+          {hrMayApprovePlacement(c) || hrMayRejectPlacement(c) ? (
+            <PlacementDecision claim={c} onReject={setRejecting} onRejectOpen={() => setRejectError(null)} />
+          ) : (
+            c.status === "pending" && (
               <Button
                 type="button"
                 size="sm"
                 variant="outline"
                 className="h-11 sm:h-8"
-                disabled={!canWithdraw || !!rightProblem}
-                aria-label={`Choose a day off for ${c.employeeName} from this credit`}
-                title={
-                  !canWithdraw
-                    ? pausedReason
-                    : (rightProblem ??
-                      `Choose date: place the ${fmtShifts(c.leftToPlace ?? 0)} left of this credit on a day off for ${c.employeeName} and send it to the Department Head, then HR`)
-                }
-                onClick={() =>
-                  setPlacing({
-                    employeeId: c.employeeId,
-                    employeeName: c.employeeName,
-                    employeeCode: c.employeeCode,
-                    source: claimSource(c.id),
-                  })
-                }
-                data-testid={`claim-place-${c.id}`}
+                disabled={!canWithdraw}
+                aria-label={`Withdraw the request of ${c.employeeName} for ${dateShort(c.workDate)}`}
+                title={canWithdraw ? "Withdraw and remove this request from the approval queue" : pausedReason}
+                onClick={() => setWithdrawing(c)}
+                data-testid={`claim-withdraw-${c.id}`}
               >
-                Choose date
+                Withdraw
               </Button>
-            )}
-            {hrMayApprovePlacement(c) || hrMayRejectPlacement(c) ? (
-              <PlacementDecision claim={c} onReject={setRejecting} onRejectOpen={() => setRejectError(null)} />
-            ) : (
-              c.status === "pending" && (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  className="h-11 sm:h-8"
-                  disabled={!canWithdraw}
-                  aria-label={`Withdraw the claim of ${c.employeeName} for ${dateShort(c.workDate)}`}
-                  title={canWithdraw ? "Withdraw and remove this claim from the Department Head's queue" : pausedReason}
-                  onClick={() => setWithdrawing(c)}
-                  data-testid={`claim-withdraw-${c.id}`}
-                >
-                  Withdraw
-                </Button>
-              )
-            )}
-          </div>
-        ),
-      },
-    ],
-    [canWithdraw, pausedReason, setLu, rightProblem],
-  );
-
-  // three tiles side by side on a tablet, two on a phone: the label and the hint wrap instead of being cut off
-  const statusTile = (status: "pending" | "approved" | "rejected", label: string, hint: string, icon: typeof Sun) => (
-    <StatTile
-      label={label}
-      wrapLabel
-      value={summary?.byStatus[status] ?? 0}
-      hint={hint}
-      wrapHint
-      icon={icon}
-      tone={STATUS_TONE[status]}
-      loading={query.isLoading}
-      onClick={() => filter({ hstatus: lu.hstatus === status ? "all" : status })}
-      active={lu.hstatus === status}
-      title={`Show only the claims that are ${label.toLowerCase()}`}
-      testId={`claim-kpi-${status}`}
-    />
-  );
+            )
+          )}
+        </div>
+      ),
+    };
+    return [employee, date, value, submitted, status, actions];
+  }, [canWithdraw, pausedReason, setLu, rightProblem, showKind, view]);
 
   return (
     <SectionCard
-      testId="claim-list"
-      icon={ClipboardCheck}
-      title="Claims"
-      description="Every compensation claim, from the employees' apps and from HR, with where it stands in the Department Head's approval and what it put on the balance."
+      testId={view === "applied" ? "claim-list" : "redeemed-list"}
+      icon={view === "applied" ? ClipboardCheck : CalendarCheck2}
+      title={words.title}
+      description={words.description}
       bodyClassName="space-y-3"
     >
       {warnings.length > 0 && (
@@ -426,37 +415,39 @@ export function ClaimsPart({
         </Notice>
       )}
 
-      <FilterBar label="Claim filters" testId="claim-filters" sticky={false}>
+      <FilterBar label={`${words.title} filters`} testId="claim-filters" sticky={false}>
         <MonthFilter
           value={month}
           today={today}
           allowAll
           onChange={(m, y) => filter({ hmonth: m, hyear: y })}
-          label="Month of the claim"
+          label="Month of the day worked"
           testId="claim-month"
         />
         <SelectFilter
           label="Kind"
-          value={lu.hkind}
-          onChange={(v) => filter({ hkind: v })}
+          value={kindSelectValue(lu.hkind)}
+          onChange={(v) => filter({ hkind: kindFromSelect(v) })}
           options={KIND_OPTIONS}
           allLabel="Every kind"
           testId="claim-kind"
         />
+        {view === "applied" && (
+          <SelectFilter
+            label="Status"
+            value={statusOn ? lu.hstatus : ""}
+            onChange={(v) => filter({ hstatus: v === "" ? "all" : v })}
+            options={APPLIED_STATUS_OPTIONS}
+            allLabel="Waiting or rejected"
+            testId="claim-status"
+          />
+        )}
         <SelectFilter
-          label="Status"
-          value={lu.hstatus === "all" ? "" : lu.hstatus}
-          onChange={(v) => filter({ hstatus: v === "" ? "all" : v })}
-          options={CLAIM_STATUS_FILTER}
-          allLabel="Every status"
-          testId="claim-status"
-        />
-        <SelectFilter
-          label="Raised by"
+          label="Submitted by"
           value={lu.hraised}
           onChange={(v) => filter({ hraised: v })}
           options={RAISED_BY_OPTIONS}
-          allLabel="Raised by anyone"
+          allLabel="Submitted by anyone"
           testId="claim-raised"
         />
         <OrgFilters
@@ -470,7 +461,7 @@ export function ClaimsPart({
           value={lu.hq}
           onChange={(v) => filter({ hq: v })}
           placeholder="Name or code"
-          label="Search the claims by name or code"
+          label={`Search ${words.title} by name or code`}
           testId="claim-search"
         />
         {lu.hemp && <EmployeeChip name={employeeName} onClear={() => filter({ hemp: "" })} testId="claim-employee" />}
@@ -481,53 +472,24 @@ export function ClaimsPart({
         />
       </FilterBar>
 
-      <StatRow columns={3} testId="claim-kpis">
-        {statusTile("pending", "Waiting for HOD", pendingHint(summary), UserCheck)}
-        {statusTile(
-          "approved",
-          "Approved",
-          `${fmtShifts(summary?.creditedShifts ?? summary?.approvedShifts ?? 0)} shifts credited`,
-          ClipboardCheck,
-        )}
-        {statusTile("rejected", "Rejected", "nothing credited", XCircle)}
-      </StatRow>
-      {/* five tiles in a row only from 1280 px (with the sidebar they are too narrow before); short labels that wrap */}
-      <StatRow columns={5} className="lg:grid-cols-3 xl:grid-cols-5" testId="claim-kinds">
-        {CLAIM_KINDS.map((kind) => (
-          <StatTile
-            key={kind}
-            label={KIND_TILE_LABEL[kind]}
-            wrapLabel
-            value={summary?.byKind[kind] ?? 0}
-            icon={KIND_ICON[kind]}
-            tone={KIND_TONE[kind]}
-            loading={query.isLoading}
-            onClick={() => filter({ hkind: lu.hkind === kind ? "" : kind })}
-            active={lu.hkind === kind}
-            title={`Show only: ${KIND_LABEL[kind]}`}
-            testId={`claim-kpi-kind-${kind}`}
-          />
-        ))}
-      </StatRow>
-
       <DataTable
         columns={columns}
         rows={rows}
         rowKey={(c) => c.id}
         onRowClick={(c) => setLu({ hclaim: String(c.id) })}
-        rowLabel={(c) => `Open the claim of ${c.employeeName}, ${kindText(c)}, ${dateShort(c.workDate)}`}
+        rowLabel={(c) => `Open the request of ${c.employeeName}, ${kindText(c)}, ${dateShort(c.workDate)}`}
         selectedKey={openId}
         loading={query.isLoading}
         error={
           query.isError && !query.data
-            ? `Could not load the claims. ${errorMessage(query.error, "Check the connection and try again.")}`
+            ? `Could not load the requests. ${errorMessage(query.error, "Check the connection and try again.")}`
             : null
         }
         onRetry={() => void query.refetch()}
         empty={{
           icon: SearchX,
-          title: filtersOn > 0 ? "No claim matches these filters" : `No claim for ${monthChoiceLabel(month)}`,
-          hint: "Claims are filed under their date (the work, the OT, the birthday or the day off). Change the month or a filter, or raise one in the Raise a claim tab.",
+          title: filtersOn > 0 ? "No request matches these filters" : `${words.empty} for ${monthChoiceLabel(month)}`,
+          hint: words.hint,
         }}
         pagination={{
           page: pageOf(lu.hpage),
@@ -535,7 +497,7 @@ export function ClaimsPart({
           total: query.data?.total ?? 0,
           onPageChange: (p) => setLu({ hpage: p > 1 ? String(p) : "" }),
         }}
-        caption="Compensation claims"
+        caption={words.caption}
         testId="claims-table"
       />
 
@@ -594,7 +556,7 @@ export function ClaimsPart({
             <AlertDialogTitle>Withdraw this claim?</AlertDialogTitle>
             <AlertDialogDescription>
               {withdrawing
-                ? `${withdrawing.employeeName}, ${kindText(withdrawing)}, ${dateShort(withdrawing.workDate)}, ${claimAmountText(withdrawing)}. The claim leaves the Department Head's queue and nothing is credited. It can be raised again later.`
+                ? `${withdrawing.employeeName}, ${kindText(withdrawing)}, ${dateShort(withdrawing.workDate)}, ${claimAmountText(withdrawing)}. The request leaves the approval queue and nothing is credited. It can be raised again later.`
                 : ""}
             </AlertDialogDescription>
           </AlertDialogHeader>

@@ -4,6 +4,7 @@ import type {
   CreateWindowBody,
   HolidayWorkClaim,
   HolidayWorkEligibleEmployee,
+  HolidayWorkEligibleResponse,
   RaiseHolidayWorkBody,
   ShiftsValue,
 } from "@/lib/api-client/custom-hooks";
@@ -191,13 +192,56 @@ export function checkClaim(selection: ClaimSelection, reason: string, canRaise: 
   return { ok: first === null, first, missingShifts: missing, reasonProblem };
 }
 
-export function claimPayload(workDate: string, selection: ClaimSelection, reason: string): RaiseHolidayWorkBody {
+/**
+ * The raise request. On a system-value day (`system`, from 1 Oct 2026) no shifts are sent: the server takes each employee's
+ * system value (another value would be refused). Otherwise each employee's chosen shifts.
+ */
+export function claimPayload(
+  workDate: string,
+  selection: ClaimSelection,
+  reason: string,
+  system = false,
+): RaiseHolidayWorkBody {
   return {
     workDate,
     reason: reason.trim(),
-    items: Object.entries(selection).map(([id, shifts]) => ({ employeeId: Number(id), shifts: shifts as ShiftsValue })),
+    items: Object.entries(selection).map(([id, shifts]) =>
+      system ? { employeeId: Number(id) } : { employeeId: Number(id), shifts: shifts as ShiftsValue },
+    ),
   };
 }
+
+// ── The system value (owner 2026-12-02) ──────────────────────────────────────
+
+/** Is the day valued by the system (a Sunday / holiday / off Saturday from 1 Oct 2026)? Only on the server's word. */
+export const isSystemDay = (data: Pick<HolidayWorkEligibleResponse, "systemValue"> | null | undefined): boolean =>
+  data?.systemValue === true;
+
+/** An employee's system value as one of the four amounts, or null (less than a quarter shift, or not sent). */
+export function systemValueOf(p: Pick<HolidayWorkEligibleEmployee, "suggestedShifts">): ShiftsValue | null {
+  const value = p.suggestedShifts;
+  return isShiftsValue(value) ? value : null;
+}
+
+/** Can this employee be ticked? On a system-value day only with a value of at least a quarter shift. */
+export const canTick = (
+  p: Pick<HolidayWorkEligibleEmployee, "eligible" | "suggestedShifts">,
+  system: boolean,
+): boolean => p.eligible && (!system || systemValueOf(p) !== null);
+
+/** The line under a system value: what the attendance gave the day ("By the attendance: 1.12 shifts, in quarters"). */
+export function systemValueNote(p: Pick<HolidayWorkEligibleEmployee, "shiftsEarned">): string {
+  return p.shiftsEarned !== null && p.shiftsEarned !== undefined
+    ? `From the punches: the attendance gives the day ${fmtShifts(p.shiftsEarned)} ${p.shiftsEarned === 1 ? "shift" : "shifts"} (in quarters, at most 1.00)`
+    : "From the day's punches (in quarters, at most 1.00)";
+}
+
+/** Why a system-value employee cannot be claimed for when the server gave no reason. */
+export const BELOW_QUARTER = "Less than a quarter shift by the attendance, so there is no compensation to claim.";
+
+/** The plain words when the server refused the values sent (code "system_value"): the list is read again. */
+export const SYSTEM_VALUE_REFUSED =
+  "Only the system value (worked out from the day's punches) can be claimed for this day. The list was read again with each employee's value: check it and send again. Nothing was raised.";
 
 /** "9:00 - 17:30 (8 h 30 min, 4 punches)": what the employee's punches on the day say. */
 export function punchSummary(

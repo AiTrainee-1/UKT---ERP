@@ -1387,6 +1387,18 @@ class Bonus(models.Model):
 #      Full vs Half that day (see attendance_final.py's compensation-day
 #      exemption) -a compensation day never auto-grants Full Day.
 
+
+class OvertimeRecordManager(models.Manager):
+    """OvertimeRecord.objects: the OT rows only. A worked Sunday / holiday / off Saturday (ot_type "off_day", owner brief
+    2026-12-02, off_day_work.py) is NOT overtime: it rides on this table only so the employee apps can claim it through
+    their Type 2 screens (source "overtime:<id>"). Every OT reader (the HR OT lists, payroll, the reports, the MD
+    analytics, detection itself) keeps using `objects` and never sees those rows; the few places that serve them use
+    OvertimeRecord.all_objects. Forward relations (claim.overtime_record) use the base manager and always resolve."""
+
+    def get_queryset(self):
+        return super().get_queryset().exclude(ot_type="off_day")
+
+
 class OvertimeRecord(models.Model):
     STATUS_DETECTED = "detected"
     STATUS_ANNOUNCED = "announced"
@@ -1428,8 +1440,14 @@ class OvertimeRecord(models.Model):
     OT_TYPE_LEGACY = "legacy"
     OT_TYPE_ALLOWANCE = "allowance"
     OT_TYPE_SHIFT = "shift"
+    # A worked Sunday / declared holiday / off Saturday of a staff employee (owner brief 2026-12-02, off_day_work.py): NOT
+    # overtime. One row per worked off day, valued by the engine (the day's shifts_earned in quarters, at most 1.00:
+    # suggested_shifts), claimed as Sunday / holiday work compensation (a holiday_work claim naming this row) through the
+    # apps' Type 2 screens. Hidden from OvertimeRecord.objects (OvertimeRecordManager); read with all_objects.
+    OT_TYPE_OFF_DAY = "off_day"
     OT_TYPE_CHOICES = [
         (OT_TYPE_LEGACY, "Legacy"), (OT_TYPE_ALLOWANCE, "Next-day allowance"), (OT_TYPE_SHIFT, "Shift-based"),
+        (OT_TYPE_OFF_DAY, "Sunday / holiday work"),
     ]
     ot_type = models.CharField(max_length=10, choices=OT_TYPE_CHOICES, default=OT_TYPE_LEGACY, db_default=OT_TYPE_LEGACY, db_column="ot_type")
     # Type 1: the minutes the rule table granted for the next morning.
@@ -1440,6 +1458,10 @@ class OvertimeRecord(models.Model):
     shifts = models.DecimalField(max_digits=3, decimal_places=2, null=True, blank=True, db_column="shifts")
     # Type 2: the date the compensation is granted for (same month as `date`): the day off for relaxation.
     claim_date = models.DateField(null=True, blank=True, db_column="claim_date")
+
+    # the OT rows only (no off_day row: see OvertimeRecordManager); all_objects = every row
+    objects = OvertimeRecordManager()
+    all_objects = models.Manager()
 
     class Meta:
         db_table = "overtime_records"
@@ -1575,6 +1597,14 @@ class CompensationConfig(models.Model):
     # See ot_claims_apply_on().
     ot_claims_from = models.DateField(
         default=date(2026, 10, 1), db_default=date(2026, 10, 1), db_column="ot_claims_from"
+    )
+    # ── Sunday / holiday work valued by the system (owner brief 2026-12-02, migration 0211, off_day_work.py) ─────────
+    # From this day a worked Sunday / declared holiday / off Saturday is valued by the engine (the day's shifts in quarters,
+    # at most 1.00), claimed only for that value through the Type 2 screens and decided by the Department Head THEN HR;
+    # days before it keep the earlier holiday-work rules (a value chosen 0.25 .. 1.00, the Department Head alone).
+    # compensation_rules.AUTO_COMPENSATION_END (1 Oct 2026) by default.
+    off_day_claims_from = models.DateField(
+        default=date(2026, 10, 1), db_default=date(2026, 10, 1), db_column="off_day_claims_from"
     )
     # ── Compensation expiry / claim window (owner brief 2026-12-01, migration 0205, comp_window.py) ────────────────
     # Compensation EARNED on day E can only be requested (and used) inside its window; what is not requested by the window

@@ -79,6 +79,9 @@ function DialogBody({ row, mode, onClose }: { row: BirthdayRow; mode: BirthdayCo
   const query = useBirthdayCompensation(row.employeeId, year);
   const ent = query.data;
   const monthLabel = ent?.month?.label ?? "the birthday month";
+  // the request deadline (2026-12-02: the 8th of the next month; the days placed stay in the birthday month)
+  const deadline =
+    ent?.claimBy ?? ent?.lapsesOn ?? row.birthdayCompensation?.claimBy ?? row.birthdayCompensation?.lapsesOn ?? null;
   const placing = mode === "place";
 
   return (
@@ -93,7 +96,9 @@ function DialogBody({ row, mode, onClose }: { row: BirthdayRow; mode: BirthdayCo
         <DialogDescription>
           <span className="font-mono">{row.employeeCode}</span> worked on their birthday, {dateLong(row.birthday)}: 1.00
           day of birthday compensation to place on working days of {monthLabel}, as a full day or a first and a second
-          half (on two different dates if you like). What is not placed by the end of the month lapses.
+          half (on two different dates if you like). Request it by{" "}
+          <span data-testid="bc-claim-by">{deadline ? dateLong(deadline) : "the 8th of the next month"}</span>
+          {deadline ? " (the 8th of the next month)" : ""}: what is not requested by then lapses.
         </DialogDescription>
       </DialogHeader>
 
@@ -191,7 +196,7 @@ function Loaded({
 
   return (
     <>
-      <Balance days={days} left={left} picked={pickedDays} lapsesOn={ent.lapsesOn ?? null} />
+      <Balance days={days} left={left} picked={pickedDays} claimBy={ent.claimBy ?? ent.lapsesOn ?? null} />
 
       {placing && !ent.canPlace && (
         <Notice accent="amber" testId="bc-cannot-place">
@@ -319,12 +324,13 @@ function Balance({
   days,
   left,
   picked,
-  lapsesOn,
+  claimBy,
 }: {
   days: { total: number; held: number; used: number; lapsed: number };
   left: number;
   picked: number;
-  lapsesOn: string | null;
+  /** The last day it can be requested (the 8th of the next month): it lapses after it. */
+  claimBy: string | null;
 }) {
   const total = days.total > 0 ? days.total : 1;
   const parts = [
@@ -362,7 +368,7 @@ function Balance({
         <span>{daysNumber(days.held)} waiting</span>
         {picked > 0 && <span className="font-semibold text-sky-700">{daysNumber(picked)} picked now</span>}
         {days.lapsed > 0 && <span className="font-semibold text-rose-700">{daysNumber(days.lapsed)} lapsed</span>}
-        {lapsesOn && <span>Lapses after {dateLong(lapsesOn)}</span>}
+        {claimBy && <span data-testid="bc-request-by">Request by {dateLong(claimBy)}</span>}
       </p>
     </div>
   );

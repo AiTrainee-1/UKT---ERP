@@ -14,9 +14,7 @@ import {
   params,
   pickOption,
   q,
-  settle,
   text,
-  typeInto,
   unmountPage,
   waitFor,
   type Call,
@@ -206,7 +204,6 @@ async function open(url: string) {
 }
 
 const button = (id: string) => must(id) as HTMLButtonElement;
-const reason = () => must("claim-reason") as HTMLTextAreaElement;
 const status = (id: string) => must(`ot-type1-use-${id}`);
 
 // From the OT claims date (2026-11-30) HR no longer claims a Type 1 allowance for the Department Head: it assigns it on a
@@ -258,7 +255,6 @@ describe("Type 1 from a server without OT claims on a chosen date", () => {
 });
 
 describe("Claim for employee needs Edit on Leave > Holiday work > Claims", () => {
-  const NEEDS = "Needs Edit on Compensation > Leave > Holiday work > Claims";
   /** An HR role that may change OT Detection (and Birthdays) but only look at the Claims sub-tab. */
   const viewClaimsOnly = () => {
     h.user.current = {
@@ -268,36 +264,15 @@ describe("Claim for employee needs Edit on Leave > Holiday work > Claims", () =>
     };
   };
 
-  it("greys out Type 2's Claim buttons, naming the right, and leaves Pay to HR's own right", async () => {
+  it("Type 2 offers no dateless Claim for employee (2026-12-02): Choose date sends the day for approval instead", async () => {
     viewClaimsOnly();
     await open(T2);
     click(must("ot2-select-E32-2026-10-09"));
-    expect(button("ot2-claim").disabled).toBe(true);
-    expect(button("ot2-claim").title).toBe(NEEDS);
-    expect(button("ot2-claim-E32-2026-10-09").disabled).toBe(true);
-    expect(button("ot2-claim-E32-2026-10-09").getAttribute("aria-label")).toBe(NEEDS);
+    expect(q("ot2-claim")).toBeNull();
+    expect(q("ot2-claim-E32-2026-10-09")).toBeNull();
+    expect(q("ot2-place-E32-2026-10-09")).not.toBeNull();
+    expect(text(q("ot-type2"))).toContain("use Choose date on the row: it is sent to the Department Head, then HR");
     expect(button("ot2-assign").disabled).toBe(false);
-    click(must("ot2-claim-E32-2026-10-09"));
-    await settle();
-    expect(q("claim-dialog")).toBeNull();
-  });
-
-  it("keeps them for a role with Edit on Claims (set on the key itself or inherited)", async () => {
-    h.user.current = {
-      role: "hr",
-      employeeId: null,
-      permissions: {
-        compensation: "view",
-        "compensation.ot": "edit",
-        "compensation.leave.holiday_work.claims": "edit",
-      },
-    };
-    await open(T2);
-    expect(button("ot2-claim-E32-2026-10-09").disabled).toBe(false);
-    unmountPage();
-    h.user.current = { role: "hr", employeeId: null, permissions: { compensation: "edit" } };
-    await open(T2);
-    expect(button("ot2-claim-E32-2026-10-09").disabled).toBe(false);
   });
 });
 
@@ -342,7 +317,9 @@ describe("Type 2 under the claim workflow", () => {
     expect(text(must("ot2-claim-state-E31-2026-10-02"))).toBe("HR decides");
     expect(text(must("ot2-credit-E31-2026-10-02"))).toBe("0.50 shifts");
     // a claimed record waits for the HOD and cannot be ticked (paid or rejected)
-    expect(text(must("ot-type2-claim-E33-2026-10-10"))).toContain("Claim pending");
+    // a Type 2 claim says whose turn it is: the Department Head, then HR (owner 2026-12-02)
+    expect(text(must("ot-type2-claim-E33-2026-10-10"))).toContain("Waiting for the Department Head");
+    expect(text(must("ot-type2-claim-E33-2026-10-10-hod"))).toContain("then HR");
     const locked = button("ot2-select-E33-2026-10-10");
     expect(locked.disabled).toBe(true);
     expect(locked.title).toMatch(/Claimed: waiting for the Department Head/);
@@ -352,25 +329,13 @@ describe("Type 2 under the claim workflow", () => {
     expect(text(q("ot-kpi-assigned"))).toContain("1 credited by claim");
   });
 
-  it("claims the credit for the employee, starting on the quarters-rule credit", async () => {
+  it("raises no dateless OT shift claim for the employee: the row offers Choose date only", async () => {
     await open(T2);
-    click(must("ot2-claim-E32-2026-10-09"));
-    await waitFor(() => !!q("claim-dialog"), "the Claim dialog");
-    expect(must("claim-shifts-E32-2026-10-09-1").getAttribute("aria-checked")).toBe("true");
-    expect(must("claim-shifts-E32-2026-10-09-1").getAttribute("aria-label")).toBe("1 shift, suggested");
-    expect(text(q("claim-row-E32-2026-10-09"))).toContain("added to the compensation balance");
-    click(must("claim-shifts-E32-2026-10-09-0.75")); // HR claims less
-    typeInto(reason(), "Night dispatch");
-    click(must("claim-submit"));
-    await waitFor(() => bodiesOf(world, "POST", CLAIMS).length === 1, "the request");
-    expect(bodiesOf(world, "POST", CLAIMS)[0]).toEqual({
-      kind: "ot_shift",
-      date: "2026-10-09",
-      reason: "Night dispatch",
-      items: [{ employeeId: 32, overtimeRecordId: 32, shifts: 0.75 }],
-    });
-    await waitFor(() => !!q("ot-type2-claim-E32-2026-10-09"), "the claim on the row");
-    expect(button("ot2-select-E32-2026-10-09").disabled).toBe(true);
+    expect(q("ot2-claim-E32-2026-10-09")).toBeNull();
+    expect(must("ot2-place-E32-2026-10-09").getAttribute("aria-label")).toContain(
+      "It is sent to the Department Head, then HR.",
+    );
+    expect(bodiesOf(world, "POST", CLAIMS)).toEqual([]);
   });
 
   it("keeps HR's Pay for a record under the claim workflow (Payment only), and both modes for an earlier one", async () => {
@@ -404,8 +369,7 @@ describe("Type 2 under the claim workflow", () => {
     click(must("ot2-select-E32-2026-10-09"));
     expect(button("ot2-assign").disabled).toBe(true);
     expect(button("ot2-assign").title).toMatch(/Payment is switched off/);
-    // claiming still works, and so does Relaxation for the earlier record
-    expect(button("ot2-claim").disabled).toBe(false);
+    // Relaxation still works for the earlier record (sent to the Department Head, then HR)
     click(must("ot2-select-E32-2026-10-09"));
     click(must("ot2-select-E31-2026-10-02"));
     expect(button("ot2-assign").disabled).toBe(false);

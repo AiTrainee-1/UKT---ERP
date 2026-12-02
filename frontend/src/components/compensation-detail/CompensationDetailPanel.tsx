@@ -50,6 +50,7 @@ import {
   type CompEarnedDay,
   type CompPunch,
   type CompRequestedDay,
+  type CompSection,
   type PunchOrigin,
 } from "./comp-detail";
 
@@ -250,13 +251,15 @@ function Trail({ detail, testId }: { detail: CompDetail; testId: string }) {
  * its times and remarks. A part with nothing to say is left out; it is read-only.
  *
  * `approvalSlot` goes at the top of the Approval part (a screen's own pipeline graphic). `compact` keeps only what the
- * request is (for a reject dialog). `hideStatus` leaves the status chip to a screen that already shows it.
+ * request is (for a reject dialog). `hideStatus` leaves the status chip to a screen that already shows it. `omit` leaves
+ * out parts a screen already shows in its own words (the Requests hub's facts and approval timeline).
  */
 export function CompensationDetailPanel({
   detail,
   approvalSlot,
   compact = false,
   hideStatus = false,
+  omit,
   className,
   testId = "comp-detail",
 }: {
@@ -264,10 +267,11 @@ export function CompensationDetailPanel({
   approvalSlot?: ReactNode;
   compact?: boolean;
   hideStatus?: boolean;
+  omit?: readonly CompSection[];
   className?: string;
   testId?: string;
 }) {
-  const sections = compSections(detail, { compact });
+  const sections = compSections(detail, { compact }).filter((s) => !omit?.includes(s));
   const has = (s: (typeof sections)[number]) => sections.includes(s);
   const TypeIcon = TYPE_ICON[detail.type] ?? CalendarCheck;
   const earnedDay = detail.evidence.earnedDay;

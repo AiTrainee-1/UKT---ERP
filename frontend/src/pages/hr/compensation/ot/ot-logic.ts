@@ -1,6 +1,7 @@
 import type {
   AllowanceStatus,
   OvertimeAssignBody,
+  OvertimeAssignResult,
   OvertimeClaim,
   OvertimeConfig,
   OvertimeMode,
@@ -15,6 +16,7 @@ import type { Tone } from "@/lib/statusTones";
 import { formatDuration } from "@/pages/hr/settings/compensation/time";
 import {
   dateShort,
+  dayMonth,
   isIsoDate,
   isShiftsValue,
   matchesText,
@@ -92,9 +94,10 @@ export function creditOf(row: CreditFacts): number | null {
   return row.suggestedShifts;
 }
 
-/** Where a record's claim is shown: the Claims list of Compensation Leave (every month of that employee), its drawer open. */
-export const claimHref = (claim: Pick<OvertimeClaim, "id">, employeeId: number): string =>
-  claimLink(claim.id, employeeId);
+/** Where a record's claim is shown: Applied (Redeemed once approved) of Compensation Leave, every month and kind of that
+ *  employee, its drawer open. */
+export const claimHref = (claim: Pick<OvertimeClaim, "id"> & { status?: string | null }, employeeId: number): string =>
+  claimLink(claim.id, employeeId, claim.status);
 
 /** "by HR" / "by the employee". */
 export const raisedByText = (claim: Pick<OvertimeClaim, "raisedByRole">): string =>
@@ -114,6 +117,14 @@ export function claimChip(claim: OvertimeClaim): ClaimChip {
   }
   if (claim.stage === "hr") {
     return { text: "Waiting for HR", tone: "warning", title: `${who}; approved by ${hod}, waiting for HR to decide.` };
+  }
+  // a Type 2 value (and a worked Sunday / holiday) goes to the Department Head, then HR (owner 2026-12-02): say whose turn
+  if (claim.kind !== "ot_allowance") {
+    return {
+      text: "Waiting for the Department Head",
+      tone: "warning",
+      title: `${who}; waiting for ${hod} to decide, then HR.`,
+    };
   }
   return { text: "Claim pending", tone: "warning", title: `${who}; waiting for ${hod} to decide.` };
 }
@@ -400,7 +411,8 @@ export type Type1State = {
 
 const TYPE1_AUTO_TITLE = {
   used: "Automatic (before 1 Oct 2026, the old rule): the employee arrived late within the allowance, so that morning is marked Compensation.",
-  not_used: "Automatic (before 1 Oct 2026, the old rule): the next working day has come and the employee did not need it.",
+  not_used:
+    "Automatic (before 1 Oct 2026, the old rule): the next working day has come and the employee did not need it.",
   pending:
     "Automatic (before 1 Oct 2026, the old rule): the employee's next working day is today or later, so it cannot be said yet whether it is used.",
 } as const;
@@ -462,7 +474,18 @@ export function type1State(row: OvertimeRow, claimsFrom: string | null): Type1St
 }
 
 export type Type2ClaimState = {
-  status: "hr" | "claimable" | "claim_pending" | "rejected" | "unclaimed" | "expired";
+  status:
+    | "hr"
+    | "claimable"
+    | "claim_pending"
+    | "rejected"
+    | "unclaimed"
+    | "expired"
+    // a Type 2 record placed on a chosen date (claimIn "choose_date", 2026-12-02)
+    | "available"
+    | "waiting_hod"
+    | "waiting_hr"
+    | "applied";
   text: string;
   tone: Tone;
   title: string;
@@ -488,6 +511,7 @@ export function type2ClaimState(row: OvertimeRow, claimsFrom: string | null): Ty
       title: "Before the claim workflow started: HR assigns it (Relaxation or Payment) or rejects it.",
     };
   }
+  if (row.claimIn === "choose_date") return chooseDateState(row);
   const claim = row.claim ?? null;
   if (claim?.status === "pending") {
     return { status: "claim_pending", text: "Claim pending", tone: "warning", title: claimChip(claim).title };
@@ -510,6 +534,54 @@ export function type2ClaimState(row: OvertimeRow, claimsFrom: string | null): Ty
     title: row.claimProblem
       ? `${row.claimProblem} HR can still pay or reject it.`
       : "It cannot be claimed (too old, below a quarter of the shift, or switched off). HR can still pay or reject it.",
+  };
+}
+
+const WAITING_KEYS = new Set(["pending", "pending_hod", "pending_hr"]);
+const APPLIED_KEYS = new Set(["placed", "approved", "used", "credited"]);
+
+/**
+ * A Type 2 record placed on a chosen date (2026-12-02, `claimIn` "choose_date": never claimed without a date): available to
+ * Choose date, waiting for the Department Head, waiting for HR, applied (both approved: the day off is in the attendance),
+ * from the record's claim, else its `claimStatus` and the server's `claimStatusLabel`. (Expired is said before this.)
+ */
+export function chooseDateState(
+  row: Pick<OvertimeRow, "claim" | "claimStatus" | "claimStatusLabel" | "claimProblem" | "stage" | "useDate">,
+): Type2ClaimState {
+  const claim = row.claim ?? null;
+  const key = row.claimStatus ?? null;
+  const label = row.claimStatusLabel ?? null;
+  if (claim?.status === "pending" || (key !== null && WAITING_KEYS.has(key))) {
+    const hr = (claim?.stage ?? row.stage) === "hr" || key === "pending_hr";
+    return {
+      status: hr ? "waiting_hr" : "waiting_hod",
+      text: hr ? "Waiting for HR" : "Waiting for the Department Head",
+      tone: "warning",
+      title:
+        label ??
+        (claim
+          ? claimChip(claim).title
+          : hr
+            ? "Approved by the Department Head, waiting for HR."
+            : "Waiting for the Department Head, then HR."),
+    };
+  }
+  if (claim?.status === "approved" || (key !== null && APPLIED_KEYS.has(key))) {
+    const day = claim?.useDate ?? row.useDate ?? null;
+    return {
+      status: "applied",
+      text: day ? `Applied on ${dayMonth(day)}` : "Applied",
+      tone: "success",
+      title: label ?? "Approved by the Department Head and HR: the day off is applied to the attendance.",
+    };
+  }
+  return {
+    status: "available",
+    text: claim?.status === "rejected" ? "Rejected · available to Choose date" : "Available to Choose date",
+    tone: "accent",
+    title:
+      row.claimProblem ??
+      "Not claimed yet: use Choose date to give the day off on a date you pick. It goes to the Department Head, then HR.",
   };
 }
 
@@ -597,7 +669,7 @@ export function assignModesFor(
 /** Why a waiting Type 2 record cannot be ticked (paid, assigned or rejected): its claim is open. Null when it can. */
 export function type2Lock(row: Pick<OvertimeRow, "claim">): string | null {
   if (row.claim?.status === "pending") {
-    return "Claimed: waiting for the Department Head. A claimed record cannot be paid or rejected.";
+    return "Claimed: waiting for the Department Head, then HR. A claimed record cannot be paid or rejected.";
   }
   if (row.claim?.status === "approved") return "Credited by an approved claim: it cannot be paid as well.";
   return null;
@@ -761,6 +833,39 @@ export function effectText(mode: OvertimeMode, row: AssignRow): string {
   return `${shiftsText(row.shifts)} × the daily rate is added to the ${monthYear(d.month, d.year)} payslip as OT pay.`;
 }
 
+/** How many records of an Assign answer were sent for approval (Relaxation, 2026-12-02) and how many decided at once. */
+export function assignCounts(result: Pick<OvertimeAssignResult, "assigned" | "sentClaims" | "sent">): {
+  sent: number;
+  assigned: number;
+} {
+  const sent = Array.isArray(result.sentClaims)
+    ? result.sentClaims.length
+    : typeof result.sent === "number"
+      ? result.sent
+      : 0;
+  return { sent, assigned: result.assigned ?? 0 };
+}
+
+const recordsText = (n: number) => `${n} ${n === 1 ? "record" : "records"}`;
+
+/**
+ * The toast after Assign: "Sent 2 records for approval" (Relaxation: the Department Head, then HR; never "Assigned"),
+ * "Assigned 2 records" (Payment), or both. The description is the server's sentence when it sends one.
+ */
+export function assignResultText(result: Pick<OvertimeAssignResult, "assigned" | "sentClaims" | "sent" | "message">): {
+  title: string;
+  description: string | null;
+} {
+  const { sent, assigned } = assignCounts(result);
+  const parts = [
+    sent > 0 ? `Sent ${recordsText(sent)} for approval` : null,
+    assigned > 0 || sent === 0 ? `Assigned ${recordsText(assigned)}` : null,
+  ].filter((p): p is string => p !== null);
+  const fallback =
+    sent > 0 ? "Each goes to the employee's Department Head, then HR. Nothing is given until HR approves it." : null;
+  return { title: parts.join("; "), description: result.message?.trim() || fallback };
+}
+
 /** The one-paragraph summary above the buttons. */
 export function assignSummary(mode: OvertimeMode, rows: AssignRow[]): string {
   const people = new Set(rows.map((r) => r.employeeId)).size;
@@ -768,7 +873,7 @@ export function assignSummary(mode: OvertimeMode, rows: AssignRow[]): string {
   const who = `${rows.length} ${rows.length === 1 ? "record" : "records"} for ${people} ${people === 1 ? "employee" : "employees"}, ${fmtShifts(total)} ${total === 1 ? "shift" : "shifts"} in all.`;
   const what =
     mode === "relaxation"
-      ? "Relaxation: each granted day's attendance is topped up by the shifts (never above 1 shift in a day), marked Compensation in attendance."
+      ? "Relaxation: each record is sent to the employee's Department Head, then HR; once HR approves it, the granted day's attendance is topped up by the shifts (never above 1 shift in a day) and marked Compensation."
       : "Payment: each record adds its shifts × the employee's daily rate to the payslip of that month as OT pay (payslips already generated are not changed).";
   return `${who} ${what}`;
 }
@@ -895,8 +1000,16 @@ export function claimRequests(kind: OtClaimKind, rows: ClaimRow[], reason: strin
 }
 
 /** The server's refusal of one request: its sentence, and the employees it names (all-or-nothing, so none was made). */
+/** What HR reads when a dateless OT shift claim is refused (2026-12-02, code use_ot_shift_claims). */
+export const USE_CHOOSE_DATE =
+  "An OT shift (Type 2) is no longer claimed without a date: use Choose date on the record to give the day off on a date you pick. It goes to the Department Head, then HR.";
+
 export function claimFailure(error: unknown): { message: string; problems: { employeeId: number; error: string }[] } {
   const problems = problemsOf(error);
+  if (error instanceof ApiError && (error.data as { code?: unknown } | null)?.code === "use_ot_shift_claims") {
+    // a list read before the change may still offer the old claim: point to Choose date in plain words
+    return { message: USE_CHOOSE_DATE, problems: [] };
+  }
   if (error instanceof ApiError) {
     const data = error.data as { error?: unknown } | null;
     const sentence = typeof data?.error === "string" && data.error.trim() ? data.error.trim() : "";

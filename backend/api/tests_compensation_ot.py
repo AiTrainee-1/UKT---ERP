@@ -1,6 +1,10 @@
 """OT detection and the HR endpoints of the Compensation overhaul: the two-type OT list, assign (relaxation / pay),
 reject, the legacy announce, the compensation balance and its redemption, and what payroll pays.
 
+Since 2026-12-02 (owner: Type 2 shift compensation needs the Department Head AND HR, whoever submits it) a relaxation is
+never applied by Assign: it is SENT as a pending claim on the claim date (the Department Head, then HR) and the day is
+given only at HR's final approval; the legacy announce never gives a Type 2 relaxation. Pay is unchanged.
+
 Run via: python manage.py test api.tests_compensation_ot -v 2
 
 Same fixtures as tests_compensation_engine: shift 08:30-17:30, March 2026 (Monday 2 March is day one, Sundays 1, 8, 15, ...).
@@ -18,10 +22,14 @@ from .models import (
     Branch,
     CompensationLeaveCredit,
     CompensationLedger,
+    Department,
+    DepartmentManager,
     Employee,
     EmployeeShiftAssignment,
+    HolidayWorkClaim,
     Holiday,
     HRUser,
+    ManagerDepartmentAssignment,
     OvertimeRecord,
     PayrollSettings,
     Role,
@@ -82,6 +90,61 @@ class OtBase(base.CompBase):
 
     def item(self, emp=None, d=MON, **extra):
         return {"employeeId": (emp or self.emp).id, "date": str(d), **extra}
+
+    # ── the Department Head, then HR (a relaxation is sent, never applied at once: 2026-12-02) ──
+    def with_hod(self):
+        """A department whose head (Boss OTB) may approve compensation; self.emp (and every staff made afterwards by
+        new_staff) belongs to it."""
+        self.dept = Department.objects.create(name="OT Cutting")
+        self.boss = Employee.objects.create(
+            employee_code="OTB", first_name="Boss", last_name="OTB", employment_type="staff", status="active"
+        )
+        manager = DepartmentManager.objects.create(employee=self.boss, can_approve_compensation=True)
+        ManagerDepartmentAssignment.objects.create(manager=manager, department=self.dept)
+        self.emp.department = self.dept
+        self.emp.save()
+        self.hod_headers = base.bearer({"role": "employee", "employeeId": self.boss.id})
+
+    def new_staff(self, code, shift=None, **over):
+        if getattr(self, "dept", None) is not None:
+            over.setdefault("department", self.dept)
+        return super().new_staff(code, shift, **over)
+
+    def hod_decide(self, claim_id, decision="approved"):
+        body = {"status": decision, **({"comment": "Not this time"} if decision == "rejected" else {})}
+        with self.captureOnCommitCallbacks(execute=True):
+            return self.client.patch(
+                f"/api/manager/holiday-work/{claim_id}/status",
+                body,
+                content_type="application/json",
+                **self.hod_headers,
+            )
+
+    def hr_decide(self, claim_id, decision="approved"):
+        body = {"status": decision, **({"comment": "Not this time"} if decision == "rejected" else {})}
+        with self.captureOnCommitCallbacks(execute=True):
+            return self.client.patch(
+                f"/api/compensation/placements/{claim_id}/decision",
+                body,
+                content_type="application/json",
+                **self.headers,
+            )
+
+    def approve_both(self, claim_id):
+        """The Department Head, then HR: only the second (final) approval gives the day."""
+        r = self.hod_decide(claim_id)
+        self.assertEqual(r.status_code, 200, r.content)
+        r = self.hr_decide(claim_id)
+        self.assertEqual(r.status_code, 200, r.content)
+
+    def send(self, records, **extra) -> list[int]:
+        """Assign -> Relaxation: every record is SENT (nothing applied); the ids of the pending claims."""
+        with self.captureOnCommitCallbacks(execute=True):
+            r = self.assign(records, **extra)
+        self.assertEqual(r.status_code, 200, r.content)
+        body = r.json()
+        self.assertEqual((body["assigned"], body["sent"]), (0, len(records)), r.content)
+        return [c["claimId"] for c in body["sentClaims"]]
 
 
 # ── detection ───────────────────────────────────────────────────────────────
@@ -177,7 +240,7 @@ class DetectionTests(OtBase):
 
     def test_a_decided_record_is_never_re_flagged_or_changed(self):
         rec = self.candidate()
-        self.assertEqual(self.assign([self.item(shifts=0.5, claimDate=str(WED))]).status_code, 200)
+        self.assertEqual(self.assign([self.item(shifts=0.5, claimDate=str(WED))], mode="pay").status_code, 200)
         self.worked(MON, time(23, 0))  # the day changes afterwards
         self.rec(MON)
         self.get_list()
@@ -330,7 +393,7 @@ class DetectionTests(OtBase):
         self.assertEqual(len(self.rows(type="1")), 1)
         self.assertEqual(len(self.rows(type="2")), 2)
         self.assertEqual(len(self.rows(employeeId=other.id)), 1)
-        self.assertEqual(self.assign([self.item(d=TUE, shifts=0.5, claimDate=str(THU))]).status_code, 200)
+        self.assertEqual(self.assign([self.item(d=TUE, shifts=0.5, claimDate=str(THU))], mode="pay").status_code, 200)
         self.assertEqual(len(self.rows(status="assigned")), 1)
         self.assertEqual(len(self.rows(status="announced")), 1)
 
@@ -370,35 +433,115 @@ class DetectionTests(OtBase):
 
 
 class AssignTests(OtBase):
-    def test_relaxation_is_applied_to_the_claim_date_at_once(self):
-        self.candidate(time(21, 30))  # suggested 0.50
-        r = self.assign([self.item(claimDate=str(THU))])
+    def setUp(self):
+        super().setUp()
+        self.with_hod()
+
+    def test_relaxation_is_sent_and_given_only_after_the_head_and_then_hr_approve(self):
+        rec = self.candidate(time(21, 30))  # suggested 0.50
+        with self.captureOnCommitCallbacks(execute=True):
+            r = self.assign([self.item(claimDate=str(THU))])
         self.assertEqual(r.status_code, 200, r.content)
         body = r.json()
-        self.assertEqual((body["assigned"], body["skipped"]), (1, []))
-        row = body["results"][0]
+        self.assertEqual((body["assigned"], body["results"], body["skipped"], body["sent"]), (0, [], [], 1))
+        sent = body["sentClaims"][0]
         self.assertEqual(
-            (row["status"], row["statusLabel"], row["compensationType"], row["shifts"], row["claimDate"]),
-            ("announced", "Assigned", "relaxation", 0.5, str(THU)),
+            (sent["applied"], sent["sent"], sent["stage"], sent["hodName"], sent["approvalPath"]),
+            (False, True, "hod", "Boss OTB", "Department Head, then HR"),
         )
-        self.assertEqual(row["announcedBy"], "Asha HR")
-        rec = self.stored(THU)
         self.assertEqual(
-            (rec.status, rec.shifts_earned, rec.compensation_kind), ("half_shift", Decimal("0.50"), "relaxation")
+            (sent["employeeId"], sent["date"], sent["useDate"], sent["shifts"]), (self.emp.id, str(MON), str(THU), 0.5)
         )
+        self.assertTrue(
+            sent["message"].startswith("Sent to Boss OTB for approval, then HR: 0.50 shift"), sent["message"]
+        )
+        self.assertEqual(body["message"], sent["message"])
+        self.assertEqual(
+            (sent["claim"]["status"], sent["claim"]["stage"], sent["claim"]["hrStep"]), ("pending", "hod", True)
+        )
+        claim = HolidayWorkClaim.objects.get(pk=sent["claimId"])
+        self.assertEqual(
+            (claim.kind, claim.raised_by_role, claim.hr_step, claim.use_date, claim.use_shifts, claim.approval_trail),
+            ("ot_shift", "hr", True, THU, Decimal("0.50"), []),
+        )
+        # nothing is given yet: the record waits, no ledger row, the day is untouched
+        rec.refresh_from_db()
+        self.assertEqual((rec.status, rec.claim_date), ("detected", None))
+        self.assertFalse(CompensationLedger.objects.exists())
+        self.assertFalse(AttendanceDayRecord.objects.filter(employee=self.emp, compensation_kind="relaxation").exists())
+        # HR's own submission is not the HR step: HR cannot decide before the Department Head
+        early = self.hr_decide(claim.pk)
+        self.assertEqual((early.status_code, early.json()["code"]), (400, "not_your_turn"))
+        # the Department Head approves: still nothing given, now HR's turn
+        self.assertEqual(self.hod_decide(claim.pk).status_code, 200)
+        claim.refresh_from_db()
+        self.assertEqual(claim.status, "pending")
+        self.assertFalse(CompensationLedger.objects.exists())
+        self.assertFalse(AttendanceDayRecord.objects.filter(employee=self.emp, compensation_kind="relaxation").exists())
+        # HR approves: the day is given
+        self.assertEqual(self.hr_decide(claim.pk).status_code, 200)
+        claim.refresh_from_db()
+        self.assertEqual(claim.status, "approved")
+        self.assertEqual([e["role"] for e in claim.approval_trail], ["hod", "hr"])
+        entries = {e.entry_type: e for e in CompensationLedger.objects.filter(claim=claim)}
+        self.assertEqual(
+            (entries["credit"].shifts, entries["debit"].shifts, entries["debit"].date),
+            (Decimal("0.50"), Decimal("0.50"), THU),
+        )
+        stored = self.stored(THU)
+        self.assertEqual(
+            (stored.status, stored.shifts_earned, stored.compensation_kind),
+            ("half_shift", Decimal("0.50"), "relaxation"),
+        )
+        rec.refresh_from_db()
+        self.assertEqual((rec.status, rec.compensation_type, rec.shifts), ("announced", "relaxation", Decimal("0.50")))
 
-    def test_shifts_can_be_changed_from_the_suggestion_to_another_step(self):
-        self.candidate(time(21, 30))
-        self.assertEqual(self.assign([self.item(shifts=1, claimDate=str(THU))]).status_code, 200)
-        self.assertEqual(self.rec_of(self.CODE, MON).shifts, Decimal("1.00"))
-        self.assertEqual(self.stored(THU).shifts_earned, Decimal("1.00"))
+    def test_a_rejection_gives_nothing_and_frees_the_record(self):
+        rec = self.candidate(time(21, 30))
+        (cid,) = self.send([self.item(claimDate=str(THU))])
+        self.assertEqual(self.hod_decide(cid, "rejected").status_code, 200)
+        rec.refresh_from_db()
+        self.assertEqual(rec.status, "detected")
+        self.assertFalse(CompensationLedger.objects.exists())
+        self.assertFalse(AttendanceDayRecord.objects.filter(employee=self.emp, compensation_kind="relaxation").exists())
+        # sent again (another day), it waits for the Department Head again
+        (again,) = self.send([self.item(claimDate=str(FRI))])
+        self.assertNotEqual(again, cid)
+
+    def test_without_a_department_head_nothing_is_sent(self):
+        loner = Employee.objects.create(
+            employee_code="OTL",
+            first_name="Lone",
+            last_name="OTL",
+            employment_type="staff",
+            status="active",
+            salary_amount=Decimal("26000"),
+        )
+        EmployeeShiftAssignment.objects.create(employee=loner, shift=self.shift, effective_from=date(2020, 1, 1))
+        self.candidate(time(21, 30), emp=loner)
+        r = self.assign([self.item(emp=loner, claimDate=str(THU))])
+        self.assertEqual((r.status_code, r.json()["code"]), (409, "no_hod"))
+        self.assertIn("no Department Head", r.json()["error"])
+        self.assertFalse(HolidayWorkClaim.objects.exists())
+        self.assertEqual(OvertimeRecord.objects.get(employee=loner, date=MON).status, "detected")
+
+    def test_a_lower_step_than_the_credit_can_be_chosen_never_more(self):
+        self.candidate(time(21, 30))  # the record's credit: 0.50
+        r = self.assign([self.item(shifts=1, claimDate=str(THU))])
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("earns at most 0.50", r.json()["error"])
+        (cid,) = self.send([self.item(shifts=0.25, claimDate=str(THU))])
+        self.approve_both(cid)
+        self.assertEqual(self.rec_of(self.CODE, MON).shifts, Decimal("0.25"))
+        self.assertEqual(self.stored(THU).shifts_earned, Decimal("0.25"))
 
     def test_a_batch_level_shifts_and_claim_date_apply_to_every_record(self):
         other = self.new_staff("OT3")
         self.candidate(time(21, 30))
         self.candidate(time(22, 0), d=TUE, emp=other)
-        r = self.assign([self.item(), self.item(emp=other, d=TUE)], shifts=0.25, claimDate=str(THU))
-        self.assertEqual(r.json()["assigned"], 2, r.content)
+        ids = self.send([self.item(), self.item(emp=other, d=TUE)], shifts=0.25, claimDate=str(THU))
+        for cid in ids:
+            self.approve_both(cid)
         self.assertEqual(self.stored(THU).shifts_earned, Decimal("0.25"))
         self.assertEqual(self.stored(THU, other).shifts_earned, Decimal("0.25"))
 
@@ -425,10 +568,9 @@ class AssignTests(OtBase):
 
     def test_a_past_claim_date_in_the_month_is_allowed(self):
         self.candidate(time(21, 30), d=THU)
-        r = self.assign(
-            [self.item(d=THU, claimDate=str(TUE))]
-        )  # before the OT day itself: HR regularises a day off taken
-        self.assertEqual(r.status_code, 200, r.content)
+        # before the OT day itself: HR regularises a day off taken
+        (cid,) = self.send([self.item(d=THU, claimDate=str(TUE))])
+        self.approve_both(cid)
         self.assertEqual(self.stored(TUE).shifts_earned, Decimal("0.50"))
 
     def test_a_relaxation_needs_a_claim_date(self):
@@ -472,12 +614,19 @@ class AssignTests(OtBase):
 
     def test_a_record_can_be_assigned_only_once(self):
         self.candidate(time(21, 30))
-        self.assertEqual(self.assign([self.item(claimDate=str(THU))]).status_code, 200)
-        again = self.assign([self.item(claimDate=str(FRI))])
-        self.assertEqual(again.status_code, 400)
-        self.assertIn("already assigned", again.json()["error"])
+        (cid,) = self.send([self.item(claimDate=str(THU))])
+        waiting = self.assign([self.item(claimDate=str(FRI))])  # while it waits: its claim decides it
+        self.assertEqual((waiting.status_code, waiting.json()["code"]), (409, "claim_conflict"))
+        self.assertIn("waits for the Department Head", waiting.json()["error"])
+        self.approve_both(cid)
+        again = self.assign([self.item(claimDate=str(FRI))])  # approved: decided for good
+        self.assertEqual((again.status_code, again.json()["code"]), (409, "claim_conflict"))
+        self.assertIn("was approved", again.json()["error"])
         self.assertEqual(again.json()["skipped"][0]["employeeId"], self.emp.id)
-        self.assertEqual(self.rec_of(self.CODE, MON).claim_date, THU)
+        self.assertEqual(self.rec_of(self.CODE, MON).status, "announced")
+        pay = self.assign([self.item()], mode="pay")  # and it cannot be paid as well
+        self.assertEqual(pay.status_code, 409)
+        self.assertEqual(HolidayWorkClaim.objects.get(pk=cid).use_date, THU)
         self.assertEqual(self.stored(THU).shifts_earned, Decimal("0.50"))
         self.assertFalse(
             AttendanceDayRecord.objects.filter(employee=self.emp, date=FRI, compensation_kind="relaxation").exists()
@@ -488,7 +637,7 @@ class AssignTests(OtBase):
         r = self.assign([self.item(claimDate=str(THU)), self.item(d=TUE, claimDate=str(THU))])
         self.assertEqual(r.status_code, 200)
         body = r.json()
-        self.assertEqual(body["assigned"], 1)
+        self.assertEqual((body["assigned"], body["sent"]), (0, 1))
         self.assertEqual(len(body["skipped"]), 1)
         self.assertIn("No overtime record found", body["skipped"][0]["reason"])
 
@@ -541,8 +690,8 @@ class AssignTests(OtBase):
 
     def test_assigning_is_audited(self):
         self.candidate(time(21, 30))
-        self.assign([self.item(claimDate=str(THU))])
-        log = AuditLog.objects.filter(action="assign", module="compensation").first()
+        self.send([self.item(claimDate=str(THU))])
+        log = AuditLog.objects.filter(action="create", module="compensation").first()
         self.assertIsNotNone(log)
         self.assertIn("0.50 shift", log.record_description)
         self.assertIn(self.CODE, log.record_description)
@@ -593,7 +742,7 @@ class AssignTests(OtBase):
 
     def test_a_working_saturday_is_fine(self):
         self.candidate(time(21, 30))
-        self.assertEqual(self.assign([self.item(claimDate=str(SAT))]).status_code, 200)
+        self.send([self.item(claimDate=str(SAT))])
 
     def test_never_on_an_already_full_paid_day(self):
         self.candidate(time(21, 30))
@@ -609,18 +758,21 @@ class AssignTests(OtBase):
         r = self.assign([self.item(shifts=0.5, claimDate=str(THU))])
         self.assertEqual(r.status_code, 400)
         self.assertIn("at most 0.25", r.json()["error"])
-        self.assertEqual(self.assign([self.item(shifts=0.25, claimDate=str(THU))]).status_code, 200)
+        (cid,) = self.send([self.item(shifts=0.25, claimDate=str(THU))])
+        self.approve_both(cid)
         self.assertEqual(self.stored(THU).shifts_earned, Decimal("1.00"))
 
     def test_a_half_day_worked_takes_exactly_a_half_relaxation(self):
         self.candidate(time(21, 30))
         self.punch(THU, time(8, 30), time(12, 30))
-        self.assertEqual(self.assign([self.item(shifts=0.5, claimDate=str(THU))]).status_code, 200)
+        (cid,) = self.send([self.item(shifts=0.5, claimDate=str(THU))])
+        self.approve_both(cid)
         self.assertEqual((self.stored(THU).status, self.stored(THU).shifts_earned), ("present", Decimal("1.00")))
 
     def test_an_absent_day_and_an_unpaid_leave_day_are_fine(self):
         self.candidate(time(21, 30))
-        self.assertEqual(self.assign([self.item(shifts=0.5, claimDate=str(THU))]).status_code, 200)
+        (cid,) = self.send([self.item(shifts=0.5, claimDate=str(THU))])
+        self.approve_both(cid)
         self.assertEqual(self.stored(THU).shifts_earned, Decimal("0.50"))
 
     def test_a_manual_day_is_topped_up_in_place_once(self):
@@ -634,7 +786,9 @@ class AssignTests(OtBase):
             source="manual",
             override_by="HR",
         )
-        self.assertEqual(self.assign([self.item(claimDate=str(THU))]).status_code, 200)
+        (cid,) = self.send([self.item(claimDate=str(THU))])
+        self.assertEqual(self.stored(THU).shifts_earned, Decimal("0.50"))  # sent: not given yet
+        self.approve_both(cid)
         rec = self.stored(THU)
         self.assertEqual(
             (rec.source, rec.shifts_earned, rec.status, rec.compensation_kind),
@@ -645,7 +799,9 @@ class AssignTests(OtBase):
 
     def test_the_relaxation_day_survives_a_recomputation_and_a_payroll_pass(self):
         self.candidate(time(21, 30))
-        self.assign([self.item(claimDate=str(THU))])
+        (cid,) = self.send([self.item(claimDate=str(THU))])
+        self.assertEqual(self.month()[THU].shifts_earned, Decimal("0.00"))  # sent: a recomputation gives nothing yet
+        self.approve_both(cid)
         self.assertEqual(self.month()[THU].shifts_earned, Decimal("0.50"))
         self.assertEqual(self.rec(THU).shifts_earned, Decimal("0.50"))
 
@@ -655,11 +811,15 @@ class AssignTests(OtBase):
             mock.patch("api.compensation_apply.ist_today", return_value=WED),
             mock.patch("api.attendance_final.ist_today", return_value=WED),
         ):
-            r = self.assign([self.item(claimDate="2026-03-20")])
-            self.assertEqual(r.status_code, 200, r.content)
-            self.assertFalse(AttendanceDayRecord.objects.filter(employee=self.emp, date=date(2026, 3, 20)).exists())
-            # a second grant for the same future day cannot take it past one shift
+            (cid,) = self.send([self.item(claimDate="2026-03-20")])
+            # a second one for the same day is refused while the first waits (one compensation per day)
             self.candidate(time(22, 30), d=TUE)
+            r = self.assign([self.item(d=TUE, shifts=0.75, claimDate="2026-03-20")])
+            self.assertEqual(r.status_code, 400)
+            self.assertIn("already placed on this day", r.json()["error"])
+            self.approve_both(cid)
+            self.assertFalse(AttendanceDayRecord.objects.filter(employee=self.emp, date=date(2026, 3, 20)).exists())
+            # approved, it holds 0.50 of the day: a second grant cannot take it past one shift
             r = self.assign([self.item(d=TUE, shifts=0.75, claimDate="2026-03-20")])
             self.assertEqual(r.status_code, 400)
             self.assertIn("at most 0.50", r.json()["error"])
@@ -702,14 +862,21 @@ class AnnounceAndRejectTests(OtBase):
         rec = self.rec_of(self.CODE, MON)
         self.assertEqual((rec.status, rec.compensation_type, rec.shifts), ("announced", "pay", Decimal("0.50")))
 
-    def test_announce_of_a_type_2_relaxation_without_a_date_goes_to_the_balance(self):
+    def test_announce_never_gives_a_type_2_relaxation(self):
+        # 2026-12-02: it was a direct credit (neither the Department Head nor HR approved it): never any more
         self.candidate(time(21, 30))
         r = self.post("/ot/announce", {"records": [self.item()], "compensationType": "relaxation"})
-        self.assertEqual(r.json()["announced"], 1)
-        entry = CompensationLedger.objects.get(employee=self.emp)
-        self.assertEqual((entry.entry_type, entry.shifts, entry.source), ("credit", Decimal("0.50"), "ot_shift"))
+        self.assertEqual(r.status_code, 200)
+        body = r.json()
+        self.assertEqual(body["announced"], 0)
+        self.assertEqual(
+            (body["skipped"][0]["code"], body["skipped"][0]["employeeId"]), ("approval_required", self.emp.id)
+        )
+        self.assertIn("Department Head and HR", body["skipped"][0]["reason"])
+        self.assertFalse(CompensationLedger.objects.exists())
         self.assertFalse(CompensationLeaveCredit.objects.exists())
-        self.assertEqual(self.get_balance()["balance"], 0.5)
+        self.assertEqual(self.rec_of(self.CODE, MON).status, "detected")
+        self.assertEqual(self.get_balance()["balance"], 0)
 
     def test_announce_skips_type_1_and_a_disabled_mode_and_a_candidate_with_no_suggestion(self):
         self.worked(MON, time(18, 30))

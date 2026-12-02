@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OvertimeClaim, OvertimeRow } from "@/lib/api-client/custom-hooks";
 import { lockMutatingControls } from "@/lib/view-only-lock";
-import { ot } from "../fixtures";
+import { ot, placementCalendar, placementSource } from "../fixtures";
 import {
   apiError,
   bodiesOf,
@@ -348,20 +348,24 @@ describe("Type 1: an allowance is placed on a chosen date", () => {
   });
 });
 
-describe("Type 2: Choose date places the whole value at once", () => {
-  it("opens the record's month beside Claim and takes only a day that holds the whole value", async () => {
+describe("Type 2: Choose date sends the whole value for approval (the Department Head, then HR)", () => {
+  it("opens the record's month beside Claim, takes only a day that holds the whole value, and never applies it", async () => {
     await open(T2);
     const place = button("ot2-place-E32-2026-10-09");
-    expect(place.closest("td")).toBe(button("ot2-claim-E32-2026-10-09").closest("td"));
+    // no dateless Claim for employee beside it any more (2026-12-02)
+    expect(place.closest("td")).toBe(must("ot2-actions-E32-2026-10-09"));
+    expect(q("ot2-claim-E32-2026-10-09")).toBeNull();
     expect(place.getAttribute("aria-label")).toBe(
-      "Choose date: give Lokesh Rao this shift compensation (1 shift) on a day you pick. It applies at once.",
+      "Choose date: give Lokesh Rao this shift compensation (1 shift) on a day you pick. It is sent to the Department Head, then HR.",
     );
     click(place);
     await waitFor(() => !!q("pc-calendar"), "the calendar");
     expect(calendarAsks()).toEqual([{ employeeId: "32", source: "overtime:32" }]);
-    expect(text(q("ota-title"))).toBe("Assign shift compensation to Lokesh Rao");
+    expect(text(q("ota-title"))).toBe("Send shift compensation of Lokesh Rao for approval");
     expect(text(q("ota-source-figures"))).toBe("1.00 shift, placed whole");
-    expect(text(q("ota-description"))).not.toContain("then HR");
+    expect(text(q("ota-description"))).toContain("Department Head, then HR");
+    expect(text(q("ota-description"))).not.toContain("applies at once");
+    expect(text(q("ota-approval-path"))).toBe("Approval: the Department Head, then HR.");
     // a half day holds only half of it
     expect(day("2026-10-06").getAttribute("data-selectable")).toBe("false");
     click(day("2026-10-06"));
@@ -372,8 +376,10 @@ describe("Type 2: Choose date places the whole value at once", () => {
     expect(day("2026-10-05").getAttribute("data-selectable")).toBe("true");
     click(day("2026-10-05"));
     expect(text(q("ota-summary"))).toBe(
-      "Lokesh Rao gets 1.00 shift off on Mon 5 Oct. It applies at once, with no Department Head step.",
+      "Lokesh Rao gets 1.00 shift off on Mon 5 Oct. It is sent to the Department Head, then HR: nothing is given until HR approves it.",
     );
+    expect(text(must("ota-assign"))).toBe("Send for approval");
+    expect(text(q("ota-footer-note"))).toBe("Send passes it to the Department Head, then HR.");
     click(must("ota-assign"));
     await waitFor(() => bodiesOf(world, "POST", ASSIGN).length === 1, "the request");
     expect(bodiesOf(world, "POST", ASSIGN)[0]).toEqual({
@@ -382,9 +388,39 @@ describe("Type 2: Choose date places the whole value at once", () => {
       useDate: "2026-10-05",
     });
     await waitFor(() => !q("ota-dialog"), "the dialog to close");
-    expect(h.toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Applied" }));
-    // credited by HR's approved claim: no longer waiting
-    await waitFor(() => !q("ot-type2-row-E32-2026-10-09"), "the record to leave the waiting list");
+    expect(h.toast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Sent for approval",
+        description:
+          "Sent to Suresh Raj for approval, then HR: 1.00 shift of OT compensation on 2026-10-05 for Lokesh Rao.",
+      }),
+    );
+    expect(h.toast).not.toHaveBeenCalledWith(expect.objectContaining({ title: "Applied" }));
+    // pending, not given: the record stays, waiting for the Department Head, then HR
+    await waitFor(
+      () => text(q("ot-type2-claim-E32-2026-10-09")).includes("Waiting for the Department Head"),
+      "the record to show its pending claim",
+    );
+    expect(text(q("ot-type2-claim-E32-2026-10-09-day"))).toBe("Day off on Mon 5 Oct · 1.00 shift");
+    expect(text(q("ot-type2-claim-E32-2026-10-09-hod"))).toBe("Department Head: Suresh Raj · then HR");
+  });
+
+  it("shows a record placed on a chosen date as Available to Choose date, with Choose date only (2026-12-02)", async () => {
+    Object.assign(
+      world.ot.find((r) => r.id === 32)!,
+      {
+        claimable: false,
+        claimIn: "choose_date",
+        claimProblem: "Use Choose date: HR picks the day; it goes to the Department Head, then HR.",
+      },
+    );
+    await open(T2);
+    const state = must("ot2-claim-state-E32-2026-10-09");
+    expect(text(state)).toBe("Available to Choose date");
+    expect(text(state)).not.toContain("Not claimable");
+    expect(state.getAttribute("data-status")).toBe("available");
+    expect(q("ot2-place-E32-2026-10-09")).not.toBeNull();
+    expect(q("ot2-claim-E32-2026-10-09")).toBeNull();
   });
 
   it("shows an employee's claim waiting for HR with its day and value, and where to decide it", async () => {
@@ -447,6 +483,88 @@ describe("Assign compensation: from an employee", () => {
     });
     await waitFor(() => !q("otac-dialog"), "the dialog to close");
     expect(h.toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Applied" }));
+  });
+
+  it("lists a worked Sunday among the Type 2 values and SENDS it to the Department Head, then HR (never applied)", async () => {
+    const base = world.otBalance;
+    world.otBalance = (employeeId) => {
+      const balance = base(employeeId) as { shift: { available: number; items: unknown[] } };
+      if (employeeId === 22) {
+        balance.shift.items.push({
+          type: "shift",
+          recordId: 812,
+          source: "overtime:812",
+          workDate: "2026-10-11",
+          shifts: 1,
+          extraMinutes: null,
+          lastPunch: "17:30",
+          status: "available",
+          statusLabel: "Sunday work",
+          canClaim: true,
+          offDay: true,
+          workKind: "sunday",
+          workLabel: "Sunday work",
+          holidayName: null,
+          compType: "sunday",
+          suggestedShifts: 1,
+        });
+        balance.shift.available += 1;
+      }
+      return balance as Record<string, unknown>;
+    };
+    const ownPlacement = world.placement;
+    world.placement = (qs) =>
+      qs.get("source") === "overtime:812"
+        ? placementCalendar(
+            placementSource({
+              type: "holiday_work",
+              date: "2026-10-11",
+              compType: "sunday",
+              compTypeLabel: "Sunday compensation",
+              title: "Sunday worked on Sun 11 Oct 2026",
+              workDate: "2026-10-11",
+              total: 1,
+              left: 1,
+              creditFixed: true,
+              placesAtOnce: true,
+              wholeValue: true,
+              suggestedShifts: 1,
+            }),
+          )
+        : ownPlacement(qs);
+    world.on.set(`POST ${ASSIGN}`, () => ({
+      claim: { id: 3700, kind: "holiday_work", status: "pending", stage: "hod", hrStep: true },
+      message:
+        "Sent to Suresh Raj for approval, then HR: 1.00 shift of Sunday / holiday work on 15 Oct 2026 for Sita Devi.",
+    }));
+    await open(T1);
+    await pickEmployee("E22");
+    pickOption(must("otac-type"), "OT shift (Type 2)");
+    expect(text(q("otac-item-812"))).toContain("Sunday work of Sun 11 Oct · 1.00 shift");
+    expect(text(q("otac-item-812"))).toContain("the Department Head, then HR");
+    click(must("otac-item-812"));
+    await waitFor(() => !!q("pc-calendar"), "the calendar");
+    expect(text(q("ota-title"))).toBe("Send sunday work of Sita Devi for approval");
+    expect(text(q("ota-source-figures"))).toBe("System value 1.00 shift, placed whole");
+    expect(text(q("ota-description"))).toContain("Department Head, then HR");
+    click(day("2026-10-15"));
+    expect(text(must("ota-assign"))).toBe("Send for approval");
+    click(must("ota-assign"));
+    await waitFor(() => bodiesOf(world, "POST", ASSIGN).length === 1, "the request");
+    expect(bodiesOf(world, "POST", ASSIGN)[0]).toEqual({
+      employeeId: 22,
+      source: "overtime:812",
+      useDate: "2026-10-15",
+    });
+    await waitFor(() => !q("otac-dialog"), "the dialog to close");
+    expect(h.toast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Sent for approval",
+        description:
+          "Sent to Suresh Raj for approval, then HR: 1.00 shift of Sunday / holiday work on 15 Oct 2026 for Sita Devi.",
+      }),
+    );
+    expect(h.toast).not.toHaveBeenCalledWith(expect.objectContaining({ title: "Applied" }));
   });
 
   it("says so when the employee has nothing of that type to assign", async () => {

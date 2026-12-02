@@ -98,11 +98,26 @@ export type OtBalanceItem = {
   /** Type 1: today can take it (the employee's "Use it today"). */
   canUseToday: boolean;
   claim: OtItemClaim | null;
+  // ── a worked Sunday / holiday / off Saturday served as a Type 2 item (2026-12-02): additive ──
+  /** True for a worked off day (its value is the system's; the claim goes to the Department Head, then HR, also when HR
+   *  assigns it: never applied at once). False for overtime and on an older backend. */
+  offDay: boolean;
+  /** sunday | holiday | off_saturday (null for overtime). */
+  workKind: string | null;
+  /** "Sunday work" | "Holiday work: Diwali" | "Off Saturday work" (null for overtime). */
+  workLabel: string | null;
+  holidayName: string | null;
+  /** sunday | holiday (the compensation type the reports use; null for overtime). */
+  compType: string | null;
+  /** The system value (the same as `shifts` for a worked off day; null for overtime). */
+  suggestedShifts: number | null;
 };
 
 export type OtAllowanceBlock = {
   /** Type 1 is switched on (for HR: can be assigned; for the employee: can be claimed). */
   enabled: boolean;
+  /** What HR's assignment does (2026-12-02): "apply" at once. Null on an older backend. */
+  assignMode?: "apply" | "send" | null;
   available: number;
   availableMinutes: number;
   pending: number;
@@ -114,6 +129,8 @@ export type OtAllowanceBlock = {
 
 export type OtShiftBlock = {
   enabled: boolean;
+  /** What HR's assignment does (2026-12-02): "send" to the Department Head, then HR. Null on an older backend. */
+  assignMode?: "apply" | "send" | null;
   available: number;
   availableShifts: number;
   pending: number;
@@ -177,6 +194,12 @@ export function normalizeOtItem(value: unknown, blockType: OtItemType): OtBalanc
     canClaim: bool(raw.canClaim),
     canUseToday: bool(raw.canUseToday),
     claim: claimOf(raw.claim),
+    offDay: bool(raw.offDay),
+    workKind: str(raw.workKind),
+    workLabel: str(raw.workLabel),
+    holidayName: str(raw.holidayName),
+    compType: str(raw.compType),
+    suggestedShifts: numOrNull(raw.suggestedShifts),
   };
 }
 
@@ -210,6 +233,7 @@ export function normalizeOtBalance(value: unknown): OtBalance {
     message: str(raw.message),
     allowance: {
       enabled: a.enabled !== false,
+      assignMode: a.assignMode === "apply" || a.assignMode === "send" ? a.assignMode : null,
       available: num(a.available, avail(allowanceItems).length),
       availableMinutes: num(
         a.availableMinutes,
@@ -222,6 +246,7 @@ export function normalizeOtBalance(value: unknown): OtBalance {
     },
     shift: {
       enabled: s.enabled !== false,
+      assignMode: s.assignMode === "apply" || s.assignMode === "send" ? s.assignMode : null,
       available: num(s.available, avail(shiftItems).length),
       availableShifts: num(
         s.availableShifts,
@@ -262,11 +287,26 @@ export type AssignOtInput = {
   reason?: string;
 };
 
-export type AssignOtResult = { claim: CompensationClaim; message: string | null };
+/**
+ * The answer: the claim and the server's sentence, and (2026-12-02) whether it was applied at once (Type 1) or SENT for
+ * approval (Type 2: stage "hod", the Department Head's name, "Department Head, then HR"). An older backend sends neither
+ * `applied` nor `sent` (null): the type decides then.
+ */
+export type AssignOtResult = {
+  claim: CompensationClaim;
+  message: string | null;
+  applied: boolean | null;
+  sent: boolean | null;
+  stage: "hod" | "hr" | null;
+  hodName: string | null;
+  approvalPath: string | null;
+};
 
 /**
- * HR assigns an OT item on a date: 201 {claim, message}. It applies at once (approved by HR, no Department Head step) and
- * the employee is told in the app. A refusal is `{error, code}` (day_not_eligible, already_claimed 409, locked,
+ * HR assigns an OT item on a date: 201 {claim, message, applied, sent, stage, hodName, approvalPath}. A Type 1 allowance
+ * applies at once (approved by HR, no Department Head step) and the employee is told in the app. A Type 2 value (owner
+ * 2026-12-02), and a worked Sunday / holiday item, is NOT applied: it raises a pending claim for the Department Head, then
+ * HR (message "Sent to <HOD> for approval, then HR: ..."; 409 no_hod when the employee has no Department Head). A refusal is `{error, code}` (day_not_eligible, already_claimed 409, locked,
  * switched_off 403, not_eligible). Compensation, the Requests hub and the attendance re-read on success (a Type 1 day in
  * the past is worked out again; a Type 2 day is topped up).
  */
@@ -276,13 +316,21 @@ export const useAssignOtCompensation = () => {
     mutationFn: async ({ reason, ...rest }: AssignOtInput): Promise<AssignOtResult> => {
       const body: Record<string, unknown> = { ...rest };
       if (reason?.trim()) body.reason = reason.trim();
-      const raw = await customFetch<{ claim?: unknown; message?: unknown }>(OT_ASSIGN_PATH, {
-        method: "POST",
-        body: JSON.stringify(body),
-      });
+      const raw = obj(
+        await customFetch<unknown>(OT_ASSIGN_PATH, {
+          method: "POST",
+          body: JSON.stringify(body),
+        }),
+      );
+      const flag = (value: unknown): boolean | null => (typeof value === "boolean" ? value : null);
       return {
-        claim: normalizeClaim(raw?.claim),
-        message: typeof raw?.message === "string" && raw.message.trim() ? raw.message.trim() : null,
+        claim: normalizeClaim(raw.claim),
+        message: typeof raw.message === "string" && raw.message.trim() ? raw.message.trim() : null,
+        applied: flag(raw.applied),
+        sent: flag(raw.sent),
+        stage: raw.stage === "hod" || raw.stage === "hr" ? raw.stage : null,
+        hodName: str(raw.hodName),
+        approvalPath: str(raw.approvalPath),
       };
     },
     onSuccess: () => {

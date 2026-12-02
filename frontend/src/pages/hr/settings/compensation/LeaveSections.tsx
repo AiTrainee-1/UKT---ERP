@@ -61,14 +61,17 @@ export function WindowsSection({ draft, patch, readOnly, masterOn }: SectionProp
   );
 }
 
-/** Compensation Leave - B: alternative-day compensation for work on Sundays and company holidays, after the HOD approves. */
+/**
+ * Compensation Leave - B: compensation for work on Sundays, declared holidays and off Saturdays (owner 2026-12-02): the
+ * system values the day from the punches, it is claimed at that value only, and the Department Head THEN HR approve it.
+ */
 export function HolidayWorkSection({ draft, patch, readOnly, masterOn }: SectionProps) {
   return (
     <SettingsSection
       id="compensation-leave-b"
       icon={CalendarClock}
       title={COMPENSATION_SECTIONS.holidayWork}
-      purpose="0.25, 0.50, 0.75 or 1 shift of alternative-day compensation, by the shifts the employee worked on a Sunday or a company holiday: claimed by the employee or HR, approved by the Department Head, then added to the balance. Staff only."
+      purpose="Compensation for a Sunday, a declared holiday or an off Saturday worked. The system values the day from the punches (the shifts the attendance gives it, in quarters, at most 1.00 shift; less than a quarter gives nothing) and only that value can be claimed: by the employee in the apps (Claims → OT shift (Type 2)) or by HR. The Department Head, then HR approve it. It is used on a day of the month it was earned in and requested by the 8th of the next month. Staff only."
       usedBy={[
         { label: "Compensation", to: leavePath("holiday-work") },
         { label: "Approvals" },
@@ -83,12 +86,12 @@ export function HolidayWorkSection({ draft, patch, readOnly, masterOn }: Section
         affects={[
           {
             where: "Compensation - Compensation Leave",
-            what: "the employee or HR can claim shifts for a Sunday or company-holiday work day only while this is on",
+            what: "the employee or HR can claim a Sunday, holiday or off Saturday worked (at its system value) only while this is on",
             to: leavePath("holiday-work"),
           },
           {
             where: "Approvals",
-            what: "the request appears for the employee's Department Head, who verifies it; only after that is it added to the compensation balance",
+            what: "the request goes to the employee's Department Head, then HR; nothing is given until both approve",
           },
           { where: "Employee apps", what: "the compensation balance and the request show on the Compensation page" },
         ]}
@@ -116,7 +119,8 @@ export function HolidayWorkSection({ draft, patch, readOnly, masterOn }: Section
           offLabel="Sunday and holiday work is not offered"
           disabled={readOnly}
         >
-          The employee or HR claims it; it counts only after the Department Head approves it.
+          The employee or HR claims it at the system value; it counts only after the Department Head, then HR approve
+          it.
         </ToggleField>
       </SettingBlock>
     </SettingsSection>
@@ -125,7 +129,8 @@ export function HolidayWorkSection({ draft, patch, readOnly, masterOn }: Section
 
 /**
  * Compensation Leave - C: the birthday, judged from attendance (from the claims date): absent or on leave = paid Birthday
- * leave; present = one 1.00 credit to claim. Before the claims date it was automatic.
+ * leave; present or half a day = 1.00 day of Birthday Compensation placed on working days of the birthday month (the
+ * Department Head, then HR), requested by the 8th of the next month, then it lapses. Before the claims date it was automatic.
  */
 export function BirthdaySection({ draft, patch, readOnly, masterOn, validation, today, claimsFrom }: SectionProps) {
   const fromText = claimsFrom ? prettyDate(claimsFrom) : "the claims date";
@@ -156,16 +161,16 @@ export function BirthdaySection({ draft, patch, readOnly, masterOn, validation, 
           { where: "Staff Payroll", what: "the Birthday leave day is paid as a full working day", to: "/hr/payroll" },
           {
             where: "Compensation - Compensation Leave",
-            what: "shows each employee's outcome: paid leave, a credit to claim, claimed, approved",
+            what: "shows each employee's outcome: paid leave, compensation to place, placed and waiting, approved, lapsed",
             to: leavePath("birthdays"),
           },
           {
             where: "Approvals",
-            what: "present or half day on the birthday: one 1.00 credit, claimed by the employee or HR, approved by the Department Head into the balance",
+            what: "present or half day on the birthday: 1.00 day of Birthday Compensation, placed by the employee or HR on working days of the birthday month (a full day or two halves), approved by the Department Head, then HR; requested by the 8th of the next month, after which it lapses",
           },
           {
             where: "Employee apps",
-            what: "the calendar shows the Birthday leave; My Compensation offers the credit to claim",
+            what: "the calendar shows the Birthday leave; My Compensation offers the Birthday Compensation days to place",
           },
         ]}
         note={notes(
@@ -182,7 +187,8 @@ export function BirthdaySection({ draft, patch, readOnly, masterOn, validation, 
           offLabel="Birthday leave is not given"
           disabled={readOnly}
         >
-          Judged from attendance: paid leave when absent or on leave, a credit to claim when present. Staff only.
+          Judged from attendance: paid leave when absent or on leave, 1.00 day of Birthday Compensation to place in the
+          birthday month when present. Staff only.
         </ToggleField>
       </SettingBlock>
 

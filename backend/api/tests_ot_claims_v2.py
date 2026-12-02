@@ -6,7 +6,8 @@ Covers: the engine (an allowance placed on a day moves its limits; the automatic
 ot_claims_from; a legacy approved claim keeps its next working day; beyond the minutes the day stays Late), what is
 available (given back, pending, used, rejected = available again), the calendars (late days and their minutes, days still
 to come, whole Type 2 values, days off / before the cut / Payroll Done), the employee's claims (Type 1: the Department Head
-alone; Type 2: the Department Head, then HR), HR's assignment (applies at once), duplicates, withdraw, the old-app fallback,
+alone; Type 2: the Department Head, then HR), HR's assignment (Type 1 applies at once; Type 2 is sent to the Department
+Head, then HR since 2026-12-02: tests_type2_approval), duplicates, withdraw, the old-app fallback,
 the switches, the Type 1 list additions and the HOD / Requests hub rows.
 
 Fixtures (tests_compensation_engine.CompBase): shift 08:30-17:30, 10 min grace (on time until 08:40), 60 min lunch (480
@@ -496,7 +497,8 @@ class EmployeeClaimTests(OtV2Base):
         self.assertEqual(res.status_code, 201, res.content)
         claim = HolidayWorkClaim.objects.get(overtime_record=record)
         self.assertEqual((claim.use_date, claim.status, claim.hr_step), (MON23, "pending", False))
-        # a plain Type 2 credit claim without a date stays as it was
+        # a plain Type 2 credit claim without a date is refused since 2026-12-02 (the Department Head alone would
+        # decide it): it is placed on a chosen day (tests_type2_approval.DatelessCreditTests)
         ot = self.shift_ot(MON23)
         res = self.client.post(
             "/api/employee/compensation/claims",
@@ -504,8 +506,8 @@ class EmployeeClaimTests(OtV2Base):
             content_type="application/json",
             **self.me,
         )
-        self.assertEqual(res.status_code, 201, res.content)
-        self.assertIsNone(HolidayWorkClaim.objects.get(overtime_record=ot).use_date)
+        self.assertEqual((res.status_code, res.json()["code"]), (400, "use_ot_shift_claims"))
+        self.assertFalse(HolidayWorkClaim.objects.filter(overtime_record=ot).exists())
 
     def test_approval_is_refused_when_a_past_day_is_no_longer_late_within_the_minutes(self):
         self.worked(MON16, time(18, 45))
@@ -563,11 +565,20 @@ class HrAssignTests(OtV2Base):
         claims = self.client.get("/api/employee/compensation/claims", **self.me).json()["items"]
         self.assertEqual(claims[0]["useDate"], MON23.isoformat())
 
-    def test_type2_applies_at_once(self):
+    def test_type2_is_sent_to_the_head_then_hr_never_applied_at_once(self):
+        # owner 2026-12-02 (the 30 Nov "HR assign applies at once" reversed for Type 2): tests_type2_approval has the rest
+        self.worked(MON23, time(23, 30))  # the approval works the day and its OT row out again: punches back it
         ot = self.shift_ot(MON23)
         res = self.assign(f"overtime:{ot.id}", DEC2)
         self.assertEqual(res.status_code, 201, res.content)
-        cid = res.json()["claim"]["id"]
+        body = res.json()
+        self.assertEqual((body["applied"], body["stage"], body["hodName"]), (False, "hod", "Boss OTVB"))
+        cid = body["claim"]["id"]
+        self.assertFalse(CompensationLedger.objects.filter(claim_id=cid).exists())
+        ot.refresh_from_db()
+        self.assertEqual(ot.status, "detected")
+        self.assertEqual(self.hod_decide(cid).status_code, 200)
+        self.assertEqual(self.hr_decide(cid).status_code, 200)
         entries = {e.entry_type: e for e in CompensationLedger.objects.filter(claim_id=cid)}
         self.assertEqual((entries["credit"].shifts, entries["debit"].shifts), (Decimal("0.75"), Decimal("0.75")))
         ot.refresh_from_db()

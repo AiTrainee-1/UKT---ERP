@@ -72,7 +72,7 @@ export function ExpirySection({
       id="compensation-expiry"
       icon={Hourglass}
       title={COMPENSATION_SECTIONS.expiry}
-      purpose="Compensation earned on a day (an OT allowance, an OT shift value, Sunday or holiday work, a credit in the balance) can be requested, and used, only inside its claim window. What is not requested by the end of its window expires automatically. Staff only; Birthday Compensation keeps its own rule (the birthday month)."
+      purpose="Compensation earned on a day (an OT allowance, an OT shift value, Sunday or holiday work, a credit in the balance) can be requested, and used, only inside its claim window. What is not requested by the end of its window expires automatically. Staff only. Birthday Compensation follows the same request deadline (the 8th of the next month by default); its days stay in the birthday month."
       usedBy={[
         { label: "OT Detection", to: otPath("type-1") },
         { label: "Compensation Leave", to: leavePath("holiday-work") },

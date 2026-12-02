@@ -111,15 +111,26 @@ export const LEAVE_NESTED: NestedMap = {
     { value: "announce", label: "Announce" },
     { value: "list", label: "Announcements" },
   ],
+  // owner 2026-12-02: ONE row, Available | Applied | Redeemed | Balance | Credits. The addresses of the first two stay
+  // `raise` / `claims` (their permission keys, compensation.leave.holiday_work.raise / .claims, and every saved link);
+  // `redeemed` has no key of its own, so it follows Sunday & holiday work's
   "holiday-work": [
-    { value: "raise", label: "Raise a claim" },
-    { value: "claims", label: "Claims" },
+    // what can still be claimed (the month strip, who worked the day and has not claimed it; raise / Choose date here)
+    { value: "raise", label: "Available" },
+    // submitted and not given yet: waiting for the Department Head or HR, or rejected
+    { value: "claims", label: "Applied" },
+    // approved: the day off it gave (or the credit it added to the balance)
+    { value: "redeemed", label: "Redeemed" },
     { value: "balance", label: "Balance" },
     // every credit and debit of the balances (the earlier Alternative-Day credits are a section of it)
     { value: "credits", label: "Credits" },
   ],
+  // owner 2026-12-02: Available | Applied | Redeemed | How it works (`list` keeps its address and key: the birthdays of a
+  // period, opening on the ones with compensation still to place)
   birthdays: [
-    { value: "list", label: "Who has a birthday" },
+    { value: "list", label: "Available" },
+    { value: "applied", label: "Applied" },
+    { value: "redeemed", label: "Redeemed" },
     { value: "how", label: "How it works" },
   ],
 };
@@ -168,6 +179,8 @@ export function defaultNested(key: CompensationPageKey, sub: string, search = ""
     return v !== null && v !== "" && v !== "all";
   };
   if (key === "leave" && sub === "holiday-work") {
+    // an approved claim is Redeemed (2026-12-02); every other claim filter is Applied
+    if (params.get("hstatus") === "approved") return "redeemed";
     if (["hstatus", "hmonth", "hyear", "hkind", "hclaim", "hemp"].some(set)) return "claims";
     if (set("balemp")) return "balance";
     if (["lemp", "lclaim", "ltype", "lsource"].some(set)) return "credits";

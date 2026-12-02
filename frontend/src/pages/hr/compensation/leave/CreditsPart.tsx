@@ -1,10 +1,15 @@
 import { useMemo } from "react";
 import { Link } from "wouter";
-import { Archive, ArrowDownCircle, ArrowUpCircle, BookOpen, Scale } from "lucide-react";
+import { Archive, ArrowDownCircle, ArrowUpCircle, BookOpen, Hourglass, Scale } from "lucide-react";
 import { EmptyNote, SectionCard, SkeletonRows } from "@/components/payroll/kit/parts";
 import { LoadError } from "@/components/payroll/panels/issues/panel-kit";
 import { errorDetail } from "@/components/payroll/panels/issues/lists";
-import { useCompensationCredits, useCompensationLedger, type LedgerRow } from "@/lib/api-client/custom-hooks";
+import {
+  useCompensationCredits,
+  useCompensationLedger,
+  type LedgerResponse,
+  type LedgerRow,
+} from "@/lib/api-client/custom-hooks";
 import {
   ClearFilters,
   DataTable,
@@ -33,6 +38,32 @@ import {
 } from "./leave-url";
 
 const PAGE_SIZE = 25;
+
+type LedgerRead = { data: LedgerResponse | undefined; rows: LedgerRow[] };
+
+/**
+ * The expired debits of the Credits filters (2026-12-02): how many and how many shifts. From the list itself when it lists
+ * only them, from their own read otherwise; nothing (zero) when the list shows credits or another source only. Shifts are
+ * null when the server sent no summary and some are on other pages.
+ */
+export function expiredFigures(
+  lsource: string,
+  ltype: string,
+  list: LedgerRead,
+  own: LedgerRead | null,
+): { count: number; shifts: number | null } | null {
+  const of = (read: LedgerRead) => {
+    const total = read.data?.total ?? read.rows.length;
+    const count = read.data?.summary?.debits ?? total;
+    const shifts =
+      read.data?.summary?.debitShifts ??
+      (total <= read.rows.length ? sumShifts(read.rows.filter((r) => r.type === "debit").map((r) => r.shifts)) : null);
+    return { count, shifts };
+  };
+  if (lsource === "expired") return ltype === "credit" ? { count: 0, shifts: 0 } : of(list);
+  if (lsource !== "" || ltype === "credit") return { count: 0, shifts: 0 };
+  return own && own.data ? of(own) : null;
+}
 const LINK = "font-semibold text-indigo-700 underline-offset-2 hover:underline";
 
 /**
@@ -45,17 +76,27 @@ const LINK = "font-semibold text-indigo-700 underline-offset-2 hover:underline";
 export function CreditsPart({ today }: { today: string }) {
   const [lu, setLu] = useLeaveUrl();
   const month = monthChoice(lu.lmonth, lu.lyear, today);
-  const query = useCompensationLedger({
-    entryType: lu.ltype || undefined,
-    source: lu.lsource || undefined,
+  const scope = {
     ...(month.all ? {} : { month: month.month, year: month.year }),
     employeeId: idOf(lu.lemp),
     departmentId: idOf(lu.ldept),
     branchId: idOf(lu.lbranch),
     q: lu.lq.trim() || undefined,
+  };
+  const query = useCompensationLedger({
+    entryType: lu.ltype || undefined,
+    source: lu.lsource || undefined,
+    ...scope,
     page: pageOf(lu.lpage),
     pageSize: PAGE_SIZE,
   });
+  // the expired debits of the same filters, counted apart from the days off taken (2026-12-02): asked for on their own
+  // while the list is not already only them (or only credits)
+  const expiredOwn = lu.lsource === "" && lu.ltype !== "credit";
+  const expiredQuery = useCompensationLedger(
+    { entryType: "debit", source: "expired", ...scope, page: 1, pageSize: 1 },
+    { enabled: expiredOwn },
+  );
   const rows = useMemo(() => query.data?.items ?? [], [query.data]);
   const s = query.data?.summary;
   const tiles = {
@@ -64,6 +105,12 @@ export function CreditsPart({ today }: { today: string }) {
     creditShifts: s?.creditShifts ?? sumShifts(rows.filter((r) => r.type === "credit").map((r) => r.shifts)),
     debitShifts: s?.debitShifts ?? sumShifts(rows.filter((r) => r.type === "debit" && r.counted).map((r) => r.shifts)),
   };
+  const expired = expiredFigures(
+    lu.lsource,
+    lu.ltype,
+    { data: query.data, rows },
+    expiredOwn ? { data: expiredQuery.data, rows: expiredQuery.data?.items ?? [] } : null,
+  );
   const filter = (patch: Partial<LeaveUrl>) => setLu({ ...patch, lpage: "", lclaim: "" });
   const filtersOn = [lu.ltype, lu.lsource, lu.ldept, lu.lbranch, lu.lq, lu.lemp].filter((v) => v !== "").length;
   const marked = idOf(lu.lclaim) ?? null;
@@ -124,7 +171,7 @@ export function CreditsPart({ today }: { today: string }) {
         cell: (r) =>
           r.claim ? (
             <Link
-              href={claimLink(r.claim.id, r.employeeId)}
+              href={claimLink(r.claim.id, r.employeeId, r.claim.status)}
               className={LINK}
               data-testid={`ledger-row-claim-${r.claim.id}`}
             >
@@ -197,7 +244,7 @@ export function CreditsPart({ today }: { today: string }) {
           />
         </FilterBar>
 
-        <StatRow columns={3} testId="ledger-kpis">
+        <StatRow columns={4} testId="ledger-kpis">
           <StatTile
             label="Credits"
             value={tiles.credits}
@@ -213,7 +260,7 @@ export function CreditsPart({ today }: { today: string }) {
           <StatTile
             label="Debits"
             value={tiles.debits}
-            hint={`−${fmtShifts(tiles.debitShifts)} shifts`}
+            hint={`−${fmtShifts(tiles.debitShifts)} shifts${expired && expired.shifts !== null && expired.shifts > 0 ? `, ${fmtShifts(expired.shifts)} of it expired` : ""}`}
             icon={ArrowDownCircle}
             tone="slate"
             loading={query.isLoading}
@@ -221,6 +268,20 @@ export function CreditsPart({ today }: { today: string }) {
             active={lu.ltype === "debit"}
             title="Show only the debits"
             testId="ledger-kpi-debits"
+          />
+          <StatTile
+            label="Expired"
+            value={expired?.count ?? 0}
+            hint={
+              expired?.shifts != null ? `−${fmtShifts(expired.shifts)} shifts, not used in time` : "not used in time"
+            }
+            icon={Hourglass}
+            tone="rose"
+            loading={query.isLoading || (expiredOwn && expiredQuery.isLoading)}
+            onClick={() => filter({ lsource: lu.lsource === "expired" ? "" : "expired", ltype: "" })}
+            active={lu.lsource === "expired"}
+            title="Show only what expired: the part of a credit not used in its claim window (never counted as used)"
+            testId="ledger-kpi-expired"
           />
           <StatTile
             label="Net"

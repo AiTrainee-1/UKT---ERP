@@ -4,8 +4,10 @@
 // A birthday that is NOT worked is still paid birthday leave on the day, automatically. A birthday that IS worked (present,
 // or even a half day) gives the employee 1.00 day of Birthday Compensation to place on working days of the birthday month:
 // a full day, or a first / second half (the two halves may go on two different dates). Each placement is a "use" decided by
-// the Department Head, then HR; HR's approval pays that day like Casual Leave. What is not placed by the end of the month
-// lapses. HR can place it for an employee too ("Choose date for employee" on the Birthdays page).
+// the Department Head, then HR; HR's approval pays that day like Casual Leave. The days placed stay in the birthday month;
+// since 2026-12-02 it can be requested until the claim deadline (`claimBy`, the 8th of the next month by default, the same
+// as every other compensation) and what is not requested by then lapses. HR can place it for an employee too ("Choose date
+// for employee" on the Birthdays page).
 //
 // Every query key starts with "/api/compensation", so invalidateCompensation re-reads them with the rest of Compensation.
 import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
@@ -63,6 +65,8 @@ export type BirthdayCompUse = {
   withdrawnAt?: string | null;
   /** HR: a pending use HR placed (the employee's own is rejected instead). */
   canWithdraw: boolean;
+  /** The employee's Department Head (who decides the first step), null when there is none (2026-12-02, additive). */
+  hodName?: string | null;
   approval: ApprovalProgress | null;
   /** The use's full details (owner brief 2026-12-02), read by components/compensation-detail; an older backend sends
    *  none. */
@@ -75,22 +79,29 @@ export type BirthdayCompUseBrief = Pick<
   "id" | "useDate" | "portion" | "portionLabel" | "days" | "status" | "statusKey" | "statusLabel"
 >;
 
-/** available (some of the 1.00 still to place, the month not over) | placed (all of it waiting / approved) | lapsed (the
- *  month is over and some was never placed) | credit_claim (an open birthday CREDIT claim of the 2026-11-19 flow). */
+/** available (some of the 1.00 still to place, the request deadline not passed) | placed (all of it waiting / approved) |
+ *  lapsed (the request deadline passed with some never placed) | credit_claim (an open birthday CREDIT claim of the 2026-11-19 flow). */
 export type BirthdayCompBlockState = "available" | "placed" | "lapsed" | "credit_claim";
 
 /** The `birthdayCompensation` block of a Birthdays row (state null: the birthday gives nothing to place). */
 export type BirthdayCompBlock = {
   state: BirthdayCompBlockState | null;
-  /** "0.50 day to place by 31 Mar", "Placed: 3 Mar (first half, approved), 16 Mar (second half, pending)" ... */
+  /** "0.50 day to place by 8 Apr", "Placed: 3 Mar (first half, approved), 16 Mar (second half, pending)" ... */
   label: string | null;
   total: number;
   held: number;
   used: number;
   available: number;
   lapsed: number;
+  /** The first day it can be placed on (the birthday month's 1st). */
   windowFrom: string;
+  /** The last day it can be requested (2026-12-02: the claim deadline, the 8th of the next month by default; it was the
+   *  month's last day before). It lapses from the next day. */
   lapsesOn: string;
+  /** The same day as `lapsesOn` (2026-12-02). Absent on an older backend. */
+  claimBy?: string | null;
+  /** The last day it can be placed on (the birthday month's last day, 2026-12-02). Absent on an older backend. */
+  windowTo?: string | null;
   windowOpen: boolean;
   uses: BirthdayCompUseBrief[];
 };
@@ -167,7 +178,10 @@ export type BirthdayCompEntitlement = {
   dayStatus?: string | null;
   days?: { total: number; held: number; used: number; available: number; lapsed: number };
   windowOpen?: boolean;
+  /** The last day it can be requested (2026-12-02: the 8th of the next month by default); `claimBy` is the same day. The
+   *  days it is placed on stay inside `month` (from .. to). */
   lapsesOn?: string | null;
+  claimBy?: string | null;
   canPlace: boolean;
   /** Why nothing can be placed now (switched off, no Department Head, nothing left ...). */
   placeMessage?: string | null;
@@ -183,8 +197,9 @@ export type BirthdayCompEntitlement = {
   today?: string;
 };
 
+/** `applied` (2026-12-02): every use not approved (waiting, rejected, withdrawn). */
 export type BirthdayCompListStatus =
-  "all" | "pending" | "waiting_hod" | "waiting_hr" | "approved" | "rejected" | "withdrawn";
+  "all" | "applied" | "pending" | "waiting_hod" | "waiting_hr" | "approved" | "rejected" | "withdrawn";
 
 export type BirthdayCompUsesParams = {
   status?: BirthdayCompListStatus;
@@ -205,7 +220,7 @@ export type BirthdayCompUsesResponse = {
   page: number;
   pageSize: number;
   summary: {
-    byStatus: Partial<Record<Exclude<BirthdayCompListStatus, "all">, number>>;
+    byStatus: Partial<Record<Exclude<BirthdayCompListStatus, "all" | "applied">, number>>;
     pendingDays: number;
     approvedDays: number;
   };
@@ -233,11 +248,13 @@ export const useBirthdayCompensation = (employeeId: number | null, year: number 
       customFetch<BirthdayCompEntitlement>(withParams(BIRTHDAY_COMP_PATH, { employeeId, year: year ?? undefined })),
   });
 
-/** The uses (newest first), with a summary by status. */
-export const useBirthdayCompensationUses = (params: BirthdayCompUsesParams, enabled = true) =>
+/** The uses (newest first), with a summary by status. `live`: read again every 30 s (a use placed in the apps or decided
+ *  by the Department Head shows up without a reload). */
+export const useBirthdayCompensationUses = (params: BirthdayCompUsesParams, enabled = true, live = false) =>
   useQuery<BirthdayCompUsesResponse>({
     queryKey: [USES_PATH, params],
     enabled,
+    ...(live ? { refetchInterval: 30_000, refetchOnWindowFocus: true as const } : {}),
     queryFn: () => customFetch<BirthdayCompUsesResponse>(withParams(USES_PATH, { ...params })),
   });
 

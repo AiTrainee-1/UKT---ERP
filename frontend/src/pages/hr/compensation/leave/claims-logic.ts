@@ -9,6 +9,9 @@ import type {
   HolidayWorkMonthDay,
   LedgerRow,
 } from "@/lib/api-client/custom-hooks";
+import { compDetailOf } from "@/components/compensation-detail";
+import { shiftWord } from "./place-comp-logic";
+import { momentText } from "@/components/compensation-detail/comp-detail";
 import { waitingText } from "@/lib/approval-workflow";
 import type { KitTone } from "@/pages/hr/outpass-visitors/kit";
 import { addDays, countOf, dateLong, dateShort, fmtShifts, minutesText, parseIso, shiftsText } from "../logic";
@@ -160,6 +163,182 @@ export function claimEffectText(claim: CompensationClaim): string {
 /** Does this claim put something on the ledger (a credit, or the debit of a use-balance request)? */
 export const claimTouchesLedger = (claim: Pick<CompensationClaim, "kind">): boolean => claim.kind !== "ot_allowance";
 
+// ── Applied / Redeemed (owner 2026-12-02) ─────────────────────────────────────
+// A request sent (by the employee in the apps, or by HR here) is Applied until it is given: waiting for the Department Head,
+// waiting for HR (after the head approved), or rejected. Once approved it is Redeemed: the day off it gave (or, for an older
+// dateless claim, the credit it added to the balance). These put the server's claim row and its compDetail into words.
+
+export type ClaimsView = "applied" | "redeemed";
+
+/** The kind Applied / Redeemed list by default: Sunday / holiday work. `hkind` "" = that, "all" = every kind. */
+export const DEFAULT_CLAIM_KIND: ClaimKind = "holiday_work";
+
+/** The `kind` the server is asked for, from the address's `hkind`. */
+export const kindParamOf = (hkind: string): string | undefined =>
+  hkind === "" ? DEFAULT_CLAIM_KIND : hkind === "all" ? undefined : hkind;
+
+/** The kind dropdown's value ("" = every kind, as SelectFilter writes it) and back to the address. */
+export const kindSelectValue = (hkind: string): string =>
+  hkind === "" ? DEFAULT_CLAIM_KIND : hkind === "all" ? "" : hkind;
+export const kindFromSelect = (value: string): string =>
+  value === "" ? "all" : value === DEFAULT_CLAIM_KIND ? "" : value;
+
+/** Applied's status dropdown ("" = waiting or rejected). */
+export const APPLIED_STATUS_OPTIONS = [
+  { value: "pending", label: "Waiting for approval" },
+  { value: "rejected", label: "Rejected" },
+];
+
+/** The `status` the server is asked for: Redeemed = approved; Applied = pending / rejected, else both ("applied"). */
+export function statusParamOf(view: ClaimsView, hstatus: string): string {
+  if (view === "redeemed") return "approved";
+  return hstatus === "pending" || hstatus === "rejected" ? hstatus : "applied";
+}
+
+const timeText = (iso: string | null | undefined): string => (iso ? momentText(iso, { seconds: false }) : "");
+
+/** Who sent the request: "Employee (app): Asha Kumar" / "HR: Meena" (the details' name first, then the row's). */
+export function submittedText(
+  c: Pick<CompensationClaim, "raisedByRole" | "requestedBy" | "employeeName"> & { compDetail?: unknown },
+): string {
+  const by = compDetailOf(c)?.submittedBy ?? null;
+  const role = by?.role ?? c.raisedByRole;
+  if (role === "employee") return `Employee (app): ${by?.name ?? c.employeeName}`;
+  return `HR: ${by?.name ?? c.requestedBy ?? "HR"}`;
+}
+
+/** When it was sent ("2 Dec 2026, 10:15 am"), or "". */
+export const submittedWhen = (c: Pick<CompensationClaim, "createdAt"> & { compDetail?: unknown }): string =>
+  timeText(compDetailOf(c)?.submittedAt ?? c.createdAt);
+
+export type ClaimDecision = { role: string | null; who: string; action: string; at: string; comment: string | null };
+
+/**
+ * The decisions on a request, oldest first: the approval trail of its details (Department Head, HR, the system), else (an
+ * older backend) the one decision stamped on the row.
+ */
+export function decisionsOf(
+  c: Pick<CompensationClaim, "status" | "reviewedBy" | "reviewedAt" | "reviewComment"> & { compDetail?: unknown },
+): ClaimDecision[] {
+  const trail = (compDetailOf(c)?.trail ?? []).filter((t) =>
+    ["approved", "assigned", "rejected", "cancelled"].includes(t.action ?? ""),
+  );
+  if (trail.length > 0) {
+    return trail.map((t) => ({
+      role: t.role,
+      who: [t.roleLabel ?? (t.role === "hod" ? "Department Head" : t.role === "hr" ? "HR" : null), t.name]
+        .filter(Boolean)
+        .join(": "),
+      action: t.action ?? "",
+      at: timeText(t.at),
+      comment: t.comment,
+    }));
+  }
+  if (c.status === "pending" || !c.reviewedBy) return [];
+  return [
+    {
+      role: null,
+      who: c.reviewedBy,
+      action: c.status,
+      at: timeText(c.reviewedAt),
+      comment: c.reviewComment,
+    },
+  ];
+}
+
+export type RequestState = {
+  text: string;
+  tone: KitTone;
+  /** Lines under the chip: whose turn it is, who approved and when, why it was rejected. */
+  lines: string[];
+};
+
+/**
+ * Where a request stands, for Applied and Redeemed: waiting for the Department Head (named), waiting for HR (after the
+ * head's approval, named with its time), rejected (by whom, with the remark), expired (cancelled when its claim window
+ * ended), or approved (every approval with its time).
+ */
+export function requestState(
+  c: Pick<
+    CompensationClaim,
+    "status" | "stage" | "hrStep" | "hodName" | "reviewedBy" | "reviewedAt" | "reviewComment" | "approval"
+  > & { compDetail?: unknown },
+): RequestState {
+  const detail = compDetailOf(c);
+  const decisions = decisionsOf(c);
+  const line = (d: ClaimDecision) => `${d.who}${d.at ? `, ${d.at}` : ""}`;
+  if (c.status === "pending") {
+    if (c.stage === "hr") {
+      const head = decisions.filter((d) => d.action === "approved" || d.action === "assigned");
+      return {
+        text: "Waiting for HR",
+        tone: "amber",
+        lines: head.length > 0 ? head.map((d) => `Approved by ${line(d)}`) : ["Approved by the Department Head"],
+      };
+    }
+    const waiting = waitingText(c.approval);
+    return {
+      text:
+        c.hrStep || !waiting ? "Waiting for the Department Head" : waiting.replace(/\bHOD\b/g, "the Department Head"),
+      tone: "indigo",
+      lines: [c.hodName ? `Department Head: ${c.hodName}` : "No Department Head assigned"],
+    };
+  }
+  if (c.status === "rejected") {
+    const refused = [...decisions].reverse().find((d) => d.action === "rejected" || d.action === "cancelled");
+    const expired = detail?.status === "expired";
+    const remark = detail?.remarks ?? refused?.comment ?? c.reviewComment;
+    return {
+      text: expired ? "Expired" : "Rejected",
+      tone: expired ? "slate" : "rose",
+      lines: [
+        ...(refused ? [`By ${line(refused)}`] : []),
+        ...(remark ? [`“${remark}”`] : []),
+        ...(expired && !remark ? ["Cancelled when its claim window ended"] : []),
+      ],
+    };
+  }
+  const approvals = decisions.filter((d) => d.action === "approved" || d.action === "assigned");
+  return { text: "Approved", tone: "teal", lines: approvals.map(line) };
+}
+
+/**
+ * What an approved request gave: the day off on the chosen date ("Day off on 2 Dec 2026 · 1.00 shift"), a use of the
+ * balance (its day), an allowance's day, or (an older dateless credit) the credit added to the balance with what of it is
+ * placed and left.
+ */
+export function redeemedText(
+  c: Pick<
+    CompensationClaim,
+    | "kind"
+    | "useDate"
+    | "useShifts"
+    | "shifts"
+    | "workDate"
+    | "appliesOn"
+    | "ledger"
+    | "placed"
+    | "leftToPlace"
+    | "minutes"
+  >,
+): string {
+  if (c.kind === "use_balance") return `Day off on ${dateShort(c.useDate ?? c.workDate)} · ${shiftWord(c.shifts)}`;
+  if (c.kind === "ot_allowance") {
+    const day = c.useDate ?? c.appliesOn;
+    return day ? `Late-in allowance on ${dateShort(day)}` : "Late-in allowance applied";
+  }
+  if (c.useDate) {
+    return `Day off on ${dateShort(c.useDate)} · ${shiftWord(c.useShifts ?? c.shifts)}`;
+  }
+  const added = c.ledger ? `Added to the balance on ${dateShort(c.ledger.date)}` : "Added to the balance";
+  const placed = c.placed ?? 0;
+  const left = c.leftToPlace ?? null;
+  if (placed > 0 || (left !== null && left < c.shifts)) {
+    return `${added} · ${fmtShifts(placed)} placed as a day off${left !== null ? `, ${fmtShifts(left)} left` : ""}`;
+  }
+  return added;
+}
+
 // ── The Raise strip ───────────────────────────────────────────────────────────
 
 /** The latest Sunday strictly before today (today itself is still being worked). */
@@ -252,7 +431,8 @@ export function ledgerSourceText(row: {
 }): string {
   switch (row.source) {
     case "holiday_work":
-      return "Sunday / holiday work (approved by the Department Head)";
+      // approved by the Department Head (and, from 1 Oct 2026, then by HR)
+      return "Sunday / holiday work (approved claim)";
     case "ot_shift":
       return "OT shift credit, Type 2 (approved by the Department Head)";
     case "birthday":

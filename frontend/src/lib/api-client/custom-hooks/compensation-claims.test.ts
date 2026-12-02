@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { balanceSummaryOf, ledgerSummaryOf, normalizeClaim, summaryOf } from "./compensation-claims";
+import {
+  LIVE_REFRESH_MS,
+  balanceSummaryOf,
+  ledgerSummaryOf,
+  liveOptions,
+  normalizeBalanceRow,
+  normalizeClaim,
+  summaryOf,
+} from "./compensation-claims";
 
 // The tiles of Compensation Leave read these summaries. The backend added keys whose meaning the tiles need (the old keys
 // keep theirs): creditedShifts (approved shifts that went INTO the balance), withBalance (employees with shifts left) and
@@ -32,6 +40,24 @@ describe("the balance summary", () => {
       available: 2.5,
     });
     expect(balanceSummaryOf({ employees: 5 }).employees).toBe(5);
+  });
+
+  it("reads what expired apart from what was used (2026-12-02), and says when the server does not add it up", () => {
+    expect(balanceSummaryOf({ used: 1, expired: 0.5 })).toMatchObject({ used: 1, expired: 0.5 });
+    expect(balanceSummaryOf({ used: 1 }).expired).toBeNull();
+    expect(normalizeBalanceRow({ employeeId: 3, used: 0.5, expired: 0.25 })).toMatchObject({
+      used: 0.5,
+      expired: 0.25,
+    });
+    expect(normalizeBalanceRow({ employeeId: 3 }).expired).toBe(0);
+  });
+});
+
+describe("the lists that keep themselves up to date (2026-12-02)", () => {
+  it("read again every 30 seconds and when the window gets the focus back, only when asked to", () => {
+    expect(LIVE_REFRESH_MS).toBe(30_000);
+    expect(liveOptions(true)).toEqual({ refetchInterval: 30_000, refetchOnWindowFocus: true });
+    expect(liveOptions(false)).toEqual({});
   });
 });
 

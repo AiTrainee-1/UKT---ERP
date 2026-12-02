@@ -51,6 +51,11 @@ export function ClaimCell({
           {dayShifts != null ? ` · ${shiftWord(dayShifts)}` : ""}
         </p>
       )}
+      {claim.status === "pending" && claim.stage !== "hr" && claim.kind !== "ot_allowance" && (
+        <p className="text-[11px] text-slate-600" data-testid={testId ? `${testId}-hod` : undefined}>
+          Department Head: {claim.hodName ?? "the employee's Department Head"} · then HR
+        </p>
+      )}
       {claim.status === "pending" && claim.stage === "hr" && (
         <Link
           href={placementRequestsLink(claim.id)}

@@ -44,9 +44,13 @@ import {
   shiftNumber,
   shiftWord,
   sourceFiguresText,
+  isWholeValue,
   sourceKeyOfCalendar,
   summaryText,
+  takesWhole,
+  validityText,
   waitsForHr,
+  wholeProblem,
 } from "./place-comp-logic";
 
 /** Who, and what is placed: the source in its string form ("overtime:12", "holiday_work:2026-11-22", "claim:40",
@@ -94,11 +98,9 @@ function DialogBody({ target, onClose }: { target: PlaceCompTarget; onClose: () 
             {cal ? `${cal.source.compTypeLabel} for ${target.employeeName}` : `Choose date for ${target.employeeName}`}
           </span>
         </DialogTitle>
-        <DialogDescription>
+        <DialogDescription data-testid="pc-description">
           {code && <span className="font-mono">{code} · </span>}
-          Choose a working day up to {cal?.window.backDays ?? 45} days back (when the day can still take part of a
-          shift) or {cal?.window.aheadDays ?? 90} days ahead. It goes to the Department Head, then HR. Nothing lapses:
-          what is not placed stays in the balance.
+          {validityText(cal?.source)} It goes to the Department Head, then HR.
         </DialogDescription>
       </DialogHeader>
 
@@ -159,10 +161,19 @@ function Loaded({
   const [error, setError] = useState<string | null>(null);
 
   const cap = capOf(source, credit);
+  // a worked Sunday / holiday from 1 Oct 2026 (2026-12-02): the system value, placed whole on a day that takes all of it
+  const whole = isWholeValue(source);
+  const wholeRules: MonthGridRules | undefined = whole
+    ? { selectable: (day) => takesWhole(day, cap), problem: (day) => wholeProblem(day, cap) }
+    : undefined;
   const byDate = new Map(cal.days.map((d) => [d.date, d]));
   const picked = pick ? byDate.get(pick.date) : undefined;
   // a pick the month no longer allows (it was read again, or the credit went down) is dropped
-  const valid = !!picked && !!pick && amountProblem(picked, pick.amount, cap) === null;
+  const valid =
+    !!picked &&
+    !!pick &&
+    amountProblem(picked, pick.amount, cap) === null &&
+    (!whole || Math.abs(pick.amount - cap) < 1e-9);
   const shown = inspect ? byDate.get(inspect) : valid ? picked : undefined;
   const text = reason.trim();
   const reasonProblem = text.length > reasonMax ? `The reason can be at most ${reasonMax} characters.` : null;
@@ -172,7 +183,7 @@ function Loaded({
   const choose = (day: PlacementDay) => {
     setInspect(null);
     setError(null);
-    if (!canPick(day, cap)) {
+    if (whole ? !takesWhole(day, cap) : !canPick(day, cap)) {
       setInspect(day.date);
       return;
     }
@@ -180,7 +191,7 @@ function Loaded({
       setPick(null);
       return;
     }
-    const amount = defaultAmount(day, cap);
+    const amount = whole ? cap : defaultAmount(day, cap);
     setPick(amount !== null ? { date: day.date, amount } : null);
   };
 
@@ -271,11 +282,22 @@ function Loaded({
             fetching={fetching}
             onDay={choose}
             onMonth={goMonth}
+            rules={wholeRules}
           />
-          {shown && <DayInfo day={shown} cap={cap} refused={!canPick(shown, cap)} />}
+          {shown &&
+            (whole ? (
+              <DayInfo
+                day={shown}
+                cap={cap}
+                refused={!takesWhole(shown, cap)}
+                reason={takesWhole(shown, cap) ? shown.reason : wholeProblem(shown, cap)}
+              />
+            ) : (
+              <DayInfo day={shown} cap={cap} refused={!canPick(shown, cap)} />
+            ))}
         </section>
 
-        {valid && picked && pick && (
+        {valid && picked && pick && !whole && (
           <section className="space-y-2">
             <Step n={2}>How much of the day</Step>
             <AmountPicker
@@ -289,7 +311,7 @@ function Loaded({
         )}
 
         <section className="space-y-1.5">
-          <Step n={valid ? 3 : 2}>Reason (optional)</Step>
+          <Step n={valid && !whole ? 3 : 2}>Reason (optional)</Step>
           <Textarea
             id="pc-reason"
             rows={2}
@@ -324,7 +346,9 @@ function Loaded({
               ? "Nothing can be sent from here now: see the note above."
               : valid
                 ? "HR approves it after the Department Head; then the day is given."
-                : "Pick a day and how much of it to place."}
+                : whole
+                  ? `Pick a day that takes the whole ${shiftWord(cap)}.`
+                  : "Pick a day and how much of it to place."}
           </p>
           <div className="flex gap-2">
             <Button type="button" variant="outline" onClick={onClose} disabled={place.isPending}>
@@ -365,7 +389,8 @@ function Step({ n, children }: { n: number; children: ReactNode }) {
   );
 }
 
-/** What is placed: its title and figures; for a day off worked, the credit HR gives it (0.25 to 1.00, 1.00 by default). */
+/** What is placed: its title and figures; a system value placed whole (a Sunday / holiday from 1 Oct 2026) says so; for a day
+ *  off worked under the earlier rules, the credit HR gives it (0.25 to 1.00, 1.00 by default). */
 function SourceBlock({
   source,
   credit,
@@ -378,9 +403,11 @@ function SourceBlock({
   const choosesCredit = !source.creditFixed && source.canPlace;
   const figures = choosesCredit
     ? `Credit ${shiftNumber(credit)}`
-    : source.canPlace || source.total > 0
-      ? sourceFiguresText(source)
-      : null;
+    : isWholeValue(source)
+      ? `System value ${shiftWord(source.suggestedShifts ?? source.total)}, placed whole`
+      : source.canPlace || source.total > 0
+        ? sourceFiguresText(source)
+        : null;
   return (
     <div className="space-y-2 rounded-2xl border border-slate-100 bg-white p-3 shadow-sm" data-testid="pc-source">
       <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
@@ -399,6 +426,12 @@ function SourceBlock({
           {source.usableFrom && source.usableUntil
             ? `: it can be placed on a day from ${dateLong(source.usableFrom)} to ${dateLong(source.usableUntil)}.`
             : "."}
+        </p>
+      )}
+      {isWholeValue(source) && (
+        <p className="text-[11px] text-slate-600" data-testid="pc-source-system">
+          The value is the system&apos;s, from the day&apos;s punches (in quarters, at most 1.00): it cannot be changed,
+          and it is placed whole on one day.
         </p>
       )}
       {choosesCredit && (

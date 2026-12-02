@@ -9,10 +9,12 @@ From CompensationConfig.ot_claims_from (1 Oct 2026 since migration 0210; before 
     the head alone) or HR assigns (applies at once). On that day it moves the on-time limit by its minutes, exactly like the
     old next-day grant; an arrival beyond start + grace + allowance stays Late. A placed allowance the day does not need
     (on time anyway, or too late) is still used: the date was chosen.
-  * a Type 2 OT record's shift value (compensation_claims.ot_credit) is placed WHOLE on one chosen day: the employee's
-    claim goes to the Department Head, then HR (hr_step: workflow compensation_placement); HR's assignment applies at once.
-    The final approval writes the credit, a debit of the same value dated the chosen day and relaxes that day (the placed
-    credit of 2026-11-28).
+  * a Type 2 OT record's shift value (compensation_claims.ot_credit) is placed WHOLE on one chosen day: the claim goes to
+    the Department Head, then HR (hr_step: workflow compensation_placement), WHOEVER raises it (owner 2026-12-02: HR's
+    "assign" is a submission like the employee's own claim, never applied at once, and HR raising it is never the HR
+    approval; an employee without a Department Head who may approve it is refused, code no_hod). The final approval writes
+    the credit, a debit of the same value dated the chosen day and relaxes that day (the placed credit of 2026-11-28).
+    HR's assignment of a Type 1 allowance still applies at once.
 
 A claim is a HolidayWorkClaim (no new table):
   Type 1  kind ot_allowance, overtime_record, work_date = the OT date, minutes, shifts 0, use_date = the chosen day,
@@ -29,6 +31,15 @@ The days a claim may be placed on (allowance_days / shift_days): the placement w
 Payroll Done month, before joining, a Sunday / declared holiday / off Saturday, or before the cut. Type 1: a day that has
 come (today once punched) only when it is stored Late and its late minutes fit the allowance; a day still to come (today
 before the first punch) always. Type 2: compensation_placement.day_options, only days that take the WHOLE value.
+
+Sunday / holiday work as Type 2 items (owner brief 2026-12-02, off_day_work.py): a worked Sunday / declared holiday / off
+Saturday from 1 Oct 2026 is an OvertimeRecord of ot_type "off_day" (hidden from OvertimeRecord.objects) listed in the
+`shift` block with source "overtime:<id>", valued by the engine (suggested_shifts: the day's shifts in quarters, at most
+1.00) and placed WHOLE on a day of its earned month like a Type 2 value (rule kind holidayWork). Its claim is a
+holiday_work claim (create_off_day_claim: overtime_record = the row, use_date / use_shifts = the value, hr_step: the
+Department Head, then HR, also when HR raises or "assigns" it), so the reports, the payroll calendar and both apps'
+approval screens keep calling it Sunday / holiday compensation. An available item's statusLabel names the day ("Sunday
+work", "Holiday work: Diwali", "Off Saturday work"); every other state keeps its usual words.
 """
 
 from __future__ import annotations
@@ -45,6 +56,7 @@ from django.utils import timezone
 from . import approval_workflow as approval
 from . import comp_window as win
 from . import compensation_rules as rules
+from . import off_day_work as off_days
 from .clock import ist_today
 from .compensation_shared import date_text, full_name, holiday_names, parse_join_date, shifts_text
 from .models import CompensationConfig, Employee, HolidayWorkClaim, OvertimeRecord
@@ -161,10 +173,33 @@ def claim_kind(source_type: str) -> str:
 
 
 def rule_kind(source_type_or_ot_type: str) -> str:
-    """The expiry rule kind (comp_window) of a source / an OT record type: otAllowance or otShift."""
+    """The expiry rule kind (comp_window) of a source / an OT record type: otAllowance, otShift, or holidayWork for a
+    worked Sunday / holiday (an off_day record, 2026-12-02)."""
     if source_type_or_ot_type in (SOURCE_ALLOWANCE, OvertimeRecord.OT_TYPE_ALLOWANCE):
         return win.KIND_OT_ALLOWANCE
+    if source_type_or_ot_type == OvertimeRecord.OT_TYPE_OFF_DAY:
+        return win.KIND_HOLIDAY_WORK
     return win.KIND_OT_SHIFT
+
+
+def is_off_day(record: OvertimeRecord | None) -> bool:
+    """A worked Sunday / holiday / off Saturday served as a Type 2 item (off_day_work.py), not overtime."""
+    return record is not None and record.ot_type == OvertimeRecord.OT_TYPE_OFF_DAY
+
+
+def record_rule_kind(record: OvertimeRecord) -> str:
+    return rule_kind(record.ot_type)
+
+
+def off_day_holidays(record: OvertimeRecord) -> dict:
+    return holiday_names(record.date, record.date)
+
+
+def off_day_title(record: OvertimeRecord, value=None, holidays: dict | None = None) -> str:
+    """'Sunday work 1.00 · worked Sun 30 Nov' (the item's one-line name)."""
+    names = holidays if holidays is not None else off_day_holidays(record)
+    value = off_days.record_value(record) if value is None else value
+    return f"{off_days.work_label(record.date, names)} {shifts_text(value)} · worked {short_day(record.date)}"
 
 
 def rules_of(cfg: CompensationConfig | None = None) -> win.ExpiryRules:
@@ -177,11 +212,29 @@ def record_refusal(emp, record: OvertimeRecord | None, source_type: str, cfg: Co
     refused = _record_refusal(emp, record, source_type, cfg)
     if refused is None and today is not None:
         rules = rules_of(cfg)
-        kind = rule_kind(source_type)
+        kind = record_rule_kind(record) if source_type == SOURCE_OVERTIME else rule_kind(source_type)
         if rules.is_expired(record.date, today, kind):
-            what = "this OT allowance" if source_type == SOURCE_ALLOWANCE else "this OT shift value"
+            what = (
+                "this OT allowance"
+                if source_type == SOURCE_ALLOWANCE
+                else "this Sunday / holiday work"
+                if is_off_day(record)
+                else "this OT shift value"
+            )
             refused = _error("expired", rules.expired_text(record.date, kind, what))
     return refused
+
+
+def _off_day_refusal(record: OvertimeRecord):
+    """Why a worked Sunday / holiday (an off_day record) cannot be placed at all, or None."""
+    when = date_text(record.date)
+    if not off_days.applies_on(record.date):
+        return _error("not_eligible", f"The work of {when} follows the earlier rules: please contact HR about it.")
+    if record.status != OvertimeRecord.STATUS_DETECTED:
+        return _error("not_eligible", f"HR already decided the work of {when}.")
+    if off_days.record_value(record) < off_days.QUARTER:
+        return _error("not_eligible", f"The work of {when} is shorter than a quarter shift: no compensation.")
+    return None
 
 
 def _record_refusal(emp, record: OvertimeRecord | None, source_type: str, cfg: CompensationConfig):
@@ -189,6 +242,8 @@ def _record_refusal(emp, record: OvertimeRecord | None, source_type: str, cfg: C
         return _error("not_found", "That overtime was not found.", 404)
     when = date_text(record.date)
     start = date_text(cut(cfg))
+    if source_type == SOURCE_OVERTIME and is_off_day(record):
+        return _off_day_refusal(record)
     if source_type == SOURCE_ALLOWANCE:
         if record.ot_type != OvertimeRecord.OT_TYPE_ALLOWANCE:
             return _error("not_eligible", f"The overtime of {when} is not a late-in allowance (Type 1).")
@@ -219,9 +274,14 @@ def _record_refusal(emp, record: OvertimeRecord | None, source_type: str, cfg: C
     return None
 
 
-def switch_refusal(source_type: str, cfg: CompensationConfig, *, assign: bool, master: bool | None = None):
-    """The switches (a ClaimError switched_off 403, or None): the master switch, the type's own switch and, for an
-    employee's claim, the workflow it follows (HR's assignment is decided at once, so needs no workflow)."""
+def switch_refusal(
+    source_type: str, cfg: CompensationConfig, *, assign: bool, master: bool | None = None, off_day: bool = False
+):
+    """The switches (a ClaimError switched_off 403, or None): the master switch, the type's own switch and the workflow
+    the claim follows: Type 1 the Department Head's (HR's Type 1 assignment is decided at once, so needs none), Type 2 the
+    Department Head-then-HR workflow for HR too (owner 2026-12-02: a Type 2 value is never applied at once). `off_day`: a
+    worked Sunday / holiday (2026-12-02): the Sunday / holiday work switch and the Department Head-then-HR workflow, for
+    HR too (it is never applied at once)."""
     from .compensation_shared import master_enabled
 
     if not (master_enabled() if master is None else master):
@@ -230,15 +290,30 @@ def switch_refusal(source_type: str, cfg: CompensationConfig, *, assign: bool, m
             "The OT / Compensation features are switched off in Settings > Payroll, so this can't be done right now.",
             403,
         )
+    if off_day:
+        if not cfg.holiday_work_enabled:
+            return _error(
+                "switched_off", "Sunday / holiday work compensation is switched off in Settings > Compensation.", 403
+            )
+        if not approval.get_config(T2_WORKFLOW).enabled:
+            return _error("switched_off", "Compensation claims are switched off right now. Please contact HR.", 403)
+        return None
     if source_type == SOURCE_ALLOWANCE and not cfg.allowance_enabled:
         return _error(
             "switched_off", "The OT late-in allowance (Type 1) is switched off in Settings > Compensation.", 403
         )
     if source_type == SOURCE_OVERTIME and not cfg.shift_enabled:
         return _error("switched_off", "OT shift compensation (Type 2) is switched off in Settings > Compensation.", 403)
-    if not assign:
+    if not assign or source_type == SOURCE_OVERTIME:
         workflow = T1_WORKFLOW if source_type == SOURCE_ALLOWANCE else T2_WORKFLOW
         if not approval.get_config(workflow).enabled:
+            if assign:
+                return _error(
+                    "switched_off",
+                    "Compensation days decided by the Department Head and HR are switched off in Approval Workflow "
+                    "Control, so OT shift compensation (Type 2) can't be sent right now.",
+                    403,
+                )
             return _error("switched_off", "Compensation claims are switched off right now. Please contact HR.", 403)
     return None
 
@@ -515,30 +590,30 @@ def shift_days(
     exclude_claim_id: int | None = None,
     cfg: CompensationConfig | None = None,
     earned: dt.date | None = None,
+    rule: str = win.KIND_OT_SHIFT,
 ):
     """compensation_placement.day_options for a Type 2 value placed whole: only a day that takes ALL of `value` is
     selectable (amounts = [value]); nothing before the cut; with `earned` (the OT date) only the days of its claim window
-    (comp_window; status `outside_window`)."""
+    (comp_window; status `outside_window`). `rule`: the claim window's rule kind (holidayWork for a worked Sunday /
+    holiday, 2026-12-02)."""
     from . import compensation_placement as places
 
     cfg = cfg or CompensationConfig.get()
     start = cut(cfg)
     rules = rules_of(cfg)
-    use_range = rules.use_range(earned, win.KIND_OT_SHIFT) if earned is not None else None
+    use_range = rules.use_range(earned, rule) if earned is not None else None
     value = Decimal(value).quantize(Decimal("0.01"))
+    off_day = rule == win.KIND_HOLIDAY_WORK
     options = places.day_options(emp, first, last, today, left=value, exclude_claim_id=exclude_claim_id)
     for opt in options:
         if opt.date < start and opt.status not in ("off_day", "not_joined", "locked"):
             opt.status, opt.label = "before_start", f"Before {short_day(start)}"
-            opt.reason, opt.amounts, opt.suggested = (
-                f"OT shift values are placed on days from {date_text(start)} on.",
-                (),
-                None,
-            )
+            what = "Sunday / holiday work is" if off_day else "OT shift values are"
+            opt.reason, opt.amounts, opt.suggested = (f"{what} placed on days from {date_text(start)} on.", (), None)
             continue
         if use_range is not None and not use_range[0] <= opt.date <= use_range[1] and opt.status != "off_day":
             opt.status, opt.label = "outside_window", "Outside its window"
-            opt.reason, opt.amounts, opt.suggested = rules.outside_text(earned, opt.date, win.KIND_OT_SHIFT), (), None
+            opt.reason, opt.amounts, opt.suggested = rules.outside_text(earned, opt.date, rule), (), None
             continue
         if not opt.amounts:
             continue
@@ -546,8 +621,9 @@ def shift_days(
             opt.amounts, opt.suggested = (value,), value
         else:
             opt.amounts, opt.suggested = (), None
+            whose = "the Sunday / holiday work's" if off_day else "the overtime's"
             opt.reason = (
-                f"This day can take at most {shifts_text(opt.room)} shift: the overtime's {shifts_text(value)} shift is "
+                f"This day can take at most {shifts_text(opt.room)} shift: {whose} {shifts_text(value)} shift is "
                 "placed whole on one day."
             )
     return options
@@ -577,9 +653,11 @@ def allowance_day_refusal(
     return DAY_CODES.get(day.status, "day_not_eligible"), f"{date_text(d)}: {refusal}"
 
 
-def shift_day_refusal(emp, d: dt.date, value: Decimal, today: dt.date, earned=None) -> tuple[str, str] | None:
+def shift_day_refusal(
+    emp, d: dt.date, value: Decimal, today: dt.date, earned=None, rule: str = win.KIND_OT_SHIFT
+) -> tuple[str, str] | None:
     """(code, sentence) when the Type 2 `value` cannot be placed whole on `d` now, else None (codes as above)."""
-    opt = shift_days(emp, d, d, today, value, earned=earned)[0]
+    opt = shift_days(emp, d, d, today, value, earned=earned, rule=rule)[0]
     if opt.amounts:
         return None
     reason = opt.reason or "this day cannot take compensation."
@@ -658,12 +736,13 @@ def claim_block(c: HolidayWorkClaim | None, *, for_role: str, use_date=None, det
     }
 
 
-def hod_json(emp) -> dict:
-    """{name, canApprove, problem} of the employee's Department Head (problem: why nobody could approve a claim)."""
+def hod_json(emp, *, for_employee: bool = True) -> dict:
+    """{name, canApprove, problem} of the employee's Department Head (problem: why nobody could approve a claim, worded
+    for the employee or, `for_employee` False, for HR)."""
     from .hod_scope import effective_manager
 
     head = effective_manager(emp)
-    problem = _claims().hod_problem(emp, for_employee=True)
+    problem = _claims().hod_problem(emp, for_employee=for_employee)
     return {
         "name": full_name(head.employee) if head is not None and head.employee_id else None,
         "canApprove": problem is None,
@@ -708,6 +787,20 @@ def _record_status(r, c, cfg, assignments=None, value=None):
         if r.status == OvertimeRecord.STATUS_REJECTED:
             return NOT_COMPENSATED, None, minutes
         return (AVAILABLE if is_v2_allowance(r, cfg, assignments) else AUTO), None, minutes
+    if is_off_day(r):
+        # a worked Sunday / holiday (2026-12-02): its holiday_work claim (naming the row, or an older one of the same day)
+        if not off_days.applies_on(r.date, cfg):
+            return None, None, None
+        if approved:
+            return (PLACED if open_claim.use_date else CREDITED), open_claim.use_date, Decimal(open_claim.shifts)
+        if open_claim is not None:
+            stage = places.stage(open_claim) if open_claim.hr_step else places.STAGE_HOD
+            status = PENDING_HR if stage == places.STAGE_HR else PENDING_HOD
+            return status, open_claim.use_date, Decimal(open_claim.shifts)
+        value = off_days.record_value(r)
+        if value < off_days.QUARTER or r.status != OvertimeRecord.STATUS_DETECTED:
+            return None, None, None
+        return AVAILABLE, None, value
     if r.ot_type != OvertimeRecord.OT_TYPE_SHIFT or not is_v2_shift(r, cfg):
         return None, None, None
     if approved:
@@ -730,6 +823,41 @@ def _record_status(r, c, cfg, assignments=None, value=None):
 
 # the statuses of an item still OPEN (the month view, comp_month_view: claimable, or a request still waiting)
 OPEN_ITEM_STATUSES = (AVAILABLE, PENDING, PENDING_HOD, PENDING_HR)
+
+
+def off_day_claims(emp, records) -> dict[int, HolidayWorkClaim]:
+    """{off_day record id: the holiday_work claim of that day} for records no claim names (a claim raised before the
+    row existed: an HR raise, the older app flow; one query). An open claim wins over a newer rejected one."""
+    by_date = {r.date: r.id for r in records}
+    out: dict[int, HolidayWorkClaim] = {}
+    if not by_date:
+        return out
+    for c in HolidayWorkClaim.objects.filter(
+        employee=emp, kind=HolidayWorkClaim.KIND_HOLIDAY_WORK, work_date__in=list(by_date)
+    ).order_by("-id"):
+        rid = by_date[c.work_date]
+        current = out.get(rid)
+        if current is None or (current.status not in OPEN and c.status in OPEN):
+            out[rid] = c
+    return out
+
+
+def open_off_day_claim(record: OvertimeRecord) -> HolidayWorkClaim | None:
+    """The waiting / approved claim of a worked Sunday / holiday: the one naming the row, else a holiday_work claim of
+    the same day (raised before the row existed)."""
+    found = _claims().open_claim_for_record(record.id)
+    if found is not None:
+        return found
+    return (
+        HolidayWorkClaim.objects.filter(
+            employee_id=record.employee_id,
+            kind=HolidayWorkClaim.KIND_HOLIDAY_WORK,
+            work_date=record.date,
+            status__in=OPEN,
+        )
+        .order_by("-id")
+        .first()
+    )
 
 
 def items(
@@ -760,9 +888,14 @@ def items(
     if view is not None:
         since = view.since
     records = list(
-        OvertimeRecord.objects.filter(
+        # all_objects: a worked Sunday / holiday (off_day, 2026-12-02) is a Type 2 item too
+        OvertimeRecord.all_objects.filter(
             employee=emp,
-            ot_type__in=(OvertimeRecord.OT_TYPE_ALLOWANCE, OvertimeRecord.OT_TYPE_SHIFT),
+            ot_type__in=(
+                OvertimeRecord.OT_TYPE_ALLOWANCE,
+                OvertimeRecord.OT_TYPE_SHIFT,
+                OvertimeRecord.OT_TYPE_OFF_DAY,
+            ),
             date__gte=since,
         )
         .select_related("employee")
@@ -770,6 +903,8 @@ def items(
     )
     assignments = list(EmployeeShiftAssignment.objects.filter(employee=emp).select_related("shift"))
     latest = _claims().latest_claims_for_records([r.id for r in records])
+    latest.update(off_day_claims(emp, [r for r in records if is_off_day(r) and r.id not in latest]))
+    off_names = holiday_names(min((r.date for r in records), default=today), today) if records else {}
     xr = rules_of(cfg)
     # what each record is as an item, then the ones listed (the history window, or the month view)
     rows = []
@@ -801,6 +936,8 @@ def items(
     staff_ok = emp.employment_type == "staff" and emp.status == "active"
     t1_on = switch_refusal(SOURCE_ALLOWANCE, cfg, assign=for_role == "hr", master=master) is None
     t2_on = switch_refusal(SOURCE_OVERTIME, cfg, assign=for_role == "hr", master=master) is None
+    # a worked Sunday / holiday (2026-12-02): its own switch and the Department Head-then-HR workflow, for HR too
+    hw_on = switch_refusal(SOURCE_OVERTIME, cfg, assign=False, master=master, off_day=True) is None
     hod_ok = for_role == "hr" or _claims().hod_problem(emp, for_employee=True) is None
     today_day = None
 
@@ -854,6 +991,33 @@ def items(
                 }
             )
             continue
+        if is_off_day(r):
+            # a worked Sunday / holiday / off Saturday (2026-12-02): a Type 2 item valued by the system; its claim is a
+            # holiday_work claim (the Department Head, then HR). The apps print only statusLabel of the server's words
+            # on the card: an available one names the day ("Sunday work"); every other state keeps its usual words
+            label = off_days.work_label(r.date, off_names)
+            if status == AVAILABLE:
+                base["statusLabel"] = label
+            base["extraMinutes"] = None
+            t2.append(
+                {
+                    "type": TYPE_SHIFT,
+                    "source": f"{SOURCE_OVERTIME}:{r.id}",
+                    "shifts": float(Decimal(value).quantize(Decimal("0.01"))),
+                    **base,
+                    "canClaim": status == AVAILABLE and staff_ok and hw_on and hod_ok,
+                    "canUseToday": False,
+                    "title": off_day_title(r, value, off_names),
+                    # additive (2026-12-02): what the item is (the HRMS and later app builds can name it)
+                    "offDay": True,
+                    "workKind": off_days.day_kind(r.date, off_names),
+                    "workLabel": label,
+                    "holidayName": off_names.get(r.date),
+                    "compType": off_days.comp_type(r.date, off_names),
+                    "suggestedShifts": float(Decimal(value).quantize(Decimal("0.01"))),
+                }
+            )
+            continue
         t2.append(
             {
                 "type": TYPE_SHIFT,
@@ -863,6 +1027,7 @@ def items(
                 "canClaim": status == AVAILABLE and staff_ok and t2_on and hod_ok,
                 "canUseToday": False,
                 "title": f"OT shift {shifts_text(value)} · overtime of {short_day(r.date)}",
+                "offDay": False,
             }
         )
     t1_available = [i for i in t1 if i["status"] == AVAILABLE]
@@ -882,7 +1047,8 @@ def items(
             "items": t1,
         },
         "shift": {
-            "enabled": t2_on,
+            # the section is on while Type 2 OR Sunday / holiday work can be claimed (each item's canClaim says which)
+            "enabled": t2_on or (hw_on and any(i.get("offDay") for i in t2)),
             "available": len(t2_available),
             "availableShifts": float(sum((Decimal(str(i["shifts"])) for i in t2_available), ZERO)),
             "pending": sum(1 for i in t2 if i["status"] in (PENDING_HOD, PENDING_HR)),
@@ -908,15 +1074,16 @@ def source_json(
     """{type, recordId, title, minutes | shifts, workDate, canClaim, refusal, refusalCode, expiresOn, claimBy, usableFrom,
     usableUntil, expiryLabel} of one source."""
     today = today or ist_today()
+    off_day = source_type == SOURCE_OVERTIME and is_off_day(record)
     refused = record_refusal(emp, record, source_type, cfg, today=today)
     if refused is None:
-        found = _claims().open_claim_for_record(record.id)
+        found = open_off_day_claim(record) if off_day else _claims().open_claim_for_record(record.id)
         if found is not None:
             refused = already_error(found, for_employee=not assign)
     if refused is None:
-        refused = switch_refusal(source_type, cfg, assign=assign)
+        refused = switch_refusal(source_type, cfg, assign=assign and not off_day, off_day=off_day)
     xr = rules_of(cfg)
-    kind = rule_kind(source_type)
+    kind = record_rule_kind(record) if source_type == SOURCE_OVERTIME else rule_kind(source_type)
     out = {
         "type": source_type,
         "recordId": record.id,
@@ -930,6 +1097,14 @@ def source_json(
     if source_type == SOURCE_ALLOWANCE:
         out["minutes"] = int(record.allowance_minutes or 0)
         out["title"] = f"OT allowance of {out['minutes']} min earned on {short_day(record.date)}"
+    elif off_day:
+        names = off_day_holidays(record)
+        value = off_days.record_value(record)
+        out["shifts"] = float(value)
+        out["title"] = f"{off_days.work_label(record.date, names)} {shifts_text(value)} from {short_day(record.date)}"
+        out.update(
+            {"offDay": True, "workLabel": off_days.work_label(record.date, names), "suggestedShifts": float(value)}
+        )
     else:
         value = shift_value(record)
         out["shifts"] = float(value)
@@ -941,9 +1116,10 @@ def already_error(claim: HolidayWorkClaim, *, for_employee: bool):
     state = "waiting for approval" if claim.status == HolidayWorkClaim.STATUS_PENDING else "approved"
     who = "You already have" if for_employee else f"{full_name(claim.employee)} already has"
     when = f" on {date_text(claim.use_date)}" if claim.use_date else ""
+    what = "the Sunday / holiday work" if claim.kind == HolidayWorkClaim.KIND_HOLIDAY_WORK else "the overtime"
     return _error(
         "already_claimed",
-        f"{who} a claim{when} for the overtime of {date_text(claim.work_date)} that is {state}.",
+        f"{who} a claim{when} for {what} of {date_text(claim.work_date)} that is {state}.",
         409,
     )
 
@@ -969,7 +1145,7 @@ def what_text(claim: HolidayWorkClaim) -> str:
     return f"OT shift credit {shifts_text(claim.shifts)} (overtime of {short_day(claim.work_date)})"
 
 
-def _default_reason(claim: HolidayWorkClaim, record: OvertimeRecord, assign: bool) -> str:
+def _default_reason(claim: HolidayWorkClaim, record: OvertimeRecord, assign: bool, raised_by_hr: bool = False) -> str:
     worked = (
         f"Worked until {_hhmm(record.last_punch_out)} on {date_text(record.date)} "
         f"({record.ot_minutes} minutes past the shift end)."
@@ -978,24 +1154,7 @@ def _default_reason(claim: HolidayWorkClaim, record: OvertimeRecord, assign: boo
         placed = f" The {claim.minutes} min late-in allowance is placed on {date_text(claim.use_date)}."
     else:
         placed = f" {shifts_text(claim.shifts)} shift is placed on {date_text(claim.use_date)}."
-    return worked + placed + (" Assigned by HR." if assign else "")
-
-
-def _mark_record_assigned(claim: HolidayWorkClaim, actor: str) -> None:
-    """An ot_shift value HR assigned on a date decides its record (relaxation through the balance, no claim date: the
-    debit on use_date is what relaxes the day), so the old Pay / Assign and detection never touch it again."""
-    OvertimeRecord.objects.filter(pk=claim.overtime_record_id, status=OvertimeRecord.STATUS_DETECTED).update(
-        status=OvertimeRecord.STATUS_ANNOUNCED,
-        compensation_type=OvertimeRecord.TYPE_RELAXATION,
-        shifts=claim.shifts,
-        claim_date=None,
-        announced_by=actor,
-        announced_at=timezone.now(),
-        notes=(
-            f"Assigned by HR {actor} on a chosen date (claim #{claim.id}): {shifts_text(claim.shifts)} shift given on "
-            f"{claim.use_date.isoformat()}."
-        ),
-    )
+    return worked + placed + (" Assigned by HR." if assign else " Raised by HR." if raised_by_hr else "")
 
 
 def _notify_assigned(claim_id: int) -> None:
@@ -1045,10 +1204,13 @@ def create_claim(
 ) -> HolidayWorkClaim:
     """Place a Type 1 allowance / a Type 2 shift value of one OT record on `use_date`. The employee (raised_by_role
     employee) or HR on their behalf raises a PENDING claim (Type 1: the Department Head; Type 2: the Department Head, then
-    HR); `assign` (HR only) saves it APPROVED at once ("Assigned by HR <name>") and applies it: Type 1 works the day out
-    again when it has come, Type 2 writes its credit + debit and relaxes the day. Raises compensation_claims.ClaimError
-    (codes invalid, not_found, not_staff, not_eligible, day_not_eligible, locked, already_claimed 409, no_hod 409,
-    switched_off 403); nothing is saved then."""
+    HR). `assign` (HR only) saves a Type 1 allowance APPROVED at once ("Assigned by HR <name>") and works the day out
+    again when it has come. A Type 2 value is NEVER applied at once (owner 2026-12-02): with `assign` it is raised exactly
+    like HR's claim on the employee's behalf - pending, the Department Head first (no_hod when there is none who may
+    approve it), then HR; HR raising it is not the HR approval (the trail starts empty). Its final approval
+    (compensation_claims.decide) writes the credit + debit and relaxes the day, as for the employee's own claim. Raises
+    compensation_claims.ClaimError (codes invalid, not_found, not_staff, not_eligible, day_not_eligible, locked,
+    already_claimed 409, no_hod 409, switched_off 403); nothing is saved then."""
     from . import compensation_claims as claims
     from . import compensation_placement as places
 
@@ -1058,13 +1220,34 @@ def create_claim(
         raise _error("invalid", "useDate must be a date (YYYY-MM-DD).")
     if raised_by_role not in (HolidayWorkClaim.RAISED_BY_HR, HolidayWorkClaim.RAISED_BY_EMPLOYEE):
         raise _error("invalid", "raised_by_role must be hr or employee.")
+    if (
+        source_type == SOURCE_OVERTIME
+        and OvertimeRecord.all_objects.filter(pk=record_id, ot_type=OvertimeRecord.OT_TYPE_OFF_DAY).exists()
+    ):
+        # a worked Sunday / holiday (2026-12-02): never applied at once, the Department Head then HR whoever raises it
+        return create_off_day_claim(
+            employee=employee,
+            record_id=record_id,
+            use_date=use_date,
+            reason=reason,
+            raised_by_role=raised_by_role,
+            raised_by_name=raised_by_name,
+            request=request,
+        )
     if assign and raised_by_role != HolidayWorkClaim.RAISED_BY_HR:
         raise _error("invalid", "Only HR assigns compensation at once.", 403)
     for_employee = raised_by_role == HolidayWorkClaim.RAISED_BY_EMPLOYEE
+    # owner 2026-12-02: a Type 2 value is never applied at once, whoever raises it. HR's "assign" (and any HR raise) is a
+    # submission: the Department Head, then HR. Type 1 keeps HR's assignment at once.
+    hr_send = source_type == SOURCE_OVERTIME and not for_employee
+    if source_type == SOURCE_OVERTIME:
+        assign = False
     cfg = CompensationConfig.get()
     today = ist_today()
     ctx = claims.context(for_employee=for_employee, today=today, cfg=cfg)
-    err = claims._employee_error(employee, ctx) or switch_refusal(source_type, cfg, assign=assign, master=ctx.master)
+    err = claims._employee_error(employee, ctx) or switch_refusal(
+        source_type, cfg, assign=assign or hr_send, master=ctx.master
+    )
     if err:
         raise err
     text = _clean_reason(reason)
@@ -1135,8 +1318,9 @@ def create_claim(
             problem = claims._effects().check_claim_effects(claim)
             if problem:
                 raise _error("day_not_eligible", problem)
-        claim.reason = text or _default_reason(claim, record, assign)
+        claim.reason = text or _default_reason(claim, record, assign, raised_by_hr=hr_send)
         if assign:
+            # a Type 1 allowance only (a Type 2 value never comes here: see hr_send above)
             now = timezone.now()
             note = f"Assigned by HR {raised_by_name}"
             claim.status = HolidayWorkClaim.STATUS_APPROVED
@@ -1160,16 +1344,15 @@ def create_claim(
             # the database's own guards: one open claim per OT record, one open allowance per day
             raise _error("already_claimed", "This is already claimed: a claim for it is waiting or approved.", 409)
         if assign:
-            if kind == HolidayWorkClaim.KIND_OT_SHIFT:
-                claims.credit_or_debit(claim, raised_by_name)
-                claims.debit_placed(claim, raised_by_name)
-                _mark_record_assigned(claim, raised_by_name)
             transaction.on_commit(lambda cid=claim.id: claims._after_decided(cid))
             transaction.on_commit(lambda cid=claim.id: _notify_assigned(cid))
         else:
             approval.notify_new_request(
                 claims.WORKFLOW, locked, claims.what_text(claim), obj=claim, dedupe=claims.hod_dedupe(claim)
             )
+            if hr_send:
+                # the employee hears that HR raised it for them (in-app + phone push, like every claim HR raises)
+                claims._notify_employee_raised(claim)
     if request is not None:
         from .audit_utils import log_action
 
@@ -1192,31 +1375,315 @@ def create_claim(
                 "status": claim.status,
                 "raisedByRole": raised_by_role,
                 "assigned": assign,
+                # a Type 2 value HR sent (2026-12-02): pending, the Department Head then HR
+                **({"hrStep": True, "sentForApproval": True} if hr_send else {}),
             },
         )
     return claim
 
 
-def created_message(claim: HolidayWorkClaim, *, assign: bool) -> str:
-    """The sentence the 201 answer carries."""
-    emp = claim.employee
-    if assign:
-        if claim.kind == HolidayWorkClaim.KIND_OT_ALLOWANCE:
-            return (
-                f"Applied: the {claim.minutes} min OT allowance of {full_name(emp)} is placed on "
-                f"{date_text(claim.use_date)}."
-            )
-        return (
-            f"Applied: {shifts_text(claim.shifts)} shift of OT compensation is given to {full_name(emp)} on "
-            f"{date_text(claim.use_date)}."
+def create_relaxation_claim(
+    *,
+    employee: Employee,
+    record: OvertimeRecord,
+    use_date: dt.date,
+    shifts: Decimal,
+    raised_by_name: str,
+    request=None,
+) -> HolidayWorkClaim:
+    """Type 2 Assign -> Relaxation through the older body ({records, mode: "relaxation"}, compensation_views._assign_one)
+    of a record the chosen-date rules do not cover (before ot_claims_from). Owner 2026-12-02: a Type 2 value is never
+    applied at once, so it is SENT as a pending ot_shift claim placing `shifts` on `use_date` (hr_step: the Department
+    Head, then HR; the trail starts empty, so HR raising it is not the HR approval), exactly like a value placed on a date:
+    the final approval (compensation_claims.decide) writes the credit, the debit dated `use_date` and relaxes that day.
+
+    The caller holds the employee and record locks and has already checked the record (Type 2, still detected, staff),
+    the claim date (the usable days / the OT month), the claim window and the day (compensation_apply.check_relaxation_day).
+    Here: a Department Head who may approve it (no_hod 409), the workflow on (switched_off 403), no open claim
+    (already_claimed 409), the record's credit covering `shifts` (not_eligible: the approval checks it again) and the
+    chosen day (day_not_eligible). Raises ClaimError; nothing is saved then."""
+    from . import compensation_claims as claims
+
+    problem = claims.hod_problem(employee, for_employee=False)
+    if problem:
+        raise _error("no_hod", problem, 409)
+    if not approval.get_config(T2_WORKFLOW).enabled:
+        raise _error(
+            "switched_off",
+            "Compensation days decided by the Department Head and HR are switched off in Approval Workflow Control, so "
+            "OT shift compensation (Type 2) can't be sent right now.",
+            403,
         )
+    found = claims.open_claim_for_record(record.id)
+    if found is not None:
+        raise already_error(found, for_employee=False)
+    from . import compensation_placement as places
+
+    if places.open_placements(employee.id, use_date, use_date):
+        # one compensation per day, as on the calendar (a waiting one too: compensation_placement.day_options "placed")
+        raise _error(
+            "day_not_eligible",
+            f"{date_text(use_date)}: compensation is already placed on this day (waiting or approved): choose another day.",
+        )
+    credit = shift_value(record)
+    if credit <= 0:
+        raise _error("not_eligible", f"The overtime of {date_text(record.date)} is shorter than a quarter shift.")
+    shifts = Decimal(shifts).quantize(Decimal("0.01"))
+    if shifts > credit:
+        raise _error(
+            "not_eligible",
+            f"The overtime of {date_text(record.date)} earns at most {shifts_text(credit)} shift, so "
+            f"{shifts_text(shifts)} cannot be given.",
+        )
+    claim = HolidayWorkClaim(
+        employee=employee,
+        kind=HolidayWorkClaim.KIND_OT_SHIFT,
+        work_date=record.date,
+        overtime_record=record,
+        shifts=shifts,
+        use_date=use_date,
+        use_shifts=shifts,
+        hr_step=True,
+        requested_by=raised_by_name,
+        raised_by_role=HolidayWorkClaim.RAISED_BY_HR,
+        status=HolidayWorkClaim.STATUS_PENDING,
+        approval_trail=[],
+    )
+    problem = claims._effects().check_claim_effects(claim)
+    if problem:
+        raise _error("day_not_eligible", problem)
+    claim.reason = _default_reason(claim, record, False, raised_by_hr=True)
+    try:
+        with transaction.atomic():
+            claim.save()
+    except IntegrityError:
+        raise _error("already_claimed", "This is already claimed: a claim for it is waiting or approved.", 409)
+    approval.notify_new_request(
+        claims.WORKFLOW, employee, claims.what_text(claim), obj=claim, dedupe=claims.hod_dedupe(claim)
+    )
+    claims._notify_employee_raised(claim)
+    if request is not None:
+        from .audit_utils import log_action
+
+        log_action(
+            request,
+            "create",
+            "compensation",
+            record_id=claim.id,
+            description=(
+                f"Sent {shifts_text(claim.shifts)} shift of OT compensation (Type 2 Assign -> Relaxation) for "
+                f"{employee.employee_code}: overtime of {record.date.isoformat()}, placed on {use_date.isoformat()}; "
+                "waits for the Department Head, then HR"
+            ),
+            new_values={
+                "kind": claim.kind,
+                "overtimeRecordId": record.id,
+                "workDate": record.date.isoformat(),
+                "useDate": use_date.isoformat(),
+                "shifts": str(claim.shifts),
+                "status": claim.status,
+                "raisedByRole": HolidayWorkClaim.RAISED_BY_HR,
+                "hrStep": True,
+                "sentForApproval": True,
+            },
+        )
+    return claim
+
+
+def _off_day_reason(claim: HolidayWorkClaim, record: OvertimeRecord, hr: bool) -> str:
+    """The reason written when none was given: the day worked (the chosen day and the value are on the claim itself, and
+    the Department Head's list prefixes them: compensation_claims.claim_json)."""
+    punched = ""
+    if record.last_punch_out and record.last_punch_out != dt.time(0, 0):
+        punched = f" (last punch {_hhmm(record.last_punch_out)})"
+    return f"Worked on {date_text(record.date)}{punched}; the value is the system's." + (" Raised by HR." if hr else "")
+
+
+def create_off_day_claim(
+    *,
+    employee: Employee,
+    record_id: int,
+    use_date: dt.date,
+    reason: str = "",
+    raised_by_role: str,
+    raised_by_name: str,
+    request=None,
+) -> HolidayWorkClaim:
+    """A worked Sunday / holiday / off Saturday (an off_day record, off_day_work.py) placed WHOLE on a chosen day of its
+    earned month: ONE holiday_work claim naming the record, shifts = use_shifts = the system value, hr_step (the
+    Department Head, then HR: approval workflow compensation_placement), whoever raises it (HR's "assign" never applies
+    it at once). The final approval writes the credit, a debit of the value on use_date and relaxes that day
+    (compensation_claims.decide), exactly like a Sunday HR placed on a date. Raises ClaimError (codes as create_claim);
+    nothing is saved then."""
+    from . import compensation_claims as claims
+
+    for_employee = raised_by_role == HolidayWorkClaim.RAISED_BY_EMPLOYEE
+    cfg = CompensationConfig.get()
+    today = ist_today()
+    ctx = claims.context(for_employee=for_employee, today=today, cfg=cfg)
+    err = claims._employee_error(employee, ctx) or switch_refusal(
+        SOURCE_OVERTIME, cfg, assign=False, master=ctx.master, off_day=True
+    )
+    if err:
+        raise err
+    text = _clean_reason(reason)
+    record = OvertimeRecord.all_objects.filter(pk=record_id, employee=employee).first()
+    if record is not None and off_days.applies_on(record.date):
+        # the worked day and the chosen day worked out again first (never a manual day / a Payroll Done month), outside
+        # the locks, and the row brought in step with it: the value claimed is the system's value of NOW
+        off_days.ensure_record(employee, record.date, today)
+    if use_date <= today:
+        from . import compensation_placement as places
+
+        places.refresh_days(employee, use_date, use_date, today)
+
+    with transaction.atomic():
+        locked = (
+            Employee.objects.select_for_update(of=("self",))
+            .select_related("department", "designation", "branch")
+            .filter(pk=employee.pk)
+            .first()
+        )
+        if locked is None:
+            raise _error("not_found", "Employee not found.", 404)
+        record = (
+            OvertimeRecord.all_objects.select_for_update(of=("self",))
+            .select_related("employee")
+            .filter(pk=record_id, ot_type=OvertimeRecord.OT_TYPE_OFF_DAY)
+            .first()
+        )
+        if record is None or record.employee_id != locked.id:
+            raise _error("not_found", "That Sunday / holiday work was not found (the punches may have changed).", 404)
+        refused = record_refusal(locked, record, SOURCE_OVERTIME, cfg, today=today)
+        if refused is not None:
+            raise refused
+        found = open_off_day_claim(record)
+        if found is not None:
+            raise already_error(found, for_employee=for_employee)
+        # the Department Head step is mandatory, also when HR raises it (as for every placement on a date)
+        problem = claims.hod_problem(locked, for_employee=for_employee)
+        if problem:
+            raise _error("no_hod", problem, 409)
+        value = off_days.record_value(record)
+        day_refused = shift_day_refusal(locked, use_date, value, today, earned=record.date, rule=win.KIND_HOLIDAY_WORK)
+        if day_refused is not None:
+            raise _error(*day_refused)
+        claim = HolidayWorkClaim(
+            employee=locked,
+            kind=HolidayWorkClaim.KIND_HOLIDAY_WORK,
+            work_date=record.date,
+            overtime_record=record,
+            shifts=value,
+            use_date=use_date,
+            use_shifts=value,
+            hr_step=True,
+            requested_by=raised_by_name,
+            raised_by_role=raised_by_role,
+            status=HolidayWorkClaim.STATUS_PENDING,
+            approval_trail=[],
+        )
+        # the relaxation the day will get (a working day, not already a full paid day, at most 1.00 in all)
+        problem = claims._effects().check_claim_effects(claim)
+        if problem:
+            raise _error("day_not_eligible", problem)
+        claim.reason = text or _off_day_reason(claim, record, not for_employee)
+        try:
+            with transaction.atomic():
+                claim.save()
+        except IntegrityError:
+            # the database's own guards: one open claim per record, one open holiday_work claim per day
+            raise _error("already_claimed", "This is already claimed: a claim for it is waiting or approved.", 409)
+        approval.notify_new_request(
+            claims.WORKFLOW, locked, claims.what_text(claim), obj=claim, dedupe=claims.hod_dedupe(claim)
+        )
+        if not for_employee:
+            claims._notify_employee_raised(claim)
+    if request is not None:
+        from .audit_utils import log_action
+
+        log_action(
+            request,
+            "create",
+            "compensation",
+            record_id=claim.id,
+            description=(
+                f"Raised Sunday / holiday work {shifts_text(claim.shifts)} shift for {locked.employee_code}: worked "
+                f"{record.date.isoformat()}, placed on {use_date.isoformat()} (raised by {raised_by_role})"
+            ),
+            new_values={
+                "kind": claim.kind,
+                "overtimeRecordId": record.id,
+                "workDate": record.date.isoformat(),
+                "useDate": use_date.isoformat(),
+                "shifts": str(claim.shifts),
+                "status": claim.status,
+                "raisedByRole": raised_by_role,
+                "hrStep": True,
+            },
+        )
+    return claim
+
+
+def head_name(emp) -> str | None:
+    """The name of the employee's Department Head (the one a claim goes to first), or None when there is none."""
     from .hod_scope import effective_manager
 
     head = effective_manager(emp)
-    who = full_name(head.employee) if head is not None and head.employee_id else "your Department Head"
+    return full_name(head.employee) if head is not None and head.employee_id else None
+
+
+def is_applied(claim: HolidayWorkClaim) -> bool:
+    """Whether a claim this module just saved is already decided (HR's Type 1 assignment); every other one was SENT."""
+    return claim.status == HolidayWorkClaim.STATUS_APPROVED
+
+
+def sent_json(claim: HolidayWorkClaim) -> dict:
+    """The additive keys of a 201 answer (2026-12-02): {applied, sent, stage, hodName, approvalPath}. A Type 2 value (and a
+    worked Sunday / holiday) is always SENT: stage "hod" (the Department Head first, then HR); HR's Type 1 assignment is
+    applied at once (stage null)."""
+    applied = is_applied(claim)
+    two_steps = bool(claim.hr_step)
+    return {
+        "applied": applied,
+        "sent": not applied,
+        "stage": None if applied else "hod",
+        "hodName": None if applied else head_name(claim.employee),
+        "approvalPath": (
+            "HR (applies at once)" if applied else "Department Head, then HR" if two_steps else "Department Head"
+        ),
+    }
+
+
+def created_message(claim: HolidayWorkClaim, *, assign: bool) -> str:
+    """The sentence the 201 answer carries. Only HR's Type 1 assignment says "Applied"; everything else was SENT, a Type 2
+    value (owner 2026-12-02) and a worked Sunday / holiday to the Department Head, then HR, whoever raised it."""
+    emp = claim.employee
+    own = claim.raised_by_role == HolidayWorkClaim.RAISED_BY_EMPLOYEE
+    if assign and is_applied(claim) and claim.kind == HolidayWorkClaim.KIND_OT_ALLOWANCE:
+        return (
+            f"Applied: the {claim.minutes} min OT allowance of {full_name(emp)} is placed on "
+            f"{date_text(claim.use_date)}."
+        )
+    name = head_name(emp)
+    if claim.kind == HolidayWorkClaim.KIND_HOLIDAY_WORK:
+        # a worked Sunday / holiday (2026-12-02): never applied at once, the Department Head then HR
+        who = name or ("your Department Head" if own else "the Department Head")
+        if own:
+            return f"Sent to {who} for approval, then HR."
+        return (
+            f"Sent to {who} for approval, then HR: {shifts_text(claim.shifts)} shift of Sunday / holiday work on "
+            f"{date_text(claim.use_date)} for {full_name(emp)}."
+        )
     if claim.kind == HolidayWorkClaim.KIND_OT_ALLOWANCE:
-        return f"Sent to {who} for approval."
-    return f"Sent to {who} for approval, then HR."
+        return f"Sent to {name or 'your Department Head'} for approval."
+    if own:
+        return f"Sent to {name or 'your Department Head'} for approval, then HR."
+    # a Type 2 value HR sent for the employee (2026-12-02): pending until the Department Head and then HR approve it
+    return (
+        f"Sent to {name or 'the Department Head'} for approval, then HR: {shifts_text(claim.use_shifts or claim.shifts)} "
+        f"shift of OT compensation on {date_text(claim.use_date)} for {full_name(emp)}. It is applied to the attendance "
+        "only after both approve."
+    )
 
 
 def calendar_window(

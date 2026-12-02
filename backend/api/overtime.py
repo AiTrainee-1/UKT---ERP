@@ -617,7 +617,8 @@ def run_detection_job(today: date_type | None = None) -> dict:
     every active staff member. Does nothing at all while the master switch or both OT features are off."""
     gates = _gates()
     if gates is None:
-        return {"skipped": True}
+        # the worked Sundays / holidays pass has its own switches (2026-12-02)
+        return {"skipped": True, "offDay": _off_day_job(today)}
     settings, config = gates
     today = today or ist_today()
     recomputed = recompute_stale_days(today - timedelta(days=RECOMPUTE_DAYS), today, settings=settings)
@@ -629,7 +630,20 @@ def run_detection_job(today: date_type | None = None) -> dict:
         "created": result.created,
         "updated": result.updated,
         "deleted": result.deleted,
+        "offDay": _off_day_job(today),
     }
+
+
+def _off_day_job(today=None) -> dict:
+    """The worked Sundays / holidays / off Saturdays of the last 90 days kept in step as Type 2 items (owner 2026-12-02,
+    off_day_work.run_job: its own switches, the master switch and Sunday / holiday work). Never breaks the OT pass."""
+    try:
+        from .off_day_work import run_job
+
+        return run_job(today)
+    except Exception:
+        logger.exception("The Sunday / holiday work pass failed")
+        return {"skipped": True, "error": True}
 
 
 def next_working_day(emp, d: date_type, assignments=None, lookahead: int = rules.LOOKBACK_DAYS):

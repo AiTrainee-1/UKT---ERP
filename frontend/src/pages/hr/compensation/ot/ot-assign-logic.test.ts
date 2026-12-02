@@ -9,6 +9,8 @@ import {
   allowanceDayOk,
   allowanceDayProblem,
   appliedText,
+  assignedTitle,
+  itemPause,
   assignSummaryText,
   availableItems,
   balanceLine,
@@ -171,8 +173,27 @@ describe("the words of the dialog", () => {
       "Asha K's on-time limit on Thu 8 Oct moves by 30 min: arriving within it is not Late. Thu 8 Oct was late by 12 min: it is worked out again without the Late mark. It applies at once.",
     );
     expect(assignSummaryText("Asha K", { type: "shift" }, { minutes: 0, value: 0.5 }, "2026-10-20")).toBe(
-      "Asha K gets 0.50 shift off on Tue 20 Oct. It applies at once, with no Department Head step.",
+      "Asha K gets 0.50 shift off on Tue 20 Oct. It is sent to the Department Head, then HR: nothing is given until HR approves it.",
     );
+    // a Type 2 value is sent for approval (owner 2026-12-02); an allowance is applied
+    expect(assignedTitle({ type: "shift" })).toBe("Sent for approval");
+    expect(assignedTitle({ type: "allowance" })).toBe("Applied");
+    expect(appliedText("Asha K", { type: "shift" }, "2026-10-20")).toBe(
+      "Asha K: Tue 20 Oct is sent to the Department Head, then HR. Nothing is given until HR approves it.",
+    );
+    // a worked Sunday is named as such
+    expect(
+      itemTitle({
+        type: "shift",
+        workDate: "2026-11-22",
+        minutes: null,
+        shifts: 1,
+        offDay: true,
+        workLabel: "Sunday work",
+      }),
+    ).toBe("Sunday work of Sun 22 Nov · 1.00 shift");
+    expect(itemPause({ reason: "Paused: Type 2 is off", setting: "shift-enabled" }, { offDay: true })).toBeNull();
+    expect(itemPause({ reason: "Paused: Type 2 is off", setting: "shift-enabled" }, { offDay: false })).not.toBeNull();
     expect(appliedText("Asha K", { type: "allowance" }, "2026-10-20")).toContain("placed on Tue 20 Oct");
   });
 });
@@ -334,7 +355,9 @@ describe("Type 1 rows as balance items", () => {
       tone: "warning",
       title: "Raised by the employee; approved by Suresh, waiting for HR to decide.",
     });
-    expect(claimChip({ ...base, stage: "hod" }).text).toBe("Claim pending");
+    // a Type 2 claim names whose turn it is (the Department Head, then HR); a Type 1 claim keeps "Claim pending"
+    expect(claimChip({ ...base, stage: "hod" }).text).toBe("Waiting for the Department Head");
+    expect(claimChip({ ...base, kind: "ot_allowance", stage: "hod" }).text).toBe("Claim pending");
   });
 });
 
@@ -358,6 +381,12 @@ describe("the balance of Assign compensation", () => {
     canClaim: status === "available",
     canUseToday: false,
     claim: null,
+    offDay: false,
+    workKind: null,
+    workLabel: null,
+    holidayName: null,
+    compType: null,
+    suggestedShifts: null,
   });
   const balance: Pick<OtBalance, "allowance" | "shift"> = {
     allowance: {

@@ -178,6 +178,9 @@ export type OvertimeRow = {
   claimRules?: boolean;
   /** Why an otherwise claimable record cannot be claimed (no Department Head who may approve it ...), else null. */
   claimProblem?: string | null;
+  /** How it is claimed now (2026-12-02): "choose_date" = a Type 2 record from 1 Oct 2026 is never claimed without a date
+   *  (POST claims answers 400 use_ot_shift_claims): HR uses Choose date, the employee picks the day in the apps. */
+  claimIn?: string | null;
   /** Type 1: the working day an approved allowance applies to (the next working day after the OT date). Optional. */
   appliesOn?: string | null;
   /** Type 2: the working shift the credit is measured against, in minutes (end - start - lunch). Optional. */
@@ -195,9 +198,13 @@ export type OvertimeRow = {
   claimId?: number | null;
   /** "hod" | "hr" while the claim waits; null otherwise. */
   stage?: "hod" | "hr" | null;
-  /** HR can assign it on a date now (POST compensation/ot/assign, applies at once): an available item of an active staff
-   *  employee with its type switched on. */
+  /** HR can assign it on a date now (POST compensation/ot/assign): an available item of an active staff employee with its
+   *  type switched on. A Type 1 allowance then applies at once; a Type 2 value is SENT to the Department Head, then HR
+   *  (owner 2026-12-02; `assignMode`). */
   canAssignDate?: boolean;
+  /** What HR's assignment does (2026-12-02): "apply" = at once (Type 1), "send" = to the Department Head, then HR
+   *  (Type 2). Absent on an older backend. */
+  assignMode?: "apply" | "send" | null;
   /** The OT claims date (the same on every row). */
   otClaimsFrom?: string | null;
   // ── the claim window (2026-12-01): additive ──
@@ -265,15 +272,43 @@ export type OvertimeAssignBody = {
   claimDate?: string | null;
 };
 
-/** A record the server could not assign, with the reason in a plain sentence. */
-export type OvertimeSkipped = { employeeId: number | null; date: string | null; reason: string };
+/** A record the server could not assign, with the reason in a plain sentence (`code`: whole_value, no_hod,
+ *  claim_conflict, day_not_eligible, not_eligible ...). */
+export type OvertimeSkipped = { employeeId: number | null; date: string | null; reason: string; code?: string };
 
-export type OvertimeAssignResult = { assigned: number; results: OvertimeRow[]; skipped: OvertimeSkipped[] };
+/** A record sent for approval instead of given (2026-12-02: Relaxation of a Type 2 record): its pending claim. */
+export type OvertimeSentClaim = {
+  employeeId: number;
+  date: string;
+  claimId: number | null;
+  useDate: string | null;
+  shifts: number | null;
+  message: string | null;
+  stage: "hod" | "hr" | null;
+  hodName: string | null;
+  approvalPath: string | null;
+};
+
+export type OvertimeAssignResult = {
+  /** Records decided at once (Payment). */
+  assigned: number;
+  results: OvertimeRow[];
+  skipped: OvertimeSkipped[];
+  /** Records SENT to the Department Head, then HR (Relaxation of a Type 2 record, 2026-12-02); [] on an older backend. */
+  sentClaims?: OvertimeSentClaim[];
+  /** How many were sent (2026-12-02). */
+  sent?: number | boolean;
+  /** The server's sentence about what was done. */
+  message?: string | null;
+};
 
 /**
- * HR assigns Type 2 compensation (Relaxation or Payment) to detected rows. A record that cannot be assigned comes back in
- * `skipped` and the others still go through; when NOTHING could be assigned the server answers 400 with the same
- * `skipped` list in the error body (`ApiError.data`).
+ * HR assigns Type 2 compensation (Relaxation or Payment) to detected rows. Payment is decided at once (`assigned`,
+ * `results`); Relaxation is SENT to the employee's Department Head, then HR (2026-12-02: `sentClaims`, the rows stay
+ * detected with their pending claim), and the answer is 200 even when nothing was decided at once. A record that cannot go
+ * through comes back in `skipped` and the others still do; when NOTHING went through the server answers 400 (or 409 / 403
+ * with a top-level `code`: claim_conflict, already_claimed, no_hod, switched_off) with the `skipped` list in the error body
+ * (`ApiError.data`).
  */
 export const useAssignOvertime = () => {
   const queryClient = useQueryClient();
@@ -395,6 +430,9 @@ export type BalanceDetail = {
   expiring?: BalanceExpiring[];
   /** What can be used today (only credits whose window is open). */
   usableNow?: number;
+  /** What expired unused (the nightly expiry's debits, 2026-12-02): never counted in `used`. Absent on an older backend
+   *  (the page then adds up the entries of source "expired"). */
+  expired?: number;
 };
 
 export const getBalancesQueryKey = () => ["/api/compensation/balance", "all"] as const;
@@ -687,9 +725,17 @@ export type HolidayWorkEligibleEmployee = {
   spanMinutes: number | null;
   attendanceStatus: string | null;
   eligible: boolean;
-  /** Why this person cannot be claimed for (an open claim, no punches ...). */
+  /** Why this person cannot be claimed for (an open claim, no punches, less than a quarter shift ...). */
   reason: string | null;
   claim: { id: number; status: HolidayWorkStatus; shifts: number } | null;
+  // ── the system value (2026-12-02): additive, an older backend sends none ──
+  /** The system's value of the day worked (the day's shifts by the attendance, in quarters, at most 1.00): the only value
+   *  a claim can have on a `systemValue` day. null = less than a quarter shift (then `eligible` is false with the reason). */
+  suggestedShifts?: number | null;
+  /** True on a day valued by the system (from 1 Oct 2026). */
+  systemValue?: boolean;
+  /** The shifts the stored attendance day earns, before the quarters (null when there is no stored day). */
+  shiftsEarned?: number | null;
 };
 
 export type HolidayWorkEligibleResponse = {
@@ -715,12 +761,20 @@ export type HolidayWorkEligibleResponse = {
   enabled: HolidayWorkEnabled;
   counts: { worked: number; eligible: number };
   employees: HolidayWorkEligibleEmployee[];
+  /** True on a day from 1 Oct 2026 (owner 2026-12-02): each employee's value is the system's (`suggestedShifts`), raised
+   *  without choosing one, and the claim goes to the Department Head, then HR. False / absent: the earlier rules (a chosen
+   *  0.25..1.00, the Department Head alone). */
+  systemValue?: boolean;
+  /** "Department Head, then HR" | "Department Head". Absent on an older backend. */
+  approvalPath?: string | null;
 };
 
-/** Who worked on a Sunday / holiday, with their punches, so HR can pick them. Idle until a date is chosen. */
-export const useHolidayWorkEligible = (date: string) =>
+/** Who worked on a Sunday / holiday, with their punches, so HR can pick them. Idle until a date is chosen. `live`: read
+ *  again every 30 s (a claim made in the apps meanwhile takes the person off the list). */
+export const useHolidayWorkEligible = (date: string, options: { live?: boolean } = {}) =>
   useQuery<HolidayWorkEligibleResponse>({
     queryKey: ["/api/compensation/holiday-work/eligible", date],
+    ...(options.live ? { refetchInterval: 30_000, refetchOnWindowFocus: true as const } : {}),
     queryFn: () =>
       customFetch<HolidayWorkEligibleResponse>(withParams("/api/compensation/holiday-work/eligible", { date })),
     enabled: /^\d{4}-\d{2}-\d{2}$/.test(date),
@@ -729,11 +783,14 @@ export const useHolidayWorkEligible = (date: string) =>
 export type RaiseHolidayWorkBody = {
   workDate: string;
   reason: string;
-  items: { employeeId: number; shifts: ShiftsValue }[];
+  /** `shifts` left out on a system-value day: the server takes each employee's system value (another value is refused,
+   *  400 with problems[].code "system_value"). */
+  items: { employeeId: number; shifts?: ShiftsValue }[];
 };
 
-/** Why one employee of a request could not be claimed for (the request is all-or-nothing, so nothing was raised). */
-export type HolidayWorkProblem = { employeeId: number; error: string };
+/** Why one employee of a request could not be claimed for (the request is all-or-nothing, so nothing was raised).
+ *  `code` "system_value": the shifts sent were not the system's value. */
+export type HolidayWorkProblem = { employeeId: number; error: string; code?: string };
 
 export type RaiseHolidayWorkResult = { created: number; warnings: string[]; claims: HolidayWorkClaim[] };
 
@@ -767,9 +824,9 @@ export const useWithdrawHolidayWork = () => {
 export type ReportPeriod = "today" | "week" | "month";
 
 /**
- * What a birthday gave: paid_leave (absent / on leave), comp_to_place (worked: Birthday Compensation still to place, the
- * month not over), comp_placed (all of it placed: waiting or approved), comp_lapsed (the month ended with some never
- * placed), credit_pending / credit_approved (a birthday credit claim raised before 2026-11-25), upcoming (not come yet),
+ * What a birthday gave: paid_leave (absent / on leave), comp_to_place (worked: Birthday Compensation still to place, its
+ * request deadline not passed), comp_placed (all of it placed: waiting or approved), comp_lapsed (the request deadline, the
+ * 8th of the next month by default, passed with some never placed), credit_pending / credit_approved (a birthday credit claim raised before 2026-11-25), upcoming (not come yet),
  * off_day (Sunday, holiday, off Saturday: nothing), not_eligible (not staff, joined later ...), old_rule (before the claims
  * date: the old automatic leave). credit_claimable / credit_rejected are what an older server sends for a worked birthday.
  */
@@ -853,9 +910,14 @@ export type BirthdaysParams = {
   outcome?: string;
 };
 
-export const useCompensationBirthdays = (params: BirthdaysParams) =>
+export const useCompensationBirthdays = (
+  params: BirthdaysParams,
+  options: { live?: boolean; enabled?: boolean } = {},
+) =>
   useQuery<BirthdaysResponse>({
     queryKey: ["/api/compensation/birthdays", params],
+    enabled: options.enabled ?? true,
+    ...(options.live ? { refetchInterval: 30_000, refetchOnWindowFocus: true as const } : {}),
     queryFn: () => customFetch<BirthdaysResponse>(withParams("/api/compensation/birthdays", { ...params })),
   });
 

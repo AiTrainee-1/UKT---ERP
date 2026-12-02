@@ -148,6 +148,9 @@ class ClaimsBase(TestCase):
                 # the 2026-11-19 claim workflow these tests pin, as it stood before migration 0210 moved the chosen-date
                 # rules to 1 Oct 2026 (tests_ot_claims_v2 / tests_no_auto_compensation cover those)
                 "ot_claims_from": date(2026, 11, 1),
+                # the holiday-work claim these tests pin (a value chosen by the employee / HR, the Department Head alone) is
+                # the rule of a day before off_day_claims_from (2026-12-02: tests_off_day_work covers the system value)
+                "off_day_claims_from": date(2099, 1, 1),
             },
         )
         from .models import Holiday
@@ -896,6 +899,30 @@ class ListAndAccessTests(ClaimsBase):
         self.assertEqual(self.get("/api/compensation/claims", month=9).json()["total"], 0)
         self.assertEqual(self.get("/api/compensation/claims", anyMonth=1, employeeId=self.asha.id).json()["total"], 3)
         self.assertEqual(self.get("/api/compensation/claims", kind="nope").status_code, 400)
+
+    def test_hr_list_status_applied_is_pending_or_rejected(self):
+        # 2026-12-02: the HRMS "Applied" tab asks status=applied (submitted and not given: waiting or rejected)
+        self.made(self.emp_claim({"kind": "holiday_work", "date": SUNDAY.isoformat(), "reason": "Dispatch"}))
+        self.old_birthday()
+        self.hr_claim(
+            {
+                "kind": "ot_shift",
+                "date": OT_SHIFT_DAY.isoformat(),
+                "items": [{"employeeId": self.asha.id, "overtimeRecordId": self.shift_rec.id}],
+            }
+        )
+        rows = list(HolidayWorkClaim.objects.order_by("id"))
+        self.assertEqual(len(rows), 3)
+        HolidayWorkClaim.objects.filter(pk=rows[0].pk).update(status=HolidayWorkClaim.STATUS_APPROVED)
+        HolidayWorkClaim.objects.filter(pk=rows[1].pk).update(status=HolidayWorkClaim.STATUS_REJECTED)
+        applied = self.get("/api/compensation/claims", anyMonth=1, status="applied").json()
+        self.assertEqual(sorted(i["id"] for i in applied["items"]), sorted([rows[1].pk, rows[2].pk]))
+        self.assertEqual({i["status"] for i in applied["items"]}, {"pending", "rejected"})
+        # the kind filter still applies; the summary still ignores the status filter
+        one = self.get("/api/compensation/claims", anyMonth=1, status="applied", kind="ot_shift").json()
+        self.assertEqual([i["id"] for i in one["items"]], [rows[2].pk])
+        self.assertEqual(applied["summary"]["byStatus"], {"pending": 1, "approved": 1, "rejected": 1})
+        self.assertEqual(self.get("/api/compensation/claims", status="given").status_code, 400)
 
     def test_the_old_holiday_work_list_shows_only_holiday_work(self):
         self.made(self.emp_claim({"kind": "holiday_work", "date": SUNDAY.isoformat(), "reason": "x"}))

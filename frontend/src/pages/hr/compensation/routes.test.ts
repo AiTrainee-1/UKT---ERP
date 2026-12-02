@@ -89,10 +89,23 @@ describe("the nested subtabs", () => {
       "How the suggested shifts are worked out",
     ]);
     expect(LEAVE_NESTED.announcements.map((n) => n.value)).toEqual(["announce", "list"]);
-    // one claim workflow: raise, every claim, the balances, every credit and debit (with the earlier credits as a section)
-    expect(LEAVE_NESTED["holiday-work"].map((n) => n.label)).toEqual(["Raise a claim", "Claims", "Balance", "Credits"]);
-    expect(LEAVE_NESTED["holiday-work"].map((n) => n.value)).toEqual(["raise", "claims", "balance", "credits"]);
-    expect(LEAVE_NESTED.birthdays.map((n) => n.value)).toEqual(["list", "how"]);
+    // owner 2026-12-02: ONE row, Available | Applied | Redeemed | Balance | Credits (the first two keep their addresses)
+    expect(LEAVE_NESTED["holiday-work"].map((n) => n.label)).toEqual([
+      "Available",
+      "Applied",
+      "Redeemed",
+      "Balance",
+      "Credits",
+    ]);
+    expect(LEAVE_NESTED["holiday-work"].map((n) => n.value)).toEqual([
+      "raise",
+      "claims",
+      "redeemed",
+      "balance",
+      "credits",
+    ]);
+    expect(LEAVE_NESTED.birthdays.map((n) => n.value)).toEqual(["list", "applied", "redeemed", "how"]);
+    expect(LEAVE_NESTED.birthdays.map((n) => n.label)).toEqual(["Available", "Applied", "Redeemed", "How it works"]);
     expect(HISTORY_NESTED["company-windows"].map((n) => n.value)).toEqual(["late-in", "early-out"]);
     expect(HISTORY_NESTED["holiday-work"].map((n) => n.value)).toEqual(["work", "redeemed"]);
   });

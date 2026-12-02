@@ -28,9 +28,11 @@ import {
   allowanceDayProblem,
   appliedText,
   assignSummaryText,
+  assignedTitle,
   itemTitle,
   lateOf,
   minutesOf,
+  offDayLabel,
   valueOf,
   wholeDayOk,
   wholeDayProblem,
@@ -41,9 +43,11 @@ import type { Pause } from "./ot-logic";
 /**
  * HR assigns one OT item on a date it picks (owner brief 2026-11-30): a Type 1 allowance (its minutes move that day's
  * on-time limit: a late day it covers, or a day still to come) or a Type 2 record's shift value (placed WHOLE on a day that
- * takes it). The month is the server's calendar for the item (GET /compensation/placements/calendar, source
- * `allowance:<id>` / `overtime:<id>`); a day that cannot be chosen is greyed out and says why when it is pressed. Assign
- * applies it at once (HR is the approver: no Department Head step) and it shows in the employee's claim history.
+ * takes it; also a worked Sunday / holiday served as a Type 2 item). The month is the server's calendar for the item (GET
+ * /compensation/placements/calendar, source `allowance:<id>` / `overtime:<id>`); a day that cannot be chosen is greyed out
+ * and says why when it is pressed. An allowance applies at once (HR is the approver); a Type 2 value is SENT for approval
+ * (owner 2026-12-02): the Department Head, then HR, and nothing is given until HR approves it (Requests, or Compensation
+ * Leave > Applied). Either shows in the employee's claim history.
  */
 export function OtAssignDialog({
   target,
@@ -99,6 +103,7 @@ export function OtAssignBody({
   const cal = query.data;
   const code = cal?.employee.employeeCode || target.employeeCode;
   const allowance = target.item.type === "allowance";
+  const offDay = offDayLabel(target.item);
 
   return (
     <div className="space-y-4">
@@ -108,16 +113,16 @@ export function OtAssignBody({
             <CalendarPlus size={16} aria-hidden />
           </span>
           <span data-testid="ota-title">
-            {allowance ? "Assign OT allowance" : "Assign shift compensation"} to {target.employeeName}
+            {allowance
+              ? `Assign OT allowance to ${target.employeeName}`
+              : `Send ${offDay ? offDay.toLowerCase() : "shift compensation"} of ${target.employeeName} for approval`}
           </span>
         </DialogTitle>
         <DialogDescription data-testid="ota-description">
           {code && <span className="font-mono">{code} · </span>}
           {allowance
-            ? "Pick a late day the allowance covers (its late minutes are shown) or a day still to come."
-            : "Pick a working day that can take the whole value."}{" "}
-          HR&apos;s assignment applies at once, with no Department Head step, and shows in the employee&apos;s claim
-          history.
+            ? "Pick a late day the allowance covers (its late minutes are shown) or a day still to come. HR's assignment applies at once, with no Department Head step, and shows in the employee's claim history."
+            : "Pick a working day that can take the whole value. It is sent to the employee's Department Head, then HR: nothing is given until HR approves it (in Requests, or under Compensation Leave → Applied). It shows in the employee's claim history."}
         </DialogDescription>
       </DialogHeader>
 
@@ -186,6 +191,7 @@ function Loaded({
   const once = useSingleFlight();
   const { item } = target;
   const allowance = item.type === "allowance";
+  const offDay = offDayLabel(item);
   const minutes = minutesOf(cal.source, item);
   const value = valueOf(cal.source, item);
   const reasonMax = cal.reasonMax || REASON_MAX_DEFAULT;
@@ -259,10 +265,12 @@ function Loaded({
           useDate: pick,
           reason: text,
         });
-        // the server's sentence starts "Applied: ..." like the title, so the title is not said twice
+        // the server's sentence starts "Applied: ..." / "Sent ..." like the title, so the title is not said twice
+        // the server says whether it applied it (Type 1) or sent it for approval (Type 2); an older one: the type decides
+        const title = res.sent ? "Sent for approval" : res.applied ? "Applied" : assignedTitle(item);
         const said = (res.message ?? "").replace(/^Applied:\s*/i, "");
         toast({
-          title: "Applied",
+          title,
           description: said
             ? said.charAt(0).toUpperCase() + said.slice(1)
             : appliedText(target.employeeName, item, pick),
@@ -288,9 +296,16 @@ function Loaded({
             {itemTitle({ ...item, minutes, shifts: value })}
           </p>
           <p className="text-xs tabular-nums text-slate-500" data-testid="ota-source-figures">
-            {allowance ? `${minutesText(minutes)} allowance` : `${shiftWord(value)}, placed whole`}
+            {allowance
+              ? `${minutesText(minutes)} allowance`
+              : `${offDay ? "System value " : ""}${shiftWord(value)}, placed whole`}
           </p>
         </div>
+        {!allowance && (
+          <p className="text-[11px] font-semibold text-indigo-700" data-testid="ota-approval-path">
+            Approval: the Department Head, then HR.
+          </p>
+        )}
         {item.extraMinutes != null && item.extraMinutes > 0 && (
           <p className="text-[11px] text-slate-500">
             Earned by {minutesText(item.extraMinutes)} past the shift end on {dayText(item.workDate)}.
@@ -381,7 +396,9 @@ function Loaded({
             {blocked
               ? "Nothing can be assigned from here now: see the note above."
               : valid
-                ? "Assign applies it at once."
+                ? allowance
+                  ? "Assign applies it at once."
+                  : "Send passes it to the Department Head, then HR."
                 : "Pick a day to assign it to."}
           </p>
           <div className="flex flex-wrap gap-2">
@@ -405,7 +422,7 @@ function Loaded({
               ) : (
                 <CalendarCheck size={14} className="mr-1" aria-hidden />
               )}
-              Assign
+              {allowance ? "Assign" : "Send for approval"}
             </Button>
           </div>
         </div>

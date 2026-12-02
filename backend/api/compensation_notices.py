@@ -272,6 +272,14 @@ def claim_raised_text(claim) -> tuple[str, str]:
             f"HR claimed your late-in allowance ({claim.minutes or 0} min) for the extra hours on {when}. "
             "It is waiting for your Department Head."
         )
+    elif claim.kind == "ot_shift" and getattr(claim, "use_date", None):
+        # a Type 2 value HR sent on a chosen date (2026-12-02): never applied before both approvals
+        return (
+            f"Compensation claim raised: {label}",
+            f"HR sent your OT shift compensation ({_shifts(claim.use_shifts or claim.shifts)}, overtime of {when}) for "
+            f"{_day(claim.use_date)}. It is waiting for your Department Head, then HR: the day is given only after both "
+            "approve.",
+        )
     else:
         body = (
             f"HR claimed {_shifts(claim.shifts)} of compensation for you ({label.lower()}, {when}). "
@@ -306,8 +314,9 @@ def claim_raised(claim) -> None:
 
 
 # ── OT claims on a chosen date (2026-11-30, ot_claims.py) ─────────────────────────────────────────────────────────────
-# HR assigning a Type 1 allowance / a Type 2 shift value on a date applies it at once: the employee is told in the app and on
-# the phone (a Notification row is the push). Never WhatsApp or email.
+# HR assigning a Type 1 allowance on a date applies it at once: the employee is told in the app and on the phone (a
+# Notification row is the push). Never WhatsApp or email. (A Type 2 value HR assigned before 2026-12-02 was applied at once
+# too; since then it is sent to the Department Head, then HR, and the employee gets claim_raised instead.)
 
 
 def claim_assigned_text(claim) -> tuple[str, str]:

@@ -389,16 +389,37 @@ def _raise_claims(request: Request) -> Response:
     items, error = _requested_items(data)
     if error:
         return _bad(error)
+    from . import off_day_work
+
+    # from 1 Oct 2026 (owner 2026-12-02): the system's value only (the day's shifts in quarters, at most 1.00); a claim
+    # sent without shifts takes it, one with other shifts is refused; it goes to the Department Head, THEN HR
+    system = off_day_work.applies_on(work_date)
     shifts_by_employee: dict[int, object] = {}
     for emp_id, raw in items:
         value = parse_shifts(raw)
         if value is None:
             if raw in (None, ""):
+                if system:
+                    shifts_by_employee[emp_id] = None  # the system's value, worked out below
+                    continue
                 return _bad(f"shifts is required: {SHIFT_TEXT}.")
             return _bad(f"shifts must be {SHIFT_TEXT}.")
         shifts_by_employee[emp_id] = value
 
     ids = list(shifts_by_employee)
+    records: dict = {}
+    if system and not approval.get_config("compensation_placement").enabled:
+        return _bad(
+            "Compensation days decided by the Department Head and HR are switched off in Approval Workflow Control, so "
+            "Sunday / holiday work can't be claimed right now.",
+            403,
+            code="switched_off",
+        )
+    if system:
+        # each day worked out again and its off_day row brought in step, outside the locks (never a manual day / a
+        # Payroll Done month)
+        for emp in scope_to_branch(Employee.objects.all(), request).filter(pk__in=ids):
+            records[emp.id] = off_day_work.ensure_record(emp, work_date)
     hr_name = get_hr_display_name(request)
     with transaction.atomic():
         # Locking the employees serialises two people raising the same claim at the same moment.
@@ -415,8 +436,24 @@ def _raise_claims(request: Request) -> Response:
         for emp_id in ids:
             emp = employees.get(emp_id)
             message = "Employee not found." if emp is None else _employee_problem(emp, evidence, claims, work_date)
+            code = None
+            if message is None and system:
+                record = records.get(emp_id)
+                value = off_day_work.record_value(record) if record is not None else None
+                asked = shifts_by_employee[emp_id]
+                if not value:
+                    message = (
+                        f"{full_name(emp)}'s work on {date_text(work_date)} is less than a quarter shift by the "
+                        "attendance, so there is no compensation to claim."
+                    )
+                elif asked is not None and asked != value:
+                    from .compensation_claims import SYSTEM_VALUE_CODE, system_value_text
+
+                    message, code = system_value_text(emp, work_date, value, asked), SYSTEM_VALUE_CODE
+                else:
+                    shifts_by_employee[emp_id] = value
             if message:
-                problems.append({"employeeId": emp_id, "error": message})
+                problems.append({"employeeId": emp_id, "error": message, **({"code": code} if code else {})})
         if problems:
             if len(ids) == 1:
                 status = 404 if ids[0] not in employees else 400
@@ -441,6 +478,10 @@ def _raise_claims(request: Request) -> Response:
                 status=HolidayWorkClaim.STATUS_PENDING,
                 requested_by=hr_name,
                 approval_trail=[],
+                # from 1 Oct 2026 (2026-12-02): it names the day's off_day row and goes to the Department Head, THEN HR
+                # (approval workflow compensation_placement); a credit to the balance (no date chosen here)
+                overtime_record=records.get(emp_id) if system else None,
+                hr_step=system,
             )
             from .compensation_claims import hod_dedupe
 
@@ -644,6 +685,12 @@ def feature_block_for_withdraw() -> Response | None:
     return None
 
 
+def _system_value_day(work_date) -> bool:
+    from . import off_day_work
+
+    return off_day_work.applies_on(work_date)
+
+
 def _punch_rows(work_date, employee_ids) -> dict[int, dict]:
     """{employee_id: {n, first, last}}: the day's punches per employee (one query)."""
     return {
@@ -686,6 +733,10 @@ def holiday_work_eligible(request: Request) -> Response:
         "maxAgeDays": MAX_CLAIM_AGE_DAYS,
         "earliestDate": (today - timedelta(days=MAX_CLAIM_AGE_DAYS)).isoformat(),
         "enabled": _enabled_block(request),
+        # 2026-12-02: true = each employee's value is the system's (employees[].suggestedShifts), placed whole, and the
+        # claim goes to the Department Head, then HR
+        "systemValue": _system_value_day(work_date),
+        "approvalPath": "Department Head, then HR" if _system_value_day(work_date) else "Department Head",
         "employees": [],
         "counts": {"worked": 0, "eligible": 0},
     }
@@ -715,12 +766,23 @@ def holiday_work_eligible(request: Request) -> Response:
     ids = [e.id for e in people]
     claims = open_claims(work_date, ids)
     day_records = {r.employee_id: r for r in AttendanceDayRecord.objects.filter(date=work_date, employee_id__in=ids)}
+    from . import off_day_work
+
+    # from 1 Oct 2026 (owner 2026-12-02): the system's value of each employee's work (no write: the stored days)
+    system = off_day_work.applies_on(work_date)
+    values = off_day_work.values_for(work_date, ids) if system else {}
     rows = []
     for emp in sorted(people, key=lambda e: (e.first_name, e.last_name, e.employee_code)):
         reason = _employee_problem(emp, on_record, claims, work_date)
         shown = punches.get(emp.id)
         record = day_records.get(emp.id)
         existing = claims.get(emp.id)
+        value = values.get(emp.id)
+        if reason is None and system and value is None:
+            reason = (
+                f"{full_name(emp)}'s work on {date_text(work_date)} is less than a quarter shift by the attendance, so "
+                "there is no compensation to claim."
+            )
         span = None
         if shown and shown["first"] and shown["last"]:
             span = (shown["last"].hour * 60 + shown["last"].minute) - (shown["first"].hour * 60 + shown["first"].minute)
@@ -732,6 +794,13 @@ def holiday_work_eligible(request: Request) -> Response:
                 "lastPunch": _hhmm(shown["last"]) if shown else (_hhmm(record.last_punch) if record else None),
                 "spanMinutes": span,
                 "attendanceStatus": record.status if record else None,
+                # 2026-12-02: the system's value (the day's shifts in quarters, at most 1.00) - the only value a claim
+                # can have from 1 Oct 2026 (null: less than a quarter shift / the earlier rules: any value)
+                "suggestedShifts": float(value) if value is not None else None,
+                "systemValue": system,
+                "shiftsEarned": float(record.shifts_earned)
+                if record is not None and record.shifts_earned is not None
+                else None,
                 "eligible": reason is None and message is None,
                 "reason": reason or message,
                 "claim": (

@@ -12,8 +12,10 @@ extra right on top of Edit; a role that never set it keeps "edit = approve").
                    | allowance:<Type 1 OT record id> (OT claims v2, 2026-11-30)
           -> {employee, source, balance, window, month, amounts, days, placements, approvalPath, workflowOn, hodProblem}
           An overtime record under the chosen-date rules (ot_claims.py) and an allowance are assigned by HR with POST
-          /api/compensation/ot/assign (applies at once): their source carries assignAtOnce, an overtime value is placed
-          WHOLE (each selectable day's amounts = [the value]) and an allowance's days carry isLate / lateMinutes.
+          /api/compensation/ot/assign: their source carries assignAtOnce, an overtime value is placed WHOLE (each
+          selectable day's amounts = [the value]) and an allowance's days carry isLate / lateMinutes. Only an allowance
+          applies at once (source.appliesAtOnce, approvalPath "HR (applies at once)"); an overtime value is sent to the
+          Department Head, then HR (owner 2026-12-02; approvalPath the placement pipeline).
     POST  /api/compensation/placements
           {employeeId, source: {type, id?, date?}, useDate, shifts, creditShifts?, reason?} -> 201 {claim, message}
           (creditShifts: the credit of a Sunday / holiday worked placed at once, 1.00 by default)
@@ -191,9 +193,12 @@ def placement_calendar(request: Request) -> Response:
             d.to_json(minutes)
             for d in ot_claims.allowance_days(emp, first, last, today, cfg=ctx.cfg, earned=source.work_date)
         ]
-    elif source.assign_at_once:
+    elif source.assign_at_once or source.whole:
+        from . import comp_window
         from . import ot_claims
 
+        # a Type 2 value, or a worked Sunday / holiday's system value (2026-12-02): only a day taking ALL of it
+        value = source.total if source.whole else (source.total or ot_claims.shift_value(source.record))
         days_json = [
             ot_claims.shift_day_json(d)
             for d in ot_claims.shift_days(
@@ -201,9 +206,10 @@ def placement_calendar(request: Request) -> Response:
                 first,
                 last,
                 today,
-                source.total or ot_claims.shift_value(source.record),
+                value or Decimal("0.25"),
                 cfg=ctx.cfg,
                 earned=source.work_date,
+                rule=comp_window.KIND_HOLIDAY_WORK if source.whole else comp_window.KIND_OT_SHIFT,
             )
         ]
         if source.refusal is not None:
@@ -255,7 +261,7 @@ def placement_calendar(request: Request) -> Response:
             "placements": _placements_json(emp, today),
             "approvalPath": (
                 "HR (applies at once)"
-                if source.assign_at_once
+                if source.applies_at_once
                 else approval.pipeline_text(approval.definition(places.WORKFLOW).requested_by, cfg.steps)
             ),
             "workflowOn": cfg.enabled,
@@ -308,7 +314,25 @@ def placements(request: Request) -> Response:
             source.refusal, 409 if source.refusal_code == "nothing_left" else 400, source.refusal_code or "invalid"
         )
     credit = None
-    if source.type == places.SOURCE_HOLIDAY_WORK:
+    if source.type == places.SOURCE_HOLIDAY_WORK and source.whole:
+        # a worked Sunday / holiday from 1 Oct 2026 (owner 2026-12-02): the system's value only, placed whole
+        value = source.total
+        raw_credit = _body(data, "creditShifts")
+        if raw_credit is not None and parse_shifts(raw_credit) != value:
+            return _bad(
+                claims.system_value_text(emp, source.work_date, value, parse_shifts(raw_credit) or Decimal("0")),
+                400,
+                claims.SYSTEM_VALUE_CODE,
+            )
+        if shifts != value:
+            return _bad(
+                f"The Sunday / holiday work's {shifts_text(value)} shift is placed whole on one day, so "
+                f"{shifts_text(shifts)} cannot be placed.",
+                400,
+                "whole_value",
+            )
+        credit = value
+    elif source.type == places.SOURCE_HOLIDAY_WORK:
         raw_credit = _body(data, "creditShifts")
         credit = parse_shifts(raw_credit) if raw_credit is not None else places.ONE
         if credit is None:

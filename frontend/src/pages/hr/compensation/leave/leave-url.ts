@@ -63,6 +63,14 @@ export const LEAVE_URL_DEFAULTS = {
   bbranch: "",
   bq: "",
   boutcome: "",
+  // C. Birthdays, Applied / Redeemed (2026-12-02): the month of the day used ("" = the month of bdate, else this month), the
+  // status of Applied ("" = every use not approved), the page, and what Redeemed lists ("" = the days used, "leave" = the
+  // automatic paid birthday leave)
+  bumonth: "",
+  buyear: "",
+  bustatus: "",
+  bupage: "",
+  bredeem: "",
 };
 
 export type LeaveUrl = typeof LEAVE_URL_DEFAULTS;
@@ -109,9 +117,17 @@ const leaveLink = (sub: "holiday-work", nested: string, params: Record<string, s
   return subPath("leave", sub, qs.toString(), nested);
 };
 
-/** The Claims section with one claim's drawer open (every month and status of that employee, so it is on the list). */
-export const claimLink = (claimId: number, employeeId: number): string =>
-  leaveLink("holiday-work", "claims", { hmonth: WHOLE_YEAR, hemp: employeeId, hclaim: claimId });
+/**
+ * One claim's drawer open, on the section that lists it (2026-12-02): Redeemed for an approved claim, else Applied, every
+ * month and every kind of that employee, so it is on the list.
+ */
+export const claimLink = (claimId: number, employeeId: number, status?: string | null): string =>
+  leaveLink("holiday-work", status === "approved" ? "redeemed" : "claims", {
+    hmonth: WHOLE_YEAR,
+    hkind: "all",
+    hemp: employeeId,
+    hclaim: claimId,
+  });
 
 /** The Credits section on one employee's entries (every month), marking the entry a claim made. */
 export const creditLink = (employeeId: number, claimId?: number | null): string =>

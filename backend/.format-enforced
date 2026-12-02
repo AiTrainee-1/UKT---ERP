@@ -820,3 +820,8 @@ api/scheduler_exit.py
 api/tests_scheduler_exit.py
 api/auto_compensation_cleanup.py
 api/tests_no_auto_compensation.py
+api/off_day_work.py
+api/tests_off_day_work.py
+api/tests_type2_approval.py
+api/request_timeline.py
+api/tests_request_timeline.py

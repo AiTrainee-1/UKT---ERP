@@ -55,7 +55,8 @@ function sourceLink(claim: CompensationClaim): { href: string; label: string } |
         : null;
     case "birthday":
       return {
-        href: subPath("leave", "birthdays", `bperiod=month&bdate=${claim.workDate}`, "list"),
+        // every birthday of the month (Available opens on the ones still to place, 2026-12-02)
+        href: subPath("leave", "birthdays", `bperiod=month&bdate=${claim.workDate}&boutcome=all`, "list"),
         label: "Open the birthdays of that month",
       };
     default:

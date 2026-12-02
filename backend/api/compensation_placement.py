@@ -61,7 +61,8 @@ SOURCE_CLAIM = "claim"
 SOURCE_BALANCE = "balance"
 # A Type 2 record HR still assigns directly (Assign -> Relaxation: a day before claims_from, or the quarters rule off):
 # the calendar only helps HR pick the granted date in the OT month (owner 2026-11-28); the write stays Assign's own
-# (compensation_views.overtime_assign), so POST placements refuses this source.
+# (compensation_views.overtime_assign, which since 2026-12-02 SENDS it to the Department Head, then HR), so POST placements
+# refuses this source.
 SOURCE_RELAXATION = "relaxation"
 # A Type 1 OT late-in allowance placed on a chosen date (OT claims v2, 2026-11-30, ot_claims.py): the calendar shows its
 # own days (late days and their minutes); HR assigns it with POST compensation/ot/assign (applies at once), so POST
@@ -253,11 +254,22 @@ class Source:
     refusal: str | None = None  # why nothing can be placed from it (shown, the calendar stays readable)
     refusal_code: str | None = None
     minutes: int | None = None  # a Type 1 allowance: its minutes (OT claims v2)
-    assign_at_once: bool = False  # OT claims v2: HR assigns it with POST compensation/ot/assign (applies at once)
+    # OT claims v2: HR assigns it with POST compensation/ot/assign (a Type 1 allowance applies at once; a Type 2 value is
+    # SENT to the Department Head, then HR since 2026-12-02: applies_at_once tells which)
+    assign_at_once: bool = False
+    # a worked Sunday / holiday from 1 Oct 2026 (2026-12-02, off_day_work.py): its system value (total) is placed WHOLE
+    # on one day (each selectable day's amounts = [the value]); the credit is that value, never HR's choice
+    whole: bool = False
     # the claim window it follows (comp_window, 2026-12-01): the rule kind and the day it was earned (None: no window,
     # e.g. the balance as a whole, whose window is per credit) and the stored rules
     rule_kind: str | None = None
     rules: object | None = None
+
+    @property
+    def applies_at_once(self) -> bool:
+        """HR's assignment of this source is decided at once: a Type 1 allowance only (owner 2026-12-02: a Type 2 value
+        goes to the Department Head, then HR, like every placement)."""
+        return self.assign_at_once and self.type == SOURCE_ALLOWANCE
 
     def window(self):
         if self.rule_kind is None or self.work_date is None or self.rules is None:
@@ -298,9 +310,15 @@ class Source:
             "refusal": self.refusal,
             "refusalCode": self.refusal_code,
             # OT claims v2 (2026-11-30), additive: a Type 1 allowance's minutes, and whether HR assigns the source with
-            # POST compensation/ot/assign (applies at once; the whole value on one day) instead of POST placements
+            # POST compensation/ot/assign (the whole value on one day) instead of POST placements. Since 2026-12-02 only
+            # a Type 1 allowance applies at once (appliesAtOnce); a Type 2 value is sent to the Department Head, then HR
             "minutes": self.minutes,
             "assignAtOnce": self.assign_at_once,
+            "appliesAtOnce": self.applies_at_once,
+            # a worked Sunday / holiday (2026-12-02), additive: the value is the system's (suggestedShifts), placed whole
+            # on one day (wholeValue): send shifts = suggestedShifts (creditShifts, if sent, must equal it)
+            "wholeValue": self.whole,
+            "suggestedShifts": number(self.total) if self.whole else None,
             # the claim deadline (2026-12-02): request it by expiresOn (= claimBy), use it on a day from usableFrom to
             # usableUntil; expiryLabel "Claim by 8 Dec (for a November day)" (all null: no rule, e.g. the whole balance)
             **self.expiry_json(),
@@ -453,9 +471,12 @@ def _resolve_source(emp, raw: dict, ctx, available: Decimal) -> Source:
         return _allowance_source(emp, raw["id"], ctx)
 
     if kind == SOURCE_OVERTIME:
-        record = OvertimeRecord.objects.filter(pk=raw["id"], employee=emp).first()
+        record = OvertimeRecord.all_objects.filter(pk=raw["id"], employee=emp).first()
         if record is None:
             raise PlacementError("not_found", "That overtime record was not found for this employee.", 404)
+        if record.ot_type == OvertimeRecord.OT_TYPE_OFF_DAY:
+            # a worked Sunday / holiday served as a Type 2 item (2026-12-02): the same as source holiday_work:<date>
+            return _resolve_source(emp, {"type": SOURCE_HOLIDAY_WORK, "date": record.date}, ctx, available)
         src = Source(
             SOURCE_OVERTIME,
             TYPE_SHIFT,
@@ -467,7 +488,8 @@ def _resolve_source(emp, raw: dict, ctx, available: Decimal) -> Source:
         from . import ot_claims
 
         if ot_claims.is_v2_shift(record, ctx.cfg):
-            # OT claims v2 (2026-11-30): its value is placed WHOLE on one day, and HR assigns it at once
+            # OT claims v2 (2026-11-30): its value is placed WHOLE on one day with POST compensation/ot/assign, which
+            # sends it to the Department Head, then HR (2026-12-02: never applied at once)
             src.assign_at_once = True
             refused = ot_claims.record_refusal(emp, record, ot_claims.SOURCE_OVERTIME, ctx.cfg, today=ctx.today)
             if refused is None and (found := claims.open_claim_for_record(record.id)) is not None:
@@ -495,9 +517,22 @@ def _resolve_source(emp, raw: dict, ctx, available: Decimal) -> Source:
         claim_kind=HolidayWorkClaim.KIND_HOLIDAY_WORK,
         credit_fixed=False,
     )
+    from . import off_day_work
+
+    if off_day_work.applies_on(day):
+        # from 1 Oct 2026 (owner 2026-12-02): the system's value (the day's shifts in quarters, at most 1.00), placed
+        # whole on one day; the off_day row is brought in step first (a write, like the calendar's own refresh)
+        src.whole, src.credit_fixed = True, True
+        src.record = off_day_work.ensure_record(emp, day, ctx.today)
+        if src.record is not None:
+            src.total = off_day_work.record_value(src.record)
     found = claims.eligibility(emp, HolidayWorkClaim.KIND_HOLIDAY_WORK, day, ctx=ctx)
     if not found["eligible"]:
         src.refusal, src.refusal_code = found["message"], found["code"]
+        src.left = ZERO
+        return src
+    if src.whole:
+        src.total = src.left = Decimal(found["shifts"] or 0)
         return src
     src.total = src.left = ONE
     return src
@@ -735,6 +770,8 @@ def day_options(
         CompensationLedger.objects.filter(
             employee=emp, entry_type=CompensationLedger.ENTRY_DEBIT, date__range=(first, last)
         )
+        # an `expired` debit gives no day (comp_expiry; 2026-12-02 fix)
+        .exclude(source=CompensationLedger.SOURCE_EXPIRED)
         .values("date")
         .annotate(total=Sum("shifts"))
     ):

@@ -70,6 +70,8 @@ export function BalancePart({ paused, pausedReason }: { paused: boolean; pausedR
     used: s?.used ?? sumShifts(rows.map((r) => r.used)),
     pending: s?.pending ?? sumShifts(rows.map((r) => r.pending)),
     available: s?.available ?? sumShifts(rows.map((r) => r.available)),
+    // expired unused (2026-12-02): never part of Used; the server's total, else the rows when they are all on this page
+    expired: s?.expired ?? ((query.data?.total ?? 0) <= rows.length ? sumShifts(rows.map((r) => r.expired)) : null),
   };
   const filter = (patch: Partial<LeaveUrl>) => setLu({ ...patch, balpage: "" });
   const filtersOn = [lu.baldept, lu.balbranch, lu.balq].filter((v) => v !== "").length;
@@ -97,6 +99,13 @@ export function BalancePart({ paused, pausedReason }: { paused: boolean; pausedR
       },
       { key: "earned", header: "Earned", cell: (r) => fmtShifts(r.earned), align: "right" },
       { key: "used", header: "Used", cell: (r) => fmtShifts(r.used), align: "right" },
+      {
+        key: "expired",
+        header: "Expired",
+        cell: (r) => (r.expired > 0 ? <span className="text-amber-700">{fmtShifts(r.expired)}</span> : "0"),
+        align: "right",
+        hideOnPhone: true,
+      },
       {
         key: "pending",
         header: "Waiting",
@@ -188,7 +197,7 @@ export function BalancePart({ paused, pausedReason }: { paused: boolean; pausedR
         testId="balance-card"
         icon={Wallet}
         title="Compensation balance"
-        description="Shifts earned from approved claims and earlier credits, the days off already taken, what is waiting for the Department Head, and what is left to use."
+        description="Shifts earned from approved claims and earlier credits, the days off already taken (Used), what expired unused at the end of its claim window (Expired, never counted as used), what is waiting for approval, and what is left to use."
         bodyClassName="space-y-3"
       >
         <FilterBar label="Balance filters" testId="balance-filters" sticky={false}>
@@ -213,7 +222,7 @@ export function BalancePart({ paused, pausedReason }: { paused: boolean; pausedR
           />
         </FilterBar>
 
-        <StatRow columns={5} testId="balance-kpis">
+        <StatRow columns={tiles.expired === null ? 5 : 6} testId="balance-kpis">
           <StatTile
             label="With a balance"
             value={tiles.employees}
@@ -240,8 +249,19 @@ export function BalancePart({ paused, pausedReason }: { paused: boolean; pausedR
             loading={query.isLoading}
             testId="balance-kpi-used"
           />
+          {tiles.expired !== null && (
+            <StatTile
+              label="Expired"
+              value={fmtShifts(tiles.expired)}
+              hint="not used in time"
+              icon={Hourglass}
+              tone="rose"
+              loading={query.isLoading}
+              testId="balance-kpi-expired"
+            />
+          )}
           <StatTile
-            label="Waiting for HOD"
+            label="Waiting for approval"
             value={fmtShifts(tiles.pending)}
             hint="shifts"
             icon={Hourglass}
@@ -334,9 +354,18 @@ function BalanceDrawer({
   const d = detail.data;
   const entries = d?.entries ?? [];
   const counted = entries.filter((e) => e.counted);
+  const isExpired = (e: { source: string; expired?: boolean }) => e.expired === true || e.source === "expired";
   const figures = {
     earned: d?.earned ?? row?.earned ?? sumShifts(counted.filter((e) => e.type === "credit").map((e) => e.shifts)),
-    used: d?.used ?? row?.used ?? sumShifts(counted.filter((e) => e.type === "debit").map((e) => e.shifts)),
+    used:
+      d?.used ??
+      row?.used ??
+      sumShifts(counted.filter((e) => e.type === "debit" && !isExpired(e)).map((e) => e.shifts)),
+    // expired unused (2026-12-02): apart from Used
+    expired:
+      d?.expired ??
+      row?.expired ??
+      sumShifts(counted.filter((e) => e.type === "debit" && isExpired(e)).map((e) => e.shifts)),
     pending: d?.pending ?? row?.pending ?? 0,
     available: d?.available ?? row?.available ?? d?.balance ?? 0,
   };
@@ -404,9 +433,10 @@ function BalanceDrawer({
         </ErrorNotice>
       ) : (
         <>
-          <StatRow columns={4} testId="ledger-figures">
+          <StatRow columns={5} testId="ledger-figures">
             <StatTile label="Earned" value={fmtShifts(figures.earned)} testId="ledger-earned" />
             <StatTile label="Used" value={fmtShifts(figures.used)} tone="slate" testId="ledger-used" />
+            <StatTile label="Expired" value={fmtShifts(figures.expired)} tone="rose" testId="ledger-expired-total" />
             <StatTile label="Waiting" value={fmtShifts(figures.pending)} tone="amber" testId="ledger-pending" />
             <StatTile label="Available" value={fmtShifts(figures.available)} tone="teal" testId="ledger-available" />
           </StatRow>
@@ -549,7 +579,7 @@ function BalanceDrawer({
                         <td className="px-3 py-2">
                           {e.claim && who ? (
                             <Link
-                              href={claimLink(e.claim.id, who.employeeId)}
+                              href={claimLink(e.claim.id, who.employeeId, e.claim.status)}
                               className={LINK}
                               data-testid={`ledger-claim-${e.claim.id}`}
                             >

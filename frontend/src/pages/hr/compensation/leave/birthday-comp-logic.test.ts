@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { compBlock, octoberDays } from "../fixtures";
+import { BIRTHDAY_USES, compBlock, octoberDays } from "../fixtures";
 import {
+  approverLines,
   canPick,
+  dayPartText,
   dayProblem,
   daysWord,
   defaultPortion,
@@ -16,6 +18,8 @@ import {
   portionsFor,
   requestsLink,
   showsPlacement,
+  statusViewOf,
+  submittedOf,
   waitsForHr,
 } from "./birthday-comp-logic";
 
@@ -88,15 +92,20 @@ describe("a row's placement", () => {
     expect(showsPlacement(compBlock())).toBe(true);
     expect(showsPlacement(compBlock({ state: "credit_claim" }))).toBe(false);
     expect(showsPlacement(null)).toBe(false);
-    expect(placementSummary(compBlock())).toBe("0.00 of 1.00 day placed · 1.00 day to place by 31 Oct");
+    // the request deadline (2026-12-02): the 8th of the next month, not the birthday month's last day
+    expect(placementSummary(compBlock())).toBe("0.00 of 1.00 day placed · 1.00 day to place by 8 Nov");
     expect(placementSummary(compBlock({ held: 0.5, available: 0.5 }))).toBe(
-      "0.50 of 1.00 day placed · 0.50 day to place by 31 Oct",
+      "0.50 of 1.00 day placed · 0.50 day to place by 8 Nov",
+    );
+    // an older server sends only lapsesOn
+    expect(placementSummary(compBlock({ claimBy: undefined, lapsesOn: "2026-10-31" }))).toBe(
+      "0.00 of 1.00 day placed · 1.00 day to place by 31 Oct",
     );
     expect(placementSummary(compBlock({ state: "placed", held: 0.5, used: 0.5, available: 0 }))).toBe(
       "1.00 of 1.00 day placed",
     );
     expect(placementSummary(compBlock({ state: "lapsed", used: 0.5, available: 0, lapsed: 0.5 }))).toBe(
-      "0.50 of 1.00 day placed · 0.50 day lapsed on 31 Oct",
+      "0.50 of 1.00 day placed · 0.50 day lapsed after 8 Nov",
     );
   });
 
@@ -119,5 +128,57 @@ describe("a row's placement", () => {
     expect(waitsForHr({ ...use, approval: null })).toBe(true);
     expect(waitsForHr({ ...use, statusKey: "pending", approval: null })).toBe(false);
     expect(requestsLink(42)).toBe("/hr/requests?kind=birthday_compensation&focus=42");
+  });
+});
+
+describe("the Applied and Redeemed tabs (2026-12-02)", () => {
+  const use = (id: number) => BIRTHDAY_USES.find((u) => u.id === id)!;
+
+  it("say the day asked for and its part, and who placed it and when", () => {
+    expect(dayPartText(use(43))).toBe("Tue 20 Oct 2026 · First half");
+    // from the details when they are there, else from the use's own keys
+    expect(submittedOf(use(43))).toEqual({ who: "HR", name: "Meena", when: "14 Oct 2026, 11:30 am" });
+    expect(submittedOf(use(44))).toEqual({ who: "Employee (app)", name: "Deepa Joshi", when: "14 Oct 2026, 11:30 am" });
+  });
+
+  it("say whose approval a use waits for, why it was turned down, or who withdrew it", () => {
+    expect(statusViewOf(use(43))).toMatchObject({
+      text: "Waiting for the Department Head",
+      line: "Department Head: Suresh Raj",
+      tone: "indigo",
+    });
+    expect(statusViewOf({ ...use(43), hodName: null }).line).toBe("No Department Head assigned");
+    expect(statusViewOf(use(42))).toMatchObject({
+      text: "Waiting for HR",
+      line: "Approved by Suresh Raj, 13 Oct 2026, 10:30 am",
+      tone: "amber",
+    });
+    expect(statusViewOf(use(44))).toMatchObject({
+      text: "Rejected",
+      line: "By Suresh Raj: “Audit week, choose another day”",
+      tone: "rose",
+    });
+    expect(statusViewOf(use(45))).toMatchObject({ text: "Withdrawn", line: "By Meena, 12 Oct 2026, 10:30 am" });
+    expect(statusViewOf(use(41)).text).toBe("Approved");
+  });
+
+  it("name who approved a use and when, from its stamps or its details' trail", () => {
+    expect(approverLines(use(41))).toEqual([
+      "Department Head: Suresh Raj, 5 Oct 2026, 11:30 am",
+      "HR: Meena, 6 Oct 2026, 10:30 am",
+    ]);
+    expect(
+      approverLines({
+        hodReviewedBy: null,
+        hrReviewedBy: null,
+        compDetail: {
+          trail: [
+            { role: "hod", name: "Suresh Raj", action: "approved", at: "2026-10-05T11:30:00+05:30" },
+            { role: "hr", name: "Meena", action: "approved", at: null },
+          ],
+        },
+      }),
+    ).toEqual(["Department Head: Suresh Raj, 5 Oct 2026, 11:30 am", "HR: Meena"]);
+    expect(approverLines({ hodReviewedBy: null, hrReviewedBy: null })).toEqual([]);
   });
 });

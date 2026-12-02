@@ -4,8 +4,9 @@
 // HR places Shift compensation (a Type 2 OT record still waiting), Sunday / Holiday work compensation (a day off worked, not
 // claimed yet), an approved credit (Sunday / holiday work, OT shift credit, an older birthday credit) or the balance as a
 // whole on a working day picked on a calendar, like Birthday Compensation's "Choose date for employee". Every date goes to the
-// employee's Department Head first, then HR. A day up to 45 days back (only when it can still take part of a shift) or up to
-// 90 days ahead; nothing lapses (what is not placed stays in the balance).
+// employee's Department Head first, then HR. The claim window (2026-12-01 / 2026-12-02) decides the days: compensation earned
+// in a month is used on a day of that month and requested by the 8th of the next month; what is not requested by then expires
+// (the server sends each source's `claimBy` / `usableFrom` / `usableUntil`).
 //
 // Every query key starts with "/api/compensation", so invalidateCompensation re-reads them with the rest of Compensation.
 import { keepPreviousData, useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
@@ -40,7 +41,8 @@ export type PlacementSource = PlacementSourceKey & {
   placed: number;
   /** What can be placed now (capped by the available balance for a claim / the balance). */
   left: number;
-  /** false only for a day off worked: HR chooses the credit (creditShifts 0.25..1.00, 1.00 by default). */
+  /** false only for a day off worked under the earlier rules: HR chooses the credit (creditShifts 0.25..1.00, 1.00 by
+   *  default). A worked Sunday / holiday from 1 Oct 2026 is `creditFixed` (its value is the system's). */
   creditFixed: boolean;
   /** true for overtime / holiday_work: the credit and the day go in one request. */
   placesAtOnce: boolean;
@@ -60,9 +62,18 @@ export type PlacementSource = PlacementSourceKey & {
   /** The last day it may be used on (the end of the earned month, or the carry-forward's day). */
   usableUntil?: string | null;
   canClaim?: boolean;
+  /** A worked Sunday / holiday from 1 Oct 2026 (2026-12-02): its value is the system's (`suggestedShifts`, = `total`),
+   *  placed WHOLE on one day; the calendar offers only days taking all of it. POST needs shifts = that value (else 400
+   *  whole_value) and creditShifts, if sent, the same (else 400 system_value). Absent on an older backend. */
+  wholeValue?: boolean;
+  suggestedShifts?: number | null;
   /** An allowance, or a Type 2 record under the chosen-date rules (2026-11-30): HR assigns it with POST
-   *  compensation/ot/assign (applies at once); POST compensation/placements refuses it (use_assign / whole_value). */
+   *  compensation/ot/assign (the whole value on one day); POST compensation/placements refuses it (use_assign /
+   *  whole_value). Only an allowance then applies at once (`appliesAtOnce`); a Type 2 value is sent to the Department
+   *  Head, then HR (2026-12-02). */
   assignAtOnce?: boolean;
+  /** HR's assignment applies at once: true only for a Type 1 allowance (2026-12-02). Absent on an older backend. */
+  appliesAtOnce?: boolean;
   canPlace: boolean;
   /** Why nothing can be placed (shown; the calendar stays readable). */
   refusal: string | null;
@@ -232,7 +243,8 @@ export type PlaceCompensationInput = {
   source: PlacementSourceKey | string;
   useDate: string;
   shifts: number;
-  /** A day off worked only (holiday_work): the credit, 0.25..1.00 (1.00 by default); `shifts` must not be more. */
+  /** A day off worked under the earlier rules only (holiday_work, not `creditFixed`): the credit, 0.25..1.00 (1.00 by
+   *  default); `shifts` must not be more. Left out for a system value (`wholeValue`). */
   creditShifts?: number;
   /** Optional, at most `reasonMax` characters (the server writes a sentence when it is empty). */
   reason?: string;

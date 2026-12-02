@@ -90,7 +90,8 @@ const button = (id: string) => must(id) as HTMLButtonElement;
 describe("today", () => {
   it("lists who has a birthday today, what it gave, the attendance and the punches", async () => {
     await openBirthdays();
-    expect(birthdayRequests()).toEqual([`${API}?period=today&date=2026-10-14`]);
+    // Available opens on the birthdays with compensation still to place (2026-12-02)
+    expect(birthdayRequests()).toEqual([`${API}?period=today&date=2026-10-14&outcome=comp_to_place`]);
     expect(rowCodes()).toEqual(["birthday-row-E31"]);
     const row = text(document.querySelector('[data-testid="birthday-table"] tbody tr'));
     expect(row).toContain("Mala Iyer");
@@ -100,7 +101,8 @@ describe("today", () => {
     expect(row).toContain("10:40 - 16:00 · 1 shift");
     expect(text(q("birthday-outcome-E31"))).toBe("Worked: birthday compensation to place");
     expect(q("birthday-row-E31")!.getAttribute("data-outcome")).toBe("comp_to_place");
-    expect(text(q("birthday-placement-E31"))).toBe("0.00 of 1.00 day placed · 1.00 day to place by 31 Oct");
+    // the request deadline is the 8th of the next month (2026-12-02); the days stay in the birthday month
+    expect(text(q("birthday-placement-E31"))).toBe("0.00 of 1.00 day placed · 1.00 day to place by 8 Nov");
     expect(text(q("birthday-place-button-E31"))).toBe("Choose date for employee");
     // the birthday credit is gone: nothing says "claim"
     expect(text(q("birthday-table"))).not.toMatch(/credit to claim|claim for employee/i);
@@ -121,7 +123,9 @@ describe("today", () => {
 describe("how it works", () => {
   it("says a worked birthday gives 1.00 day to place in the birthday month, decided by the HOD then HR", async () => {
     await openBirthdays();
-    expect(nestedLabels("birthday-nested")).toEqual(["Who has a birthday (1)", "How it works"]);
+    // one row (2026-12-02): Available | Applied | Redeemed | How it works, each counted
+    await waitFor(() => nestedLabels("birthday-nested")[2] === "Redeemed (1)", "the counts");
+    expect(nestedLabels("birthday-nested")).toEqual(["Available (1)", "Applied (4)", "Redeemed (1)", "How it works"]);
     expect(q("birthday-how")).toBeNull();
     click(nestedTab("birthday-nested", "how"));
     await waitFor(() => !!q("birthday-how"), "How it works");
@@ -142,7 +146,11 @@ describe("how it works", () => {
     expect(how).toContain("Choose date for employee");
     expect(how).toContain("Each choice goes to the Department Head, then HR");
     expect(how).toContain("paid like Casual Leave");
-    expect(how).toContain("What is not placed by the last day of the birthday month lapses");
+    expect(how).toContain("The days placed always stay in the birthday month");
+    expect(how).toContain("requested by the 8th of the next month");
+    expect(how).toContain("lapses from the 9th");
+    expect(how).not.toContain("last day of the birthday month");
+    expect(text(q("birthday-how-tabs"))).toContain("Applied every day placed and not approved yet");
     expect(how).toContain("New birthday credit claims are no longer possible");
     expect(how).toContain("A Sunday, a declared holiday or an off Saturday gives no birthday benefit");
     expect(how).not.toContain("credit to claim");
@@ -178,7 +186,7 @@ describe("how it works", () => {
 
 describe("the period", () => {
   it("shows the week: paid leave, an older credit claim, compensation placed and to place, an off day", async () => {
-    await openBirthdays();
+    await openBirthdays(`${BIRTHDAYS}?boutcome=all`);
     click(tab("Week"));
     expect(params()).toMatchObject({ bperiod: "week" });
     await waitFor(() => rowCodes().length === 5, "the week");
@@ -192,7 +200,7 @@ describe("the period", () => {
     // a birthday credit claimed before the change stays readable, with its claim
     expect(text(q("birthday-outcome-E34"))).toBe("Birthday credit claim: waiting for HOD");
     expect(must("birthday-claim-E34").getAttribute("href")).toBe(
-      "/hr/compensation/compensation-leave/holiday-work/claims?hmonth=all&hemp=34&hclaim=3006",
+      "/hr/compensation/compensation-leave/holiday-work/claims?hmonth=all&hkind=all&hemp=34&hclaim=3006",
     );
     expect(q("birthday-placement-E34")).toBeNull();
     expect(q("birthday-place-button-E34")).toBeNull();
@@ -211,7 +219,7 @@ describe("the period", () => {
   });
 
   it("shows the month, with the birthdays still to come", async () => {
-    await openBirthdays(`${BIRTHDAYS}?bperiod=month`);
+    await openBirthdays(`${BIRTHDAYS}?bperiod=month&boutcome=all`);
     expect(birthdayRequests().at(-1)).toBe(`${API}?period=month&date=2026-10-14`);
     expect(text(q("birthday-outcome-E35"))).toBe("Upcoming");
     expect(text(q("birthday-kpi-upcoming-value"))).toBe("1");
@@ -277,7 +285,7 @@ describe("the period", () => {
     }));
     await openBirthdays();
     expect(text(q("birthday-outcome-E37"))).toBe("Birthday compensation lapsed");
-    expect(text(q("birthday-placement-E37"))).toContain("0.50 of 1.00 day placed · 0.50 day lapsed on 31 Oct");
+    expect(text(q("birthday-placement-E37"))).toContain("0.50 of 1.00 day placed · 0.50 day lapsed after 8 Nov");
     expect(text(q("birthday-kpi-lapsed-value"))).toBe("1");
     expect(q("birthday-place-button-E37")).toBeNull();
     expect(text(q("birthday-view-button-E37"))).toBe("See placements");
@@ -287,7 +295,10 @@ describe("the period", () => {
     await openBirthdays(`${BIRTHDAYS}?bperiod=week`);
     click(must("birthday-period-next"));
     expect(params().bdate).toBe("2026-10-21");
-    await waitFor(() => birthdayRequests().at(-1) === `${API}?period=week&date=2026-10-21`, "next week");
+    await waitFor(
+      () => birthdayRequests().at(-1) === `${API}?period=week&date=2026-10-21&outcome=comp_to_place`,
+      "next week",
+    );
     click(must("birthday-period-prev"));
     click(must("birthday-period-prev"));
     expect(params().bdate).toBe("2026-10-07");
@@ -308,13 +319,17 @@ describe("the period", () => {
       results: [],
     }));
     mountPage(BIRTHDAYS);
-    await waitFor(() => text(q("birthday-table")).includes("No birthday today"), "the empty state");
+    await waitFor(
+      () => text(q("birthday-table")).includes("No birthday compensation to place today"),
+      "the empty state",
+    );
+    expect(text(q("birthday-table"))).toContain("Choose Every birthday in What it gave");
   });
 });
 
 describe("the filters", () => {
   it("filter by department, branch, name and outcome: each one asks the server", async () => {
-    await openBirthdays(`${BIRTHDAYS}?bperiod=week`);
+    await openBirthdays(`${BIRTHDAYS}?bperiod=week&boutcome=all`);
     choose("birthday-dept", "1");
     await waitFor(() => asked().get("departmentId") === "1", "the department");
     choose("birthday-branch", "2");
@@ -326,7 +341,9 @@ describe("the filters", () => {
     await waitFor(() => asked().get("outcome") === "credit_pending", "the outcome");
     expect(params()).toMatchObject({ bdept: "1", bbranch: "2", bq: "priya", boutcome: "credit_pending" });
     click(must("birthday-clear"));
-    await waitFor(() => rowCodes().length === 5, "every birthday of the week");
+    // cleared: back to the birthdays with compensation still to place
+    await waitFor(() => rowCodes().join() === "birthday-row-E31", "the birthdays to place");
+    expect(asked().get("outcome")).toBe("comp_to_place");
   });
 
   it("offers the new outcomes in the filter, never a credit to claim", async () => {
@@ -334,8 +351,15 @@ describe("the filters", () => {
     const options = [...(must("birthday-outcome") as HTMLSelectElement).options].map((o) => o.value);
     expect(options).toEqual(expect.arrayContaining(["comp_to_place", "comp_placed", "comp_lapsed", "credit_pending"]));
     expect(options).not.toContain("credit_claimable");
+    // "To place" is the default; "Every birthday" asks for no outcome at all
+    expect((must("birthday-outcome") as HTMLSelectElement).value).toBe("comp_to_place");
+    expect(must("birthday-kpi-to-place").getAttribute("aria-pressed")).toBe("true");
+    choose("birthday-outcome", "");
+    expect(params().boutcome).toBe("all");
+    await waitFor(() => asked().get("outcome") === null, "every birthday");
     choose("birthday-outcome", "comp_to_place");
-    await waitFor(() => asked().get("outcome") === "comp_to_place", "the outcome");
+    expect(params().boutcome).toBeUndefined();
+    expect((must("birthday-outcome") as HTMLSelectElement).value).toBe("comp_to_place");
   });
 
   it("filter by a tile, and the tiles keep counting every outcome", async () => {
@@ -372,6 +396,11 @@ describe("choosing a date for an employee", () => {
     expect(dialog).toContain("Choose date for Mala Iyer");
     expect(dialog).toContain("worked on their birthday, Wed, 14 Oct 2026: 1.00 day of birthday compensation");
     expect(dialog).toContain("working days of October 2026");
+    // requested by the 8th of the next month (2026-12-02), not lapsing at the month's end
+    expect(text(q("bc-claim-by"))).toBe("Sun, 8 Nov 2026");
+    expect(dialog).toContain("what is not requested by then lapses");
+    expect(dialog).not.toContain("end of the month");
+    expect(text(q("bc-request-by"))).toBe("Request by Sun, 8 Nov 2026");
     expect(text(q("bc-left"))).toBe("1.00");
     expect(text(q("bc-balance"))).toContain("of 1.00 day left to place");
     // every day of the month, Monday first (1 Oct 2026 is a Thursday: three blank cells before it)
@@ -557,7 +586,7 @@ describe("choosing a date for an employee", () => {
     click(must("birthday-place-button-E31"));
     await settle();
     expect(q("bc-dialog")).toBeNull();
-    expect(world.requests().some((r) => r.startsWith(COMP_API))).toBe(false);
+    expect(world.requests().some((r) => r.startsWith(`${COMP_API}?`))).toBe(false);
   });
 
   it("is locked for a View Only role", async () => {
@@ -606,7 +635,7 @@ describe("seeing where it was placed", () => {
         }),
       ],
     });
-    await openBirthdays(`${BIRTHDAYS}?bperiod=week`);
+    await openBirthdays(`${BIRTHDAYS}?bperiod=week&boutcome=all`);
     click(must("birthday-view-button-E36"));
     await waitFor(() => !!q("bc-uses"), "the placements");
     expect(lastQuery(world.requests(), COMP_API)?.toString()).toBe("employeeId=36&year=2026");
@@ -681,5 +710,104 @@ describe("what is switched off", () => {
     mountPage(BIRTHDAYS);
     await waitFor(() => !!q("compensation-features-off"), "the master notice");
     expect(q("birthday-off")).toBeNull();
+  });
+});
+
+// ── Applied / Redeemed (owner 2026-12-02) ──
+
+const APPLIED = "/hr/compensation/compensation-leave/birthdays/applied";
+const REDEEMED = "/hr/compensation/compensation-leave/birthdays/redeemed";
+const usesAsked = (status = "applied") =>
+  world
+    .requests()
+    .filter((r) => r.split("?")[0] === USES_API)
+    .map((r) => new URLSearchParams(r.split("?")[1] ?? ""))
+    .filter((p) => p.get("status") === status)
+    .at(-1)!;
+
+describe("Applied", () => {
+  it("lists every day placed and not approved, with who placed it and whose approval it waits for", async () => {
+    mountPage(APPLIED);
+    await waitFor(() => rowKeys("bu-applied-table").length === 4, "the applied uses");
+    // the month of the period's day (October 2026), every use not approved, read again every 30 s
+    expect(usesAsked().get("status")).toBe("applied");
+    expect(usesAsked().get("month")).toBe("10");
+    expect(usesAsked().get("year")).toBe("2026");
+    expect(rowKeys("bu-applied-table")).toEqual(["42", "43", "44", "45"]);
+    // waiting for the Department Head, named
+    expect(text(q("bu-day-43"))).toBe("Tue 20 Oct 2026 · First half");
+    expect(text(q("bu-submitted-43"))).toBe("HR: Meena14 Oct 2026, 11:30 am");
+    expect(text(q("bu-status-43"))).toBe("Waiting for the Department Head");
+    expect(text(q("bu-line-43"))).toBe("Department Head: Suresh Raj");
+    // waiting for HR: who approved first, and where HR decides
+    expect(text(q("bu-status-42"))).toBe("Waiting for HR");
+    expect(text(q("bu-line-42"))).toBe("Approved by Suresh Raj, 13 Oct 2026, 10:30 am");
+    expect(must("bu-decide-42").getAttribute("href")).toBe("/hr/requests?kind=birthday_compensation&focus=42");
+    expect(text(q("bu-submitted-42"))).toContain("Employee (app): Kavya Rao");
+    // rejected with its remark, withdrawn with who did it
+    expect(text(q("bu-status-44"))).toBe("Rejected");
+    expect(text(q("bu-line-44"))).toBe("By Suresh Raj: “Audit week, choose another day”");
+    expect(text(q("bu-status-45"))).toBe("Withdrawn");
+    expect(text(q("bu-line-45"))).toBe("By Meena, 12 Oct 2026, 10:30 am");
+    // only a waiting day HR placed can be withdrawn here
+    expect(q("bu-withdraw-43")).not.toBeNull();
+    for (const id of [42, 44, 45]) expect(q(`bu-withdraw-${id}`), String(id)).toBeNull();
+  });
+
+  it("filters by status and month, each asking the server", async () => {
+    mountPage(APPLIED);
+    await waitFor(() => rowKeys("bu-applied-table").length === 4, "the applied uses");
+    choose("bu-status", "waiting_hr");
+    expect(params().bustatus).toBe("waiting_hr");
+    await waitFor(() => rowKeys("bu-applied-table").join() === "42", "waiting for HR");
+    choose("bu-applied-month-month", "9");
+    await waitFor(() => usesAsked("waiting_hr")?.get("month") === "9", "September");
+    await waitFor(
+      () => text(q("bu-applied-table")).includes("Nothing waiting or turned down for September 2026"),
+      "empty",
+    );
+  });
+
+  it("opens a use's whole request on a row click, and withdraws a day HR placed after asking", async () => {
+    mountPage(APPLIED);
+    await waitFor(() => rowKeys("bu-applied-table").length === 4, "the applied uses");
+    click(must("bu-view-43"));
+    await waitFor(() => !!q("bu-drawer-detail"), "the details");
+    expect(text(q("bu-drawer"))).toContain("Birthday compensation of Mala Iyer");
+    expect(text(q("bu-drawer-detail"))).toContain("Asked at the desk");
+    click(must("bu-drawer").querySelector<HTMLElement>('[data-slot="sheet-close"]')!);
+    await waitFor(() => !q("bu-drawer-detail"), "the drawer to close");
+
+    click(must("bu-withdraw-43"));
+    expect(text(q("bu-withdraw-dialog"))).toContain("Mala Iyer, Tue 20 Oct 2026 · First half");
+    click(must("bu-withdraw-confirm"));
+    await waitFor(() => world.writes.some((w) => w.method === "DELETE"), "the withdrawal");
+    expect(world.writes.filter((w) => w.method === "DELETE").map((w) => w.url)).toEqual([`${USES_API}/43`]);
+    await waitFor(() => text(q("bu-status-43")) === "Withdrawn", "the use withdrawn");
+    expect(h.toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Birthday compensation withdrawn" }));
+  });
+});
+
+describe("Redeemed", () => {
+  it("lists the days approved and paid, with the Department Head and HR who approved them and when", async () => {
+    mountPage(REDEEMED);
+    await waitFor(() => rowKeys("bu-redeemed-table").length === 1, "the redeemed uses");
+    expect(usesAsked("approved").get("month")).toBe("10");
+    expect(text(q("bu-day-41"))).toBe("Wed 7 Oct 2026 · First half");
+    expect(text(q("bu-approvers-41"))).toBe(
+      "Department Head: Suresh Raj, 5 Oct 2026, 11:30 amHR: Meena, 6 Oct 2026, 10:30 am",
+    );
+    expect(q("bu-withdraw-41")).toBeNull();
+  });
+
+  it("shows the automatic paid birthday leave of the month, paid with no request", async () => {
+    mountPage(`${REDEEMED}?bredeem=leave`);
+    await waitFor(() => !!q("bu-leave-E32"), "the paid leave");
+    expect(birthdayRequests()).toContain(`${API}?period=month&date=2026-10-01&outcome=paid_leave`);
+    expect(text(q("bu-leave-table"))).toContain("Naveen Das");
+    expect(text(q("bu-leave-table"))).toContain("Paid automatically, no request");
+    expect(text(q("bu-redeemed"))).toContain("Automatic paid birthday leave (absent or on leave on the birthday)");
+    choose("bu-redeem-what", "");
+    await waitFor(() => rowKeys("bu-redeemed-table").length === 1, "the days used again");
   });
 });

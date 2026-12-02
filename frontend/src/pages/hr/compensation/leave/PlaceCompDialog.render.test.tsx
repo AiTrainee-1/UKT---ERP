@@ -86,8 +86,12 @@ describe("the dialog (from Use balance)", () => {
     await openBalanceDialog();
     expect(calendarAsks()).toEqual([{ employeeId: "21", source: "balance" }]);
     expect(text(q("pc-title"))).toBe("Compensation balance for Fara Khan");
-    expect(text(q("pc-dialog"))).toContain("Choose a working day up to 45 days back");
-    expect(text(q("pc-dialog"))).toContain("or 90 days ahead. It goes to the Department Head, then HR.");
+    // the owner's rule of when (2026-12-02), not "45 days back ... nothing lapses"
+    expect(text(q("pc-description"))).toContain(
+      "Compensation is used on a working day of the month it was earned in, and requested by the 8th of the next month; what is not requested by then expires from the 9th. It goes to the Department Head, then HR.",
+    );
+    expect(text(q("pc-dialog"))).not.toContain("Nothing lapses");
+    expect(text(q("pc-dialog"))).not.toContain("45 days back");
     expect(text(q("pc-source-title"))).toBe("The compensation balance");
     expect(text(q("pc-source-figures"))).toBe("Total 1.00 · placed 0.00 · left 1.00");
     expect(text(q("pc-month"))).toBe("October 2026");
@@ -307,6 +311,55 @@ describe("Choose date on a day off worked (Raise a claim)", () => {
     expect(text(q("pc-summary"))).toContain("The credit is 1.00 shift: the rest (0.50 shift) stays in the balance.");
   });
 
+  it("places a Sunday's system value whole (from 1 Oct 2026): nothing to choose, only days that take all of it", async () => {
+    world.placement = () =>
+      placementCalendar(
+        placementSource({
+          type: "holiday_work",
+          date: "2026-10-11",
+          compType: "sunday",
+          compTypeLabel: "Sunday compensation",
+          title: "Sunday worked on Sun 11 Oct 2026",
+          workDate: "2026-10-11",
+          total: 0.75,
+          left: 0.75,
+          creditFixed: true,
+          placesAtOnce: true,
+          wholeValue: true,
+          suggestedShifts: 0.75,
+          claimBy: "2026-11-08",
+          expiresOn: "2026-11-08",
+          usableFrom: "2026-10-01",
+          usableUntil: "2026-10-31",
+        }),
+      );
+    await openSundayDialog();
+    expect(text(q("pc-source-figures"))).toBe("System value 0.75 shift, placed whole");
+    expect(q("pc-credit")).toBeNull();
+    expect(text(q("pc-source-system"))).toContain("it cannot be changed");
+    expect(text(q("pc-description"))).toContain(
+      "Choose a working day from Thu 1 Oct to Sat 31 Oct. Request it by Sun 8 Nov: what is not requested by then expires. It goes to the Department Head, then HR.",
+    );
+    // a half day takes only 0.50: it cannot take the whole value
+    expect(must("pc-day-2026-10-06").getAttribute("data-selectable")).toBe("false");
+    click(must("pc-day-2026-10-06"));
+    expect(text(q("pc-day-reason"))).toBe(
+      "This day can take at most 0.50 shift: the 0.75 shift is placed whole on one day.",
+    );
+    click(must("pc-day-2026-10-15"));
+    // no amount to choose: the whole value
+    expect(q("pc-amounts")).toBeNull();
+    expect(text(q("pc-summary"))).toContain("Fara Khan takes 0.75 shift off on Thu 15 Oct.");
+    click(must("pc-send"));
+    await waitFor(() => bodiesOf(world, "POST", PLACE).length === 1, "the request");
+    expect(bodiesOf(world, "POST", PLACE)[0]).toEqual({
+      employeeId: 21,
+      source: { type: "holiday_work", date: "2026-10-11" },
+      useDate: "2026-10-15",
+      shifts: 0.75,
+    });
+  });
+
   it("is locked for a View Only role", async () => {
     mountPage(`${HOLIDAY}/raise`);
     await waitFor(() => !!q("claim-table"), "the people who worked");
@@ -403,13 +456,20 @@ describe("the Claims list", () => {
     );
   });
 
+  /** Applied (2026-12-02), every kind: the requests still waiting or rejected. */
   async function openClaims() {
-    mountPage(`${HOLIDAY}/claims`);
+    mountPage(`${HOLIDAY}/claims?hkind=all`);
     await waitFor(() => rowKeys("claims-table").length > 0, "the claims");
   }
 
+  /** Redeemed, every kind: the approved requests. */
+  async function openRedeemed() {
+    mountPage(`${HOLIDAY}/redeemed?hkind=all`);
+    await waitFor(() => rowKeys("claims-table").length > 0, "the approved claims");
+  }
+
   it("offers Choose date on an approved credit with some still to place, and opens the calendar on it", async () => {
-    await openClaims();
+    await openRedeemed();
     expect(q("claim-place-3010")).not.toBeNull();
     // approved, but nothing left to place / not a credit / not approved
     expect(q("claim-place-3002")).toBeNull();
@@ -425,11 +485,11 @@ describe("the Claims list", () => {
   it("shows the stage and the day off of a date HR chose", async () => {
     await openClaims();
     expect(text(q("claim-status-3011"))).toBe("Waiting for HR");
-    expect(q("claim-status-3011")!.title).toBe("Approved by the Department Head, waiting for HR");
     expect(text(q("claim-stage-3011"))).toBe("Approved by the Department Head");
     expect(text(q("claim-dayoff-3011"))).toBe("Day off on 20 Oct 2026 · 0.50 shift");
     expect(text(q("claim-status-3012"))).toBe("Waiting for the Department Head");
-    expect(q("claim-stage-3012")).toBeNull();
+    // whose turn it is, by name
+    expect(text(q("claim-stage-3012"))).toBe("Department Head: Suresh Raj");
     expect(text(q("claim-dayoff-3012"))).toBe("Day off on 22 Oct 2026 · 1.00 shift");
     // HR decides only after the Department Head; before that it can be withdrawn
     expect(q("claim-approve-3011")).not.toBeNull();
@@ -457,9 +517,14 @@ describe("the Claims list", () => {
     await openClaims();
     lockMutatingControls(document.body);
     await settle();
-    expect(button("claim-place-3010").disabled).toBe(true);
     expect(button("claim-approve-3011").disabled).toBe(true);
     expect(button("claim-reject-3011").disabled).toBe(true);
+    expect(button("claim-view-3011").disabled).toBe(false);
+    unmountPage();
+    await openRedeemed();
+    lockMutatingControls(document.body);
+    await settle();
+    expect(button("claim-place-3010").disabled).toBe(true);
     expect(button("claim-view-3010").disabled).toBe(false);
   });
 

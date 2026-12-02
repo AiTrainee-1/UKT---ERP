@@ -183,6 +183,7 @@ class _Batch:
         self.held: dict = defaultdict(list)
         self.ot_punches: dict = defaultdict(list)
         self.rules = None
+        self.cfg = None  # CompensationConfig, read once when a Birthday Compensation use needs its deadline
         self.plans: dict = {}
 
     # ── loading ──
@@ -197,6 +198,10 @@ class _Batch:
             from .models import CompensationConfig
 
             self.rules = comp_window.rules_for(CompensationConfig.get())
+        if self.uses:
+            from .models import CompensationConfig
+
+            self.cfg = CompensationConfig.get()
         self._load_sources()
         self._load_assignments()
         dates: set = set()
@@ -871,6 +876,7 @@ class _Batch:
             remarks = remarks or u.hr_review_comment or u.hod_review_comment or None
         days = Decimal(u.days or 0)
         _first, month_end = rules.month_bounds(u.birthday)
+        claim_by = rules.claim_deadline(u.birthday, self.cfg)
         return {
             "type": TYPE_BIRTHDAY_COMPENSATION,
             "typeLabel": TYPE_LABELS[TYPE_BIRTHDAY_COMPENSATION],
@@ -894,13 +900,14 @@ class _Batch:
             "trail": trail,
             "decidedAt": decided_at,
             "remarks": remarks,
-            # Birthday Compensation keeps its own window: the birthday month (birthday_compensation.py)
-            "expiresOn": month_end.isoformat(),
-            "claimBy": month_end.isoformat(),
+            # Birthday Compensation: requested until its claim deadline (2026-12-02: the 8th of the next month by
+            # default), used on a day of the birthday month (birthday_compensation.py)
+            "expiresOn": claim_by.isoformat(),
+            "claimBy": claim_by.isoformat(),
             "usableFrom": _first.isoformat(),
             "usableUntil": month_end.isoformat(),
             "expiryLabel": (
-                f"Claim by {month_end.day} {month_end.strftime('%b')} "
+                f"Claim by {claim_by.day} {claim_by.strftime('%b')} "
                 f"(for {'an' if month_end.strftime('%B')[0] in 'AEIOU' else 'a'} {month_end.strftime('%B')} day)"
             ),
         }

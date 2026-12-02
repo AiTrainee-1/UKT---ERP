@@ -338,7 +338,13 @@ def history_for(emp, year: int, today: date) -> dict:
 
     ledger = CompensationLedger.objects.filter(employee=emp, date__gte=start, date__lte=end)
     credited = ledger.filter(entry_type=CompensationLedger.ENTRY_CREDIT).aggregate(s=Sum("shifts"))["s"] or 0
-    taken = ledger.filter(entry_type=CompensationLedger.ENTRY_DEBIT).aggregate(s=Sum("shifts"))["s"] or 0
+    # an `expired` debit is not taken: the unused remainder of a credit whose claim window ended (2026-12-02 fix)
+    taken = (
+        ledger.filter(entry_type=CompensationLedger.ENTRY_DEBIT)
+        .exclude(source=CompensationLedger.SOURCE_EXPIRED)
+        .aggregate(s=Sum("shifts"))["s"]
+        or 0
+    )
     ot_pay = _ot_pay_by_month(emp, year)
     hr_shifts = sum(
         (

@@ -30,8 +30,16 @@ import {
   stripDayText,
   stripKindsText,
   windowWhen,
+  kindFromSelect,
+  kindParamOf,
+  kindSelectValue,
+  redeemedText,
+  requestState,
+  statusParamOf,
+  submittedText,
 } from "./claims-logic";
-import { pendingHint } from "./ClaimsPart";
+import { claimsMonthOf, pendingHint } from "./ClaimsPart";
+import { LEAVE_URL_DEFAULTS } from "./leave-url";
 import { switchQuery } from "@/components/ui/subtab-nav";
 import { LEAVE_OWN_KEYS, claimLink, creditLink, balanceLink, monthChoice, monthChoiceLabel } from "./leave-url";
 import { checkUseBalance } from "./UseBalanceDialog";
@@ -227,7 +235,7 @@ describe("the addresses of the lists", () => {
 
   it("links a claim, a credit and a balance to each other", () => {
     const base = "/hr/compensation/compensation-leave/holiday-work";
-    expect(claimLink(3005, 13)).toBe(`${base}/claims?hmonth=all&hemp=13&hclaim=3005`);
+    expect(claimLink(3005, 13)).toBe(`${base}/claims?hmonth=all&hkind=all&hemp=13&hclaim=3005`);
     expect(creditLink(13, 3005)).toBe(`${base}/credits?lmonth=all&lemp=13&lclaim=3005`);
     expect(creditLink(13)).toBe(`${base}/credits?lmonth=all&lemp=13`);
     expect(balanceLink(13)).toBe(`${base}/balance?balemp=13`);
@@ -408,6 +416,93 @@ describe("an announcement that cannot be removed", () => {
     expect(deleteTitle(row, true, "Paused")).toBe("Paused");
     expect(deleteTitle({ ...row, canDelete: true }, false, "Paused")).toBe(
       "Delete the announcement of Sat, 10 Oct 2026",
+    );
+  });
+});
+
+describe("Applied and Redeemed (owner 2026-12-02)", () => {
+  it('ask for Sunday / holiday work by default, every kind with "all", and the status of each list', () => {
+    expect(kindParamOf("")).toBe("holiday_work");
+    expect(kindParamOf("all")).toBeUndefined();
+    expect(kindParamOf("use_balance")).toBe("use_balance");
+    expect(kindSelectValue("")).toBe("holiday_work");
+    expect(kindSelectValue("all")).toBe("");
+    expect(kindFromSelect("")).toBe("all");
+    expect(kindFromSelect("holiday_work")).toBe("");
+    expect(statusParamOf("applied", "all")).toBe("applied");
+    expect(statusParamOf("applied", "rejected")).toBe("rejected");
+    expect(statusParamOf("applied", "approved")).toBe("applied");
+    expect(statusParamOf("redeemed", "pending")).toBe("approved");
+  });
+
+  it("open on the month of the day picked on Available, else the strip's month, else this month", () => {
+    const lu = { ...LEAVE_URL_DEFAULTS };
+    expect(claimsMonthOf(lu, "2026-10-14")).toEqual({ all: false, month: 10, year: 2026 });
+    expect(claimsMonthOf({ ...lu, hdate: "2026-09-20" }, "2026-10-14")).toEqual({ all: false, month: 9, year: 2026 });
+    expect(claimsMonthOf({ ...lu, rmonth: "8", ryear: "2026" }, "2026-10-14")).toEqual({
+      all: false,
+      month: 8,
+      year: 2026,
+    });
+    expect(claimsMonthOf({ ...lu, hmonth: "all", hdate: "2026-09-20" }, "2026-10-14")).toEqual({
+      all: true,
+      month: null,
+      year: null,
+    });
+  });
+
+  it("link an approved claim to Redeemed and any other to Applied, every kind", () => {
+    const base = "/hr/compensation/compensation-leave/holiday-work";
+    expect(claimLink(3002, 24, "approved")).toBe(`${base}/redeemed?hmonth=all&hkind=all&hemp=24&hclaim=3002`);
+    expect(claimLink(3001, 23, "pending")).toBe(`${base}/claims?hmonth=all&hkind=all&hemp=23&hclaim=3001`);
+  });
+
+  it("say who sent a request, and where it waits", () => {
+    expect(submittedText(claim(1))).toBe("HR: Meena");
+    expect(submittedText(claim(1, { raisedByRole: "employee", requestedBy: "Asha" }))).toBe("Employee (app): Worker 1");
+    expect(
+      submittedText(
+        claim(1, { compDetail: { type: "sunday_work", submittedBy: { name: "Asha K", role: "employee" } } }),
+      ),
+    ).toBe("Employee (app): Asha K");
+    expect(requestState(claim(1))).toEqual({
+      text: "Waiting for the Department Head",
+      tone: "indigo",
+      lines: ["Department Head: Suresh Raj"],
+    });
+    expect(requestState(claim(1, { hrStep: true, stage: "hr" })).text).toBe("Waiting for HR");
+    expect(
+      requestState(
+        claim(1, {
+          status: "rejected",
+          reviewedBy: "Suresh Raj",
+          reviewedAt: "2026-10-12T05:30:00+00:00",
+          reviewComment: "Not authorised",
+        }),
+      ),
+    ).toEqual({ text: "Rejected", tone: "rose", lines: ["By Suresh Raj, 12 Oct 2026, 11:00 am", "“Not authorised”"] });
+    expect(
+      requestState(claim(1, { status: "rejected", compDetail: { type: "sunday_work", status: "expired", trail: [] } })),
+    ).toEqual({ text: "Expired", tone: "slate", lines: ["Cancelled when its claim window ended"] });
+  });
+
+  it("say what an approved request gave", () => {
+    expect(redeemedText(claim(1, { status: "approved", useDate: "2026-10-20", useShifts: 1 }))).toBe(
+      "Day off on 20 Oct 2026 · 1.00 shift",
+    );
+    expect(
+      redeemedText(
+        claim(1, {
+          status: "approved",
+          shifts: 1,
+          ledger: { id: 9, type: "credit", shifts: 1, date: "2026-10-12", source: "holiday_work" },
+          placed: 0.5,
+          leftToPlace: 0.5,
+        }),
+      ),
+    ).toBe("Added to the balance on 12 Oct 2026 · 0.50 placed as a day off, 0.50 left");
+    expect(redeemedText(claim(1, { kind: "use_balance", workDate: "2026-10-16", shifts: 0.5 }))).toBe(
+      "Day off on 16 Oct 2026 · 0.50 shift",
     );
   });
 });

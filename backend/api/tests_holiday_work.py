@@ -102,8 +102,12 @@ class HolidayWorkBase(TestCase):
         settings.save()
         # the claim window / expiry (2026-12-01) is off here: these tests raise claims for days weeks back
         # (tests_comp_expiry covers the window)
+        # the holiday-work flows these tests pin (a value chosen 0.25 .. 1.00, the Department Head alone) are the rules of
+        # a day before CompensationConfig.off_day_claims_from (2026-12-02: from 1 Oct 2026 a worked Sunday / holiday is
+        # valued by the system and decided by the Department Head then HR: tests_off_day_work)
         CompensationConfig.objects.update_or_create(
-            pk=1, defaults={"holiday_work_enabled": True, "expiry_enabled": False}
+            pk=1,
+            defaults={"holiday_work_enabled": True, "expiry_enabled": False, "off_day_claims_from": date(2099, 1, 1)},
         )
 
         self.ho = Branch.objects.create(name="HW Head Office", code="HWHO", is_head_office=True)

@@ -419,6 +419,7 @@ Which dates an **employee** may put on a request. One rule, applied to the four 
 
 - **GET /api/hr-requests?page=1&pageSize=25** — the HR portal's Requests list one page at a time. Extra parameters (only with `page`): `q` (every word must appear in the employee's name / code / department / designation / branch or the request's own text; a word of the kind's label matches that kind), `status` = `any|waiting|waiting_hr|waiting_hod|decided|approved|rejected` (HR / HOD worked out from each waiting row's pipeline), `requestType` (Other requests), `sort` = `latest|oldest|waiting|employee|kind`, `focus=<kind>-<id>` (that request returned as `focusItem` whatever the filters, if the caller may see it), `export=1` (one page of up to 5000 rows). `pageSize` 1-100 (5000 with export); a page past the end returns the last page. Adds `page`, `pageSize`, `total`, `pages`, `focusItem`; kinds' `matched` are the filtered counts and `truncated` is false. 400 for a bad page / sort / focus, and for `waiting_hr|waiting_hod` without `page`. Without `page` the response is the old whole-period list (`limit` per kind).
 - **Every item** (both forms) adds `requested` `{from: "YYYY-MM-DD", to: "YYYY-MM-DD"|null, note, label, precision: "day"|"month"}` (leave range + days, permission date + time, CL date + part of day, missing punch date + slot/time, On-Duty day, punch date, outpass day + back-by time, correction date + was → proposed, claim work date + shifts, resignation last working day, advance deduction month; `null` for a general request) and `reasonLabel` ("Reason", "Description" for a general request, "Purpose" for an advance). `submittedAt` is the exact submission moment.
+- **Every item** (both forms, and `focusItem`) also carries `contact` and `timeline` since 2026-12-02: see "Requests hub: contact + approval timeline (2026-12-02)" below.
 - **Rejection reason rule** — every approval pipeline (`approval_workflow.decide`) and HR's revisions of leave / permission, general request rejections (`hrNotes`) and On-Duty punch rejections (`comment`) answer **400 `{"error": "Write the reason for rejecting (at least 3 characters).", "code": "remark_required"}`** when the reason (spaces collapsed, trimmed) is shorter than 3 characters. Approving never needs a remark. The reason goes in each endpoint's existing comment field (`hrComment`, `comment`, `hrNotes`).
 
 ## HR Analytics (hr_analytics/, 2026-11-21)
@@ -536,8 +537,8 @@ Staff only (production is never affected). Everything is gated, in this order, b
 
 **OT Detection (`compensation_views.py`, `overtime.py`)**
 - **GET `/api/compensation/ot?month=&year=&status=&type=&departmentId=&employeeId=`** — the month's OT rows (`results`, `count`, `settings`, `config`). Each row: employee, `date`, `shiftEndTime`, `lastPunchOut`, `lastPunchNextDay`, `otMinutes`, `otType` (`allowance` = Type 1, `shift` = Type 2, `legacy` = before the overhaul), `allowanceMinutes`, `suggestedShifts`, `shifts`, `claimDate`, `status` (`auto | detected | announced ("Assigned") | rejected`), `compensationType` (`relaxation | pay`), `allowanceUsed / usedOn / usedMinutes` (Type 1), `allowanceStatus` (Type 1: `used | not_used | pending`, `pending` while the employee's next working day is today or later; null for other rows), `canAssign` (a detected Type 2 row without a pending / approved claim). Nothing is listed for Sundays, holidays or production. Year outside 2000..2100 is a 400. **Claim keys (2026-11-19, additive):** `claimRules` (the OT date is on/after `claims_from` and the row is not legacy: it follows the claim workflow; before it Type 1 rows are automatic and Type 2 rows HR-assigned, as before), `claimable` (the employee or HR may claim it now: claim rules, master switch and the `holiday_work` workflow on, the type's switch on, an undecided staff record (Type 1 `auto`, Type 2 `detected`) with something to claim, no pending / approved claim, within 45 days, and a Department Head who may approve), `claimProblem` (why an otherwise claimable record cannot be claimed, e.g. no Department Head; else null), `claim` (`{id, kind, status, shifts, minutes, raisedByRole, hodName, open}` of its pending / approved claim, else its latest, else null), `creditShifts` (the quarters-rule credit, null below a quarter or when the rule does not apply), `creditRule` (`quarters` | `ladder`: which rule the Type 2 credit follows; `ladder` = `suggestedShifts` is the credit), `appliesOn` (Type 1: the next working day the allowance applies to), `shiftMinutes` (the working shift length the quarters rule divides by). A Type 1 row under the claim rules has `statusLabel` "Detected", and its `allowanceStatus` is `pending` while its claim waits, `not_used` when unclaimed or rejected, and what attendance shows once approved. `config` adds `claimsFrom` and `quarterRule`. `lastPunchNextDay` is true for a punch on the next morning (for staff from `staff_next_morning_from` on: one before the cut-off that ended an open day). **Detection is not tied to this page:** `overtime_scheduler.py` runs `overtime.run_detection_job` every 15 minutes (re-derives the stored day of staff whose punches arrived after it was last computed, then syncs the month; nothing while the master switch or both OT features are off; not started under the test runner) and `GET /api/employee/compensation` refreshes that employee's own undecided rows. This list only runs detection for a login that may edit Compensation; a view-only login never writes. Detection is an idempotent compare-and-set upsert: a second pass writes nothing, and a row HR decided meanwhile is never overwritten or deleted.
-- **POST `/api/compensation/ot/assign`** — `{records:[{employeeId, date, shifts?, claimDate?}], mode:"relaxation"|"pay", shifts?, claimDate?}`. `claimDate` is any date of the same month as the OT date (required for relaxation). Relaxation tops that day's attendance up (never above 1.00, not on a Sunday / holiday / off Saturday) and marks it `relaxation`; payment is picked up by that month's payroll. At most 200 records per call. Answers `{assigned, results, skipped:[{employeeId, date, reason, code?}]}`; 400 when nothing could be assigned; 403 when Type 2 or the chosen mode is switched off. Audited (`assign`). **Pay vs credit (2026-11-19):** a record with a pending / approved claim is skipped with `code: "claim_conflict"` ("One overtime day is either paid or credited, never both"), and when EVERY record was skipped that way the answer is **409** `{error, code: "claim_conflict", assigned: 0, skipped}`; `mode: "relaxation"` is refused for a record on/after `claims_from` (its credit is the employee's claim: HR can only pay it).
-- **POST `/api/compensation/ot/reject`** `{records:[{employeeId, date}]}` → `{rejected}` (compare-and-set on status `detected`). **POST `/api/compensation/ot/announce`** is the legacy route for old records. Both legacy routes, and the old **POST `/api/compensation/credits/<id>/redeem`**, now work only on staff of the caller's branch, handle each record in a transaction under row locks (employee first, then record) and audit one entry per record; a Type 2 row in `announce` needs Type 2 switched on; the credit redeem refuses (400) a credit already spent through the balance and production employees. Since 2026-11-19 `reject` and `announce` silently skip a record that has a pending / approved claim (the Department Head's decision on the claim decides it), and `announce` with relaxation skips a record on/after `claims_from`.
+- **POST `/api/compensation/ot/assign`** — `{records:[{employeeId, date, shifts?, claimDate?}], mode:"relaxation"|"pay", shifts?, claimDate?}`. `claimDate` is any date of the same month as the OT date (required for relaxation). Relaxation tops that day's attendance up (never above 1.00, not on a Sunday / holiday / off Saturday) and marks it `relaxation`; payment is picked up by that month's payroll. At most 200 records per call. Answers `{assigned, results, skipped:[{employeeId, date, reason, code?}]}`; 400 when nothing could be assigned; 403 when Type 2 or the chosen mode is switched off. Audited (`assign`). **Pay vs credit (2026-11-19):** a record with a pending / approved claim is skipped with `code: "claim_conflict"` ("One overtime day is either paid or credited, never both"), and when EVERY record was skipped that way the answer is **409** `{error, code: "claim_conflict", assigned: 0, skipped}`; `mode: "relaxation"` is refused for a record on/after `claims_from` (its credit is the employee's claim: HR can only pay it). **Since 2026-12-02 a relaxation is never applied here: it is SENT as a pending claim on `claimDate` (the Department Head, then HR; the day is given only at HR's final approval), answered in the additive `sent` / `sentClaims` / `message`; `assigned` / `results` count what was decided at once (pay). See "Type 2: the Department Head, then HR (2026-12-02)".**
+- **POST `/api/compensation/ot/reject`** `{records:[{employeeId, date}]}` → `{rejected}` (compare-and-set on status `detected`). **POST `/api/compensation/ot/announce`** is the legacy route for old records. Both legacy routes, and the old **POST `/api/compensation/credits/<id>/redeem`**, now work only on staff of the caller's branch, handle each record in a transaction under row locks (employee first, then record) and audit one entry per record; a Type 2 row in `announce` needs Type 2 switched on; the credit redeem refuses (400) a credit already spent through the balance and production employees. Since 2026-11-19 `reject` and `announce` silently skip a record that has a pending / approved claim (the Department Head's decision on the claim decides it), and `announce` with relaxation skips a record on/after `claims_from`. Since 2026-12-02 `announce` with relaxation skips EVERY Type 2 record (it was a direct balance credit with no approval) and lists it in the additive `skipped [{employeeId, date, code: "approval_required", reason}]`.
 - **GET `/api/compensation/balance[?employeeId=]`** and **POST `/api/compensation/balance/redeem`** `{employeeId, date, shifts}` — the compensation balance (ledger credits + still-available legacy credits − redemptions) and taking part of it as a paid day off (refused above the balance, on a Sunday / holiday / full day). Since 2026-11-19 the GET is served by `compensation_claims_views.compensation_balance_overview` with filters, paging and the earned / used / pending / available split (see *Compensation — Claims*); the old keys (`results`, `count`, `balance`, `entries`) are still sent. `balance/redeem` (HR direct, audited, no Department Head) is unchanged.
 - Pay: an assigned Type 2 `pay` record adds **shifts × the employee's daily rate** to that month's payslip (`earnings.otShifts`; `otDays` stays the number of pay records). Type 1 is never paid.
 
@@ -710,12 +711,82 @@ Item `extra`: `{claimKind, compType, useDate, openPath}`; `label` = the comp typ
 `summary` "2026-12-02 · 0.5 shift". The `holiday_work` kind no longer lists hrStep rows.
 Permission key for the kind: requests.list.compensation_placement (permission-tree.json regenerated).
 
+### Requests hub: contact + approval timeline (2026-12-02)
+
+Owner brief 2026-12-02 (the list shows every request's current approval status; the detail view shows phones, the HOD,
+each stage's delay and an approval timeline). Every item of `GET /api/hr-requests` (plain list, paged list and
+`focusItem`), of EVERY kind, gains two **additive** blocks, built only by `backend/api/request_timeline.py`
+(`hr_requests_views._with_timelines`). Nothing removed or renamed; no migration; read-only; no workflow change. A block
+that cannot be built is `null` (logged).
+
+```
+contact: {
+  employeePhone: string | null,                 // Employee.phone, trimmed
+  hod: { id, code, managerId, name, phone: string | null, designation: string | null } | null,
+                                                // the employee's Department Head as the approval engine resolves it
+                                                // (hod_scope.effective_owner_map); id/code = the head's employee record
+  hodNote: string | null                        // why hod is null: "No Department Head is assigned to this employee." |
+                                                // "The employee is their own Department Head (...)"
+}
+timeline: {
+  status: "pending" | "approved" | "rejected" | "withdrawn" | "cancelled" | "expired",
+  statusLabel: string,   // "Waiting for the Department Head" | "Waiting for HR" | "Waiting for the Department Head or HR" |
+                         // "Waiting for management" | "In the settlement workflow · MD Review & Approval" |
+                         // "Waiting for HR · In review" | "Approved" | "Rejected by the Department Head" | "Rejected by
+                         // HR" | "Rejected by management" | "Rejected automatically" | "Withdrawn" |
+                         // "Expired (its claim window ended)" | "Cancelled (the On-Duty request was rejected)"
+  submitted: { at: ISO+05:30, by: { name, role: "employee" | "hr", via?: "attendance_correction" } },
+  steps: [ {
+    key: "hod" | "hr" | "hod_or_hr" | "md" | "system" | ...,   // a shared step ("Department Head or HR") is ONE step
+    label: "Department Head" | "HR" | "Department Head or HR" | "Management" | "System",
+    roles: ["hod"] | ["hr"] | ["hod","hr"] | ..., mandatory: bool,          // additive
+    state: "approved" | "rejected" | "pending" | "waiting" | "skipped" | "not_required",
+    actor: { name: string | null, role: "hod" | "hr" | "md" | "system" | null } | null,   // who decided
+    expected: { name, phone: string | null, role } | null,  // pending / waiting steps only: the HOD (name + phone),
+                                                            // "HR", "<HOD> or HR", "Management", "Managing Director"
+    at: ISO+05:30 | null, waitedSeconds: int | null, waitedText: "1 day 3 h" | null,
+    comment: string | null } ],     // the remark; or why skipped / not required / not reached; or a note on who acts
+  current: { stepKey, label, expected, since: ISO | null, pendingSeconds, pendingText, pendingDays,
+             openSeconds, openText, openDays } | null,          // null when finished; open* = since submission
+  totalSeconds: int | null, totalText: string | null,          // submission -> final decision (null while pending)
+  finishedAt: ISO | null,                                      // additive: when it reached its final state
+  remarks: string | null                                       // the latest approval / rejection remark
+}
+```
+
+Rules:
+- Steps = the kind's pipeline as `approval.progress` reports it (the item's own `approval` block), in order; the trail
+  (`approval_trail`, or the engine's legacy per-role stamps) gives who / when / remark; the row's own columns fill what an
+  older row's trail lacks (leave / permission: approved_by + approver_role, no time; CL: reviewed_*; missing punch /
+  On-Duty / birthday: hod_reviewed_* + hr_reviewed_*; outpass: approved_by/at + review_comment; correction / claims:
+  reviewed_*; punch: hr_reviewed_*; other requests: handled_by/at + hr_notes; resignation: dept_head_* + approved_* +
+  hr_comment; advance: approved_by + approved_at / decided_at + decision_remark). A time found nowhere is null; a wait that
+  needs it is null too (never invented).
+- A role the kind's pipeline never has is a `not_required` step (Department Head first, HR last), so every kind reads
+  Submitted -> Department Head -> HR -> done. A decision outside the pipeline is its own step after the pipeline's (HR
+  assigning a Type 1 allowance: `hr` approved, the HOD step `skipped` "Skipped: HR decided directly."; the compensation
+  expiry job: `system` rejected, status `expired`). An optional step HR passed over: `skipped` "Skipped (optional step): HR
+  decided directly." A finished request's step nobody reached: `skipped` "Not reached: rejected by HR first." (withdrawn /
+  expired / cancelled / rejected automatically). An old approved row with no record of a step: `skipped` "Not recorded:
+  decided before each approval step was kept."
+- `waitedSeconds` = from the previous event (submission or the previous decided step) to the step's time, or to now for the
+  pending step. `current.since` = when the request reached the current step.
+- Pending notes: a head whose HOD Assignment switch for the kind is off ("... switch 'can approve leaves' is off ..."), no
+  head / their own head (`hodNote`), an optional step ("Optional step: HR can decide without waiting for it.").
+- Resignation: a `md` step when Settings -> Offboarding sent it to Management (`md_status`); approved by the pipeline but
+  `md_status` pending = timeline `pending`, "Waiting for management". Withdrawn (`rejected_by` "withdrawn") = `withdrawn`,
+  at `withdrawn_at`, remark = the withdrawal comment. Advance in a Settlement Automation batch (pending): the HR step's
+  comment / expected and `current.label` name the batch's stage. On-Duty punch voided by its On-Duty rejection =
+  `cancelled`. Auto-rejected (request_auto_reject, trail `auto`) = actor role `system`, "Rejected automatically".
+- Cost: 6 queries for a whole response whatever its size (the HOD map: 4, the heads: 1, the settlement batch items of the
+  waiting advances: 1). Tests: `tests_request_timeline.py`.
+
 ## Compensation — OT claims on a chosen date (2026-11-30)
 
 Backend: `backend/api/ot_claims.py` (rules, items, calendars, create / assign), `ot_claims_views.py` (endpoints),
 `compensation_engine.py` (`CompContext.allowance_placed`, `allowance_for_arrival`), `attendance_final.py` (the day's
 note), `compensation_effects.py` / `compensation_claims.py` (approval re-checks and effects), migration
-`0204_ot_claims_v2`. Tests: `tests_ot_claims_v2.py`.
+`0204_ot_claims_v2`. Tests: `tests_ot_claims_v2.py`, `tests_type2_approval.py` (2026-12-02).
 
 Owner decisions (2026-11-30):
 1. **Type 1** (the OT late-in allowance, 30 / 60 min): the automatic rule STOPS for every arrival on/after
@@ -728,6 +799,13 @@ Owner decisions (2026-11-30):
 4. Type 2 employee claim (the record's detected shift value on a chosen date): the Department Head, then HR (`hr_step`,
    workflow `compensation_placement`).
 5. HR's assignment (Type 1 and Type 2) applies AT ONCE (HR is the approver), shown in the employee's claim history.
+   **Changed 2026-12-02 for Type 2 (owner): Department Head AND HR approval are mandatory, whoever submits it.** HR's Type 2
+   assignment (and every other HR path that used to give a Type 2 day off at once) is now a SUBMISSION: a pending
+   `ot_shift` claim with `hr_step` (workflow `compensation_placement`: the Department Head, then HR); HR raising it is
+   never the HR approval (the trail starts empty) and only the final HR approval credits, debits and relaxes the day,
+   exactly like an approved employee claim. An employee without a Department Head who may approve it is refused (409
+   `no_hod`; nothing is invented). Type 1 is unchanged (HR's assignment applies at once). Type 2 Pay is unchanged.
+   Already-applied assignments stay applied (no retro change). See "Type 2: the Department Head, then HR (2026-12-02)".
 6. The Type 2 value = `compensation_claims.ot_credit(record)` (quarters credit; before claims_from the ladder's suggestion),
    placed WHOLE on one date.
 7. One open claim per OT record (index `uniq_open_comp_claim_per_ot`), at most one open Type 1 allowance per day (index
@@ -924,27 +1002,46 @@ Withdraw: `DELETE /api/employee/compensation/claims/<id>` (pending, raised by th
 
 Old app builds: an `ot_allowance` claim posted to `POST /api/employee/compensation/claims` (or HR's `POST
 /api/compensation/claims`) for a record under these rules is placed on the NEXT working day after the OT date (validated
-by the same day rule; refused with day_not_eligible otherwise). An `ot_shift` claim without a date stays a plain credit.
+by the same day rule; refused with day_not_eligible otherwise). An `ot_shift` claim without a date stayed a plain credit until 2026-12-02; since then it is REFUSED for a record under these rules (400 `use_ot_shift_claims`, see "Type 2: the Department Head, then HR (2026-12-02)").
 
 ### HR endpoints (require_hr, branch scope; writes refused with 403 while the master switch is off)
 
 `GET /api/compensation/ot/balance?employeeId=` (key `compensation.ot`, View) → `{employee, isStaff, enabled, today,
 otClaimsFrom, allowance, shift, message}`: the same blocks as the employee endpoint (statusLabel worded for HR; canClaim =
-HR can assign it now: master + the type's switch, no Department Head needed).
+HR can assign it now: master + the type's switch, no Department Head needed; since 2026-12-02 a Type 2 item also needs the
+`compensation_placement` workflow on). Additive 2026-12-02: `hod {name, canApprove, problem}` (problem worded for HR: a
+Type 2 assignment goes to that head first and is refused with no_hod while there is none), `allowance.assignMode: "apply"`,
+`shift.assignMode: "send"`.
 
 `POST /api/compensation/ot/assign` `{"employeeId": 5, "source": "allowance:12" | "overtime:13", "useDate": "2026-12-02",
-"reason": "optional"}` → 201 `{"claim": <claim JSON, status "approved", raisedByRole "hr", reviewComment "Assigned by HR
-<name>", approval.steps HOD skipped / HR approved>, "message": "Applied: the 30 min OT allowance of Asha OTV1 is placed on
-Wednesday 2 Dec 2026."}`. Same path as the older Type 2 Assign: a body with `source` (and no `records`) is this call.
-Applied at once: Type 1 works the day out again when it has come; Type 2 writes its credit + a debit of the value on
-`useDate`, marks the record announced (relaxation through the balance) and relaxes the day. The employee gets an in-app
-notice + a phone push (`compensation_notices.claim_assigned`, Phone Notify Control "Compensation & overtime"), never
-WhatsApp / email. Needs Edit on `compensation.ot.type2` (the path's key) and the approval right `compensation_ot`; a
-Type 1 source also needs Edit on `compensation.ot.type1` (403 permission_denied). Same error codes as the employee POST.
+"reason": "optional"}` → 201 `{claim, message, applied, sent, stage, hodName, approvalPath}` (the last five additive,
+2026-12-02). Same path as the older Type 2 Assign: a body with `source` (and no `records`) is this call.
+- **Type 1** (`allowance:<id>`): applied at once, unchanged — `claim` status "approved", raisedByRole "hr", reviewComment
+  "Assigned by HR <name>", approval.steps HOD skipped / HR approved; `message` "Applied: the 30 min OT allowance of Asha
+  OTV1 is placed on Wednesday 2 Dec 2026."; `applied: true, sent: false, stage: null, hodName: null, approvalPath: "HR
+  (applies at once)"`. The day is worked out again when it has come. The employee gets an in-app notice + a phone push
+  (`compensation_notices.claim_assigned`), never WhatsApp / email.
+- **Type 2** (`overtime:<id>`, since 2026-12-02; before: applied at once): SENT, never applied — `claim` status "pending",
+  `hrStep: true`, `stage: "hod"`, raisedByRole "hr", an empty approval trail; `applied: false, sent: true, stage: "hod",
+  hodName: "<the Department Head>", approvalPath: "Department Head, then HR"`; `message` "Sent to <head> for approval, then
+  HR: 0.75 shift of OT compensation on Wednesday 2 Dec 2026 for Asha OTV1. It is applied to the attendance only after both
+  approve." The record stays `detected` and nothing is written to the ledger or the day until the Department Head approves
+  (PATCH /api/manager/holiday-work/<id>/status, the apps, the MD portal) and THEN HR approves (PATCH
+  /api/compensation/placements/<id>/decision or the Requests hub kind `compensation_placement`; HR before the head = 400
+  `not_your_turn`). The final approval writes the credit + a debit of the value on `useDate`, marks the record announced
+  (relaxation through the balance) and relaxes the day. Notices: the head's usual "waiting for your approval" (phone +
+  WhatsApp Control's own message), the employee's "Compensation claim raised" phone notice ("... It is waiting for your
+  Department Head, then HR ..."), the usual decision notices; no new WhatsApp template. Refusals: 409 `no_hod` (no
+  Department Head who may approve compensation; nothing saved), 403 `switched_off` ("Compensation days decided by the
+  Department Head and HR are switched off in Approval Workflow Control ..." while `compensation_placement` is off), plus
+  the employee POST's codes. A worked Sunday / holiday source behaves the same (it always did).
+Needs Edit on `compensation.ot.type2` (the path's key) and the approval right `compensation_ot`; a Type 1 source also needs
+Edit on `compensation.ot.type1` (403 permission_denied).
 
 Calendar for HR: `GET /api/compensation/placements/calendar?employeeId=&month=&source=allowance:<id>|overtime:<id>`.
 Additive: `source.minutes`, `source.assignAtOnce` (true for an allowance and a Type 2 record under these rules: assign with
-POST compensation/ot/assign), `approvalPath: "HR (applies at once)"` for those; an allowance's days carry
+POST compensation/ot/assign), `source.appliesAtOnce` (2026-12-02: true for an allowance only), `approvalPath: "HR (applies
+at once)"` for an allowance only (a Type 2 record shows the placement pipeline "HR → HOD → HR"); an allowance's days carry
 `isLate` / `lateMinutes` (amounts []); an overtime source's selectable days take the whole value only. POST
 compensation/placements refuses an allowance source (400 use_assign) and a partial Type 2 value (400 whole_value).
 
@@ -954,8 +1051,65 @@ HR's step on an employee's Type 2 claim: `PATCH /api/compensation/placements/<id
 
 Type 1 / Type 2 list (GET /api/compensation/ot), additive row keys: `claimStatus` (the item statuses above, null for a
 row that is not such an item), `claimStatusLabel`, `useDate`, `claimId` (the open claim), `stage` ("hod"|"hr"|null),
-`canAssignDate` (HR can assign it on a date now), `otClaimsFrom`; `canAssign` is now also true for a Type 1 row that is
+`canAssignDate` (HR can assign it on a date now), `otClaimsFrom`, `assignMode` (2026-12-02: "apply" for a Type 1 row,
+"send" for a Type 2 row: sent to the Department Head, then HR); `canAssign` is now also true for a Type 1 row that is
 `available` (Type 2 rows keep its meaning). From the cut, a Type 1 row is "Detected" (claim rules) instead of "Automatic".
+
+### Type 2: the Department Head, then HR (2026-12-02)
+
+Owner: "Type 2 – Shift Compensation: Department Head AND HR approval are mandatory ... Claim submission -> HOD approval ->
+HR approval -> compensation applied. Even when HR submits on behalf of an employee it goes to the employee's HOD first,
+then HR. No possibility of bypassing. Keep Type 1 unchanged." No migration. Every HR path that gave a Type 2 day off at
+once now raises a pending `ot_shift` claim with `hr_step` (workflow `compensation_placement`, fixed [HOD, HR], both
+mandatory; HR raising it is not the HR approval); the final HR approval (`compensation_claims.decide`) applies it exactly
+as an approved employee claim:
+
+| Path | Before | Now |
+|---|---|---|
+| POST compensation/ot/assign `{source: "overtime:<id>"}` | approved + applied at once | pending, Department Head then HR (`ot_claims.create_claim`: `assign` only applies a Type 1 allowance) |
+| POST compensation/ot/assign `{records, mode: "relaxation"}`, record under the chosen-date rules (from `ot_claims_from`, before `claims_from`) | record announced + day relaxed at once | pending via `ot_claims.create_claim` (whole value: a different `shifts` → skipped, code `whole_value`) |
+| the same body, record before `ot_claims_from` | announced + relaxed at once | pending via `ot_claims.create_relaxation_claim` (after Assign's own month / window / day rules; `shifts` at most the record's credit, else `not_eligible`; one compensation per day: a day with a waiting / approved placement → `day_not_eligible`) |
+| POST compensation/ot/announce `{compensationType: "relaxation"}` on a Type 2 record (a dateless balance credit) | credited at once | skipped: additive `skipped [{employeeId, date, code: "approval_required", reason}]` |
+| POST compensation/placements, overtime source | Department Head, then HR | unchanged |
+| Employee claim (POST employee/compensation/ot/claims) | Department Head, then HR | unchanged |
+| A dateless `ot_shift` credit: the employee's POST employee/compensation/claims `{kind: "ot_shift"}` (also older app builds, snake_case, with or without `overtimeRecordId`) and HR's POST compensation/claims `{kind: "ot_shift", items}` ("Claim for employee"), for a record on/after `ot_claims_from` | pending for the Department Head ALONE, then a credit in the balance | refused, nothing saved: 400 `{code: "use_ot_shift_claims", error}` (see below) |
+| Type 1 HR assign; Type 2 **Pay** (assign `mode: "pay"`, announce pay, attendance edit `ot_pay`) | at once | unchanged |
+
+`POST /api/compensation/ot/assign` `{records, mode}` answer, additive: `{assigned (records decided at once: pay), results
+(those records), skipped [{employeeId, date, reason, code?}], sent (relaxations sent), sentClaims [{employeeId, date,
+claimId, useDate, shifts, message, applied: false, sent: true, stage: "hod", hodName, approvalPath: "Department Head, then
+HR", claim}], message}` (`message`: the one sent claim's sentence, or "N relaxations sent to the Department Head for
+approval, then HR: nothing is given until both approve."). Success (200) when anything was paid OR sent; when nothing was,
+the first reason with 400, or 409 / 403 with a top-level `code` when every record was refused for the same
+`claim_conflict` / `already_claimed` / `no_hod` / `switched_off` reason. A relaxation whose record already has a waiting or
+approved claim is `claim_conflict` (409 when it is the only record).
+
+**Dateless Type 2 credits closed (2026-12-02, lead's decision on the owner's "no possibility of bypassing").**
+`compensation_claims.create_claim` refuses a NEW `ot_shift` claim without a chosen date for a record under the chosen-date
+rules (`ot_claims.is_v2_shift`: on/after `ot_claims_from`); a placement on a chosen date (`create_claim(placement=...)`, POST
+compensation/placements) is not affected. The check runs after every other answer (expired, already claimed, decided,
+below a quarter keep their own codes). 400, code `use_ot_shift_claims` (the code a worked Sunday / holiday already uses):
+- employee / older app builds: "OT shift compensation is placed on a chosen day: find Monday 23 Nov 2026 under Claims > OT
+  shift (Type 2), choose the day and send it — your Department Head, then HR, approve it."
+- HR ("Claim for employee", POST compensation/claims; all-or-nothing, so the whole request is refused, `problems[]` per
+  employee): "OT shift compensation is placed on a chosen day: use Choose date for the overtime of Monday 23 Nov 2026
+  (Compensation > OT Detection > Type 2) and send it — the employee's Department Head, then HR, approve it."
+`compensation_claims.OT_SHIFT_MOVED_CODE` / `ot_shift_moved_text(day, for_employee)`.
+
+GET /api/employee/compensation (the old dialog's list): an `ot-<id>` item of such a record with no claim is never claimable,
+like a worked Sunday / holiday: `status: "available"`, `statusLabel: "Claim it under OT shift (Type 2)"`, `claimable: false`,
+`claimKind: "ot_shift"`, additive `claimIn: "ot_shift"`, `claimMessage` "Claim it under Claims > OT shift (Type 2): choose
+the day to use it on there. Your Department Head, then HR, approve it.", `suggestedShifts` the value; `expired` after its
+claim deadline, `not_applicable` ("Less than a quarter shift") below a quarter. An item whose claim was rejected carries
+the same `claimMessage` / `claimIn` (claimable false). GET /api/compensation/ot rows (HR): such a Type 2 row has
+`claimable: false` (no "Claim for employee"), additive `claimIn: "choose_date"` (null for every other row) and
+`claimProblem` = the HR sentence above; `canAssignDate` / `assignMode: "send"` as before.
+
+Unchanged: a dateless credit raised before (pending ones are still decided by the Department Head; approved ones stay in the
+balance), use_balance (employee / HR POST compensation/use: the Department Head), HR "Redeem now" (POST
+compensation/balance/redeem) and the legacy credit redeem (POST compensation/credits/<id>/redeem), which use the BALANCE
+directly, and Type 2 Pay (salary, not attendance). Attendance Edit's compensation types already need the Department Head
+and HR.
 
 HOD rows (GET /api/manager/pending-requests `holidayWorkClaims`, /api/manager/requests?category=holiday_work, MD HOD
 approvals): the claim JSON carries `useDate` (also for ot_allowance), `minutes`, `shifts`, `useShifts` (Type 2), `hrStep`,
@@ -1276,6 +1430,105 @@ Owner brief 2026-11-25. A birthday that is NOT worked (no punch / approved leave
 - **Compensation report** (`GET /api/compensation/reports?type=birthday`): the `comp_*` outcomes are `approved` (all of it approved), `pending` (something waiting) or `not_applied` (nothing placed yet / lapsed), `assignedBy` "Birthday Compensation".
 - **Attendance day records**: `compensationKind` may be `"birthday_comp"` (with the note above); reports that look for "birthday" in the marker count it as a paid birthday day.
 - **`GET /api/attendance/daily`** (the punch-based daily list): a day Birthday Compensation pays with no punch reads `on_leave` with `compensationKind: "birthday_comp"` and its note (like a paid birthday leave), never Absent.
+
+## Compensation — Sunday / holiday work as Type 2 items, Birthday deadline, expired debits (2026-12-02)
+
+Backend: `backend/api/off_day_work.py` (detection, value, rows), `ot_claims.py` / `ot_claims_views.py` (items, calendar,
+`create_off_day_claim`), `compensation_claims.py` (old path closed, system value, approval re-check),
+`holiday_work_views.py` (HR raise / eligible), `compensation_placement*.py` (HR placements), `employee_compensation_views.py`
+(the compensation page), `birthday_compensation*.py` (deadline), `overtime.py` (`run_detection_job` -> `offDay`), migration
+`0211_off_day_work`. Tests: `tests_off_day_work.py`.
+
+**Owner rules (2026-12-02).** (1) A worked Sunday / declared holiday / off Saturday (staff) is valued by the SYSTEM: the
+day's stored shifts (`AttendanceDayRecord.shifts_earned`, the engine's punch attribution incl. night shifts) rounded DOWN
+to a quarter, at most 1.00; below 0.25 nothing. The employee claims ONLY that value, whole, on a chosen day, through the
+apps' existing Type 2 screens; the Department Head THEN HR approve (also when HR raises it). (2) Validity: earned in month
+M, used only on a day of M, requested until day N of M+1 (`expiry_claim_until_day`, 8) - unchanged for Sunday / holiday;
+Birthday Compensation moves to the same deadline (below). (3) No Department Head: unchanged (employee claims refused
+`no_hod`; HR's legacy raise still raises with a warning). Days before `CompensationConfig.off_day_claims_from` (1 Oct 2026,
+`db_default`) keep the earlier holiday-work rules (a chosen 0.25..1.00, the Department Head alone).
+
+**Model.** `OvertimeRecord.ot_type = "off_day"`: ONE row per worked off day (status `detected`, `suggested_shifts` = the
+value, `ot_minutes` 0, `shift_end_time` null, `last_punch_out` = the day's last punch). NOT overtime: hidden from
+`OvertimeRecord.objects` (`OvertimeRecordManager`; every OT list / payroll / report / MD reader keeps using it), read with
+`OvertimeRecord.all_objects`. Kept in step by `off_day_work.sync_off_days` (the 15-min OT job: last 90 days; the
+employee's own `GET /employee/compensation/ot`; every HR raise / claim / approval through `ensure_record`): created,
+value refreshed, removed when the day no longer qualifies; never while a waiting / approved claim names it. Gated by the
+master switch + `holiday_work_enabled`. The claim is a **`holiday_work` HolidayWorkClaim** naming the row
+(`overtime_record`), `shifts = use_shifts = value`, `use_date` = the chosen day, `hr_step = true` (workflow
+`compensation_placement`), so the ledger credit is source `holiday_work`, the debit `redemption` on `use_date`, the report /
+payroll calendar / compType say Sunday / Holiday work, and both apps' HOD screens render it as Sunday / holiday work.
+
+**Employee API (no app change).** `GET /api/employee/compensation/ot` `shift.items[]` also lists every worked off day
+(newest first, with the Type 2 items):
+
+```json
+{"type": "shift", "source": "overtime:812", "recordId": 812, "shifts": 1.0, "workDate": "2026-11-22",
+ "extraMinutes": null, "shiftEnd": null, "lastPunch": "17:30", "lastPunchNextDay": false,
+ "status": "available", "statusLabel": "Sunday work", "useDate": null,
+ "expiresOn": "2026-12-08", "claimBy": "2026-12-08", "usableFrom": "2026-11-01", "usableUntil": "2026-11-30",
+ "expiryLabel": "Claim by 8 Dec (for a November day)", "earnedMonth": "2026-11", "claim": null,
+ "canClaim": true, "canUseToday": false, "title": "Sunday work 1.00 · worked Sun 22 Nov",
+ "offDay": true, "workKind": "sunday", "workLabel": "Sunday work", "holidayName": null, "compType": "sunday",
+ "suggestedShifts": 1.0}
+```
+
+`statusLabel` names the day only while `available` ("Sunday work" | "Holiday work: <name>" | "Off Saturday work"); waiting /
+placed / expired keep the Type 2 words ("Waiting for your Department Head", "Approved by your Department Head, waiting for
+HR", "Approved: given on ...", "Expired on 8 Nov"). Statuses: `available | pending_hod | pending_hr | placed | credited`
+(an older dateless credit) `| expired`. October 2026 Sundays are `expired` items. A day with ANY holiday_work claim (the
+row's own, or an older one of the same date) shows that claim and `canClaim: false`. Additive on every Type 2 item:
+`offDay` (false for OT). `shift.enabled` = Type 2 on OR (holiday work on and an off-day item listed).
+`GET .../ot/calendar?source=overtime:<id>`: like a Type 2 value (only days taking ALL the value; earned month only;
+`approvalPath` "Your Department Head, then HR"); `source` adds `offDay`, `workLabel`, `suggestedShifts`.
+`POST .../ot/claims {source:"overtime:<id>", useDate, reason?}` -> 201 `{claim, message: "Sent to <HOD> for approval, then
+HR."}`; codes as Type 2 (`already_claimed` 409, `no_hod` 409, `day_outside_window`, `day_not_eligible`, `locked`,
+`expired`, `not_eligible`, `switched_off` 403: holiday work off or the `compensation_placement` workflow off).
+The claim on the HOD lists (`for_role="hod"`): `kind "holiday_work"`, `dayKind "sunday"`, `hrStep true`, `useDate`,
+`useShifts`, `overtimeRecordId`, `overtime: null`, `stage "hod"|"hr"`, `reason` prefixed "Sunday work: 1.00 shift given on
+Tuesday 24 Nov 2026 (the Department Head, then HR): ...", `compDetail.typeLabel` "Sunday work" / "Holiday work".
+
+**The old free-value path is closed (from off_day_claims_from).** `POST /api/employee/compensation/claims {kind:
+"holiday_work"}` -> 400 `use_ot_shift_claims` ("Sunday / holiday work is now claimed under Claims > OT shift (Type 2) ...").
+`GET /api/employee/compensation` (and the mobile year history): the `hwd-<date>` item is `claimable: false`, status
+`available`, `statusLabel` "Claim it under OT shift (Type 2)", `claimMessage` the pointer sentence, `suggestedShifts` /
+`shifts` = the value, additive `claimIn: "ot_shift"`, `offDay: true` (below a quarter: status `not_applicable`,
+"Less than a quarter shift"). A placed `hw-<id>` item's detail names the chosen day; one waiting for HR has status
+`pending` + statusLabel "Approved by your Department Head, waiting for HR".
+
+**HR.** `POST /api/compensation/holiday-work` (legacy raise, dateless credit): `shifts` omitted -> each employee's
+system value; a different value -> 400 (`problems[].code = "system_value"`); the claim names the row and is `hr_step`
+(Department Head, then HR: HR decides with `PATCH /api/compensation/placements/<id>/decision` / the Requests hub); 403
+`switched_off` while `compensation_placement` is off. `GET /api/compensation/holiday-work/eligible?date=`: adds
+`systemValue` (bool), `approvalPath`, and per employee `suggestedShifts` (null = below a quarter -> `eligible: false` with
+the reason) and `shiftsEarned`. `POST /api/compensation/claims {kind:"holiday_work"}` (on behalf): the system value only
+(`system_value` 400 for another), `hr_step`. Placements: source `holiday_work:<date>` (or `overtime:<off_day id>`) has
+`creditFixed: true`, `wholeValue: true`, `suggestedShifts`, `total = left = value`; the calendar offers only days taking the
+whole value; `POST /api/compensation/placements` needs `shifts = value` (`whole_value` 400) and `creditShifts`, if sent,
+`= value` (`system_value` 400). `POST /api/compensation/ot/assign {source:"overtime:<off_day id>"}` raises the same PENDING
+claim (Department Head, then HR; never applied at once). `GET /api/compensation/ot/balance` lists the off-day items too.
+Approval re-check: a claim whose day now gives less than its shifts is refused (409 `claim_refused`).
+
+**Birthday Compensation deadline.** `birthday_compensation.claim_deadline(birthday)` = day N of the month after the
+birthday month (N = `expiry_claim_until_day`, 8; 0 = the month's last day). Requests (placements) are accepted until it;
+the placed days stay inside the birthday month; what is not placed lapses from the next day (state `lapsed`, code
+`lapsed`). `lapsesOn` (entitlement, HR Birthdays `birthdayCompensation`, employee item) now = that deadline; additive
+`claimBy` (same) and `windowTo` (the month's last day; `month.to` on the entitlement). compDetail of a use: `claimBy` /
+`expiresOn` = the deadline, `usableFrom` / `usableUntil` = the birthday month, `expiryLabel` "Claim by 8 Dec (for a November
+day)". A December birthday stays the default of `GET /api/employee/compensation/birthday` (and is listed on the
+compensation page) until its January deadline.
+
+**`expired` debits are never a day used.** `comp_expiry`'s `expired` ledger debits no longer top a day up
+(`compensation_engine.build_context`), count in `compensation_apply.granted_for_day` / the placement calendar's granted map,
+appear as HR report `redemptions`, or count in the mobile year history's `takenThisYear`; `balance_figures` reports them as
+`expired` (balance = earned - used - expired; `used` no longer includes them; `figures_json` adds `expired`).
+`GET /api/compensation/balance` (the list) also adds `summary.expired` (every listed employee's expired shifts).
+
+**HRMS Available / Applied / Redeemed tabs (2026-12-02, additive, read-only).** `GET /api/compensation/claims?status=applied`
+= pending OR rejected (submitted and not given; the summary still ignores the status filter).
+`GET /api/compensation/birthday-compensation/uses?status=applied` = every use not approved (pending, rejected, withdrawn).
+Every Birthday Compensation use (`use_json` / `uses_json`, all endpoints) adds `hodName`: the employee's Department Head
+(`holiday_work_views.hod_names`, read once per list; null when none is assigned).
 
 ## Compensation request details (2026-12-02)
 
@@ -4727,7 +4980,7 @@ The senders behind the Documents, Visitors and Resume Screening pages keep their
 ## Compensation — OT & Compensation Leave (api/models/payroll.py, attendance.py, core.py; migrations 0118, 0119, 0120, 0166)
 
 ### CompensationConfig
-**Table:** `compensation_config` — singleton (pk=1, `CompensationConfig.get()`): `allowance_enabled`, `allowance_effective_from`, `shift_enabled`, `shift_min_extra_minutes` (150), `relaxation_enabled`, `pay_enabled`, `windows_enabled`, `holiday_work_enabled`, `birthday_enabled`, `birthday_effective_from`, `updated_by`, `updated_at`. **Added (migration 0166):** `claims_from` — DateField, nullable: the effective date of the claim workflow (Type 1 by approved claim, Type 2 claimed, the birthday rule); the data step sets it to the IST day 0166 ran on the existing row; NULL (a row created later, a fresh install) = every day; read through `claims_apply_on(day)`; not editable through the API. `ot_quarter_rule` — BooleanField, default and `db_default` True: the Type 2 credit in quarters of the working shift from `claims_from` on (off = the last-punch ladder). "Birthday claims" are not stored: `birthday_enabled` and `claims_apply_on(day)`. The master switch stays `PayrollSettings.compensation_feature_enabled`. Migration 0119 seeds it (Type 2 on when the old `ot_detection_enabled` was on; a customised old threshold T becomes `shift_min_extra_minutes` = max(1, T-1), the default 60 becomes the owner's 150). Migration 0120 adds three partial unique indexes (additive, no column changes; it stops with a message naming the rows first if any row already violates one): one open (pending or approved) holiday-work claim per employee and work date, one ledger credit per claim, one `ot_shift` credit per OT record. **Added (migration 0204, 2026-11-30):** `ot_claims_from` — DateField, default and `db_default` 2026-11-01: from this day no automatic Type 1 allowance applies to any arrival, and Type 1 allowances / Type 2 shift values are claimed or assigned on a chosen date (`ot_claims_apply_on(day)`); read-only in the API (`claims.otClaimsFrom` of GET compensation/settings and compensation/config). **Added (migration 0205, 2026-12-01):** the expiry / claim-window rules `expiry_enabled` (true), `expiry_validity` ('month' | 'days'), `expiry_validity_days` (30), `expiry_carry_enabled` (true), `expiry_carry_from_day` (29), `expiry_carry_until_day` (2), `expiry_use_day_in_window` (true), `expiry_pending_survives` (true), `expiry_types` (JSON {otAllowance, otShift, holidayWork, balance}), `expiry_applies_from` (date, null) - every one with a database default equal to the owner's rule; edited in Settings -> Compensation -> `expiry` (see "Compensation — expiry / claim window (2026-12-01)").
+**Table:** `compensation_config` — singleton (pk=1, `CompensationConfig.get()`): `off_day_claims_from` (2026-12-02, migration 0211, db_default 2026-10-01: Sunday / holiday work valued by the system from this day), `allowance_enabled`, `allowance_effective_from`, `shift_enabled`, `shift_min_extra_minutes` (150), `relaxation_enabled`, `pay_enabled`, `windows_enabled`, `holiday_work_enabled`, `birthday_enabled`, `birthday_effective_from`, `updated_by`, `updated_at`. **Added (migration 0166):** `claims_from` — DateField, nullable: the effective date of the claim workflow (Type 1 by approved claim, Type 2 claimed, the birthday rule); the data step sets it to the IST day 0166 ran on the existing row; NULL (a row created later, a fresh install) = every day; read through `claims_apply_on(day)`; not editable through the API. `ot_quarter_rule` — BooleanField, default and `db_default` True: the Type 2 credit in quarters of the working shift from `claims_from` on (off = the last-punch ladder). "Birthday claims" are not stored: `birthday_enabled` and `claims_apply_on(day)`. The master switch stays `PayrollSettings.compensation_feature_enabled`. Migration 0119 seeds it (Type 2 on when the old `ot_detection_enabled` was on; a customised old threshold T becomes `shift_min_extra_minutes` = max(1, T-1), the default 60 becomes the owner's 150). Migration 0120 adds three partial unique indexes (additive, no column changes; it stops with a message naming the rows first if any row already violates one): one open (pending or approved) holiday-work claim per employee and work date, one ledger credit per claim, one `ot_shift` credit per OT record. **Added (migration 0204, 2026-11-30):** `ot_claims_from` — DateField, default and `db_default` 2026-11-01: from this day no automatic Type 1 allowance applies to any arrival, and Type 1 allowances / Type 2 shift values are claimed or assigned on a chosen date (`ot_claims_apply_on(day)`); read-only in the API (`claims.otClaimsFrom` of GET compensation/settings and compensation/config). **Added (migration 0205, 2026-12-01):** the expiry / claim-window rules `expiry_enabled` (true), `expiry_validity` ('month' | 'days'), `expiry_validity_days` (30), `expiry_carry_enabled` (true), `expiry_carry_from_day` (29), `expiry_carry_until_day` (2), `expiry_use_day_in_window` (true), `expiry_pending_survives` (true), `expiry_types` (JSON {otAllowance, otShift, holidayWork, balance}), `expiry_applies_from` (date, null) - every one with a database default equal to the owner's rule; edited in Settings -> Compensation -> `expiry` (see "Compensation — expiry / claim window (2026-12-01)").
 
 ### CompensationRule
 **Table:** `compensation_rules` — editable rule rows. `kind` `allowance | shift`, `label`, `enabled`, `sort_order`; allowance: `min_extra_minutes`, `allowance_minutes`; shift: `until_minutes` (minutes after the OT day's midnight, null = no limit), `shifts`.
@@ -4759,6 +5012,7 @@ The senders behind the Documents, Visitors and Resume Screening pages keep their
 **Table:** `compensation_ledger`. The compensation balance: `employee`, `entry_type` (`credit | debit`), `shifts`, `date`, `source` (`holiday_work | ot_shift | birthday | legacy_credit | redemption`; `birthday` added 2026-11-19, a value only), `claim` (FK to the claim), `overtime_record`, `note`, `created_by`. A credit comes from an approved claim of a credit kind (or a migrated legacy credit); a debit is HR redeeming (claim null) or an approved `use_balance` claim (claim set). Constraints: one credit per claim (`uniq_ledger_credit_per_claim`), one `ot_shift` credit per OT record, and **one debit per claim** (`uniq_ledger_debit_per_claim`, migration 0166: entry_type debit and claim set). Balance = credits + still-available legacy `CompensationLeaveCredit` rows − debits (a debit that only mirrors a legacy credit being used is not subtracted twice). **Added (migration 0205, 2026-12-01):** source `expired` (a value only: the unused remainder of a credit whose claim window ended, written by the nightly expiry job, counted like any debit), `expires_entry` (FK -> compensation_ledger, SET_NULL, related_name `expiries`) and `expires_leave_credit` (FK -> compensation_leave_credits, SET_NULL): the credit an `expired` debit takes the remainder of (an expired legacy credit keeps status available; its expired debit cancels it in the balance).
 
 ### Changed models
+- **OvertimeRecord** (2026-12-02, migration 0211) — `ot_type` gains `off_day`: one row per worked Sunday / holiday / off Saturday (staff, from `CompensationConfig.off_day_claims_from`), `suggested_shifts` = the system value; hidden from `OvertimeRecord.objects` (read with `OvertimeRecord.all_objects`): see "Sunday / holiday work as Type 2 items".
 - **OvertimeRecord** — gained `ot_type` (`legacy | allowance | shift`), `allowance_minutes`, `suggested_shifts`, `shifts`, `claim_date`, status `auto` (Type 1); an assigned Type 2 record keeps status `announced` (+ `compensation_type` `relaxation | pay`).
 - **CompensationDayAnnouncement** — gained `kind` (`day` legacy exemption | `late_in` | `early_out`) and `allowed_time`.
 - **AttendanceDayRecord** — gained `compensation_kind`, `compensation_minutes`, `compensation_note`, `ot_extra_minutes` (all with DB defaults).

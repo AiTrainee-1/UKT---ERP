@@ -12,8 +12,9 @@ const LEAVE_BASE = pagePath("leave");
  * Compensation Leave, in three subtabs that each have their own switch in Settings -> Compensation: A. company-announced
  * late-in / early-out, B. the compensation claim workflow (Sunday and holiday work raised here, the claims of every kind,
  * the balances and their credits), and C. birthdays. The subtab is the path, so a link opens the one you want. Each subtab
- * shows one section at a time, as nested subtabs (also in the path): A. Announce / Announcements, B. Raise a claim / Claims /
- * Balance / Credits, C. Who has a birthday / How it works. Their filters live in the address (leave-url.ts).
+ * shows one section at a time, as ONE row of nested subtabs (also in the path): A. Announce / Announcements, B. Available /
+ * Applied / Redeemed / Balance / Credits, C. Available / Applied / Redeemed / How it works (owner 2026-12-02). Their filters
+ * live in the address (leave-url.ts).
  */
 export default function LeaveTab({
   sub,

@@ -768,7 +768,9 @@ class HolidayWorkTests(ExpiryBase):
         )
 
     def test_a_sunday_can_be_claimed_until_the_deadline_and_not_after(self):
-        base.set_config(holiday_work_enabled=True)
+        # the employee's own holiday-work claim through the old dialog: the rule of a day before off_day_claims_from
+        # (2026-12-02; from 1 Oct 2026 it is a Type 2 item for the system's value: tests_off_day_work)
+        base.set_config(holiday_work_enabled=True, off_day_claims_from=D(2099, 1, 1))
         self.punch(v2.SUN22, time(9, 0), time(17, 0))
         self.set_today(D(2026, 12, 9))
         res = self.claim_sunday()
@@ -785,7 +787,9 @@ class HolidayWorkTests(ExpiryBase):
         self.assertEqual(res.status_code, 201, res.content)
 
     def test_the_type_switched_off_has_no_deadline(self):
-        base.set_config(holiday_work_enabled=True)
+        # the employee's own holiday-work claim through the old dialog: the rule of a day before off_day_claims_from
+        # (2026-12-02; from 1 Oct 2026 it is a Type 2 item for the system's value: tests_off_day_work)
+        base.set_config(holiday_work_enabled=True, off_day_claims_from=D(2099, 1, 1))
         self.punch(v2.SUN22, time(9, 0), time(17, 0))
         self.expiry(types={"otAllowance": True, "otShift": True, "holidayWork": False, "balance": True})
         self.set_today(D(2026, 12, 9))
@@ -860,14 +864,21 @@ class MonthFilterTests(ExpiryBase):
         )
 
     def test_the_compensation_page(self):
-        base.set_config(holiday_work_enabled=True)
+        # the employee's own holiday-work claim through the old dialog: the rule of a day before off_day_claims_from
+        # (2026-12-02; from 1 Oct 2026 it is a Type 2 item for the system's value: tests_off_day_work)
+        base.set_config(holiday_work_enabled=True, off_day_claims_from=D(2099, 1, 1))
         ot = self.shift_ot(v2.MON23)
         self.punch(v2.SUN22, time(9, 0), time(17, 0))
         self.set_today(D(2026, 12, 5))
         body = self.get("/api/employee/compensation")
         self.view_keys(body["view"])
         items = {i["key"]: i for i in body["items"]}
-        self.assertEqual(items[f"ot-{ot.id}"]["status"], "claimable")
+        # a Type 2 value under the chosen-date rules: claimed under Claims > OT shift (Type 2), never here (2026-12-02)
+        ot_item = items[f"ot-{ot.id}"]
+        self.assertEqual(
+            (ot_item["status"], ot_item["claimable"], ot_item["claimIn"], ot_item["earnedMonth"]),
+            ("available", False, "ot_shift", "2026-11"),
+        )
         sunday = items["hwd-2026-11-22"]
         self.assertEqual((sunday["status"], sunday["claimable"], sunday["earnedMonth"]), ("claimable", True, "2026-11"))
         self.assertEqual(
@@ -904,7 +915,9 @@ class MonthFilterTests(ExpiryBase):
         self.assertIn("not claimed by 8 Dec", items[0]["detail"])
 
     def test_the_claims_list(self):
-        base.set_config(holiday_work_enabled=True)
+        # the employee's own holiday-work claim through the old dialog: the rule of a day before off_day_claims_from
+        # (2026-12-02; from 1 Oct 2026 it is a Type 2 item for the system's value: tests_off_day_work)
+        base.set_config(holiday_work_enabled=True, off_day_claims_from=D(2099, 1, 1))
         self.punch(v2.SUN22, time(9, 0), time(17, 0))
         res = self.client.post(
             "/api/employee/compensation/claims",

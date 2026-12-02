@@ -17,15 +17,30 @@ the apps read a 404 as "an older server"):
          Type 1: the Department Head alone; Type 2: the Department Head, then HR.
     Withdraw: DELETE /api/employee/compensation/claims/<id> (pending, raised by the employee), as every claim.
 
+    Since 2026-12-02 the `shift` block also lists every worked Sunday / declared holiday / off Saturday from 1 Oct 2026
+    (off_day_work.py): type "shift", source "overtime:<off_day record id>", shifts = the system's value (placed whole),
+    statusLabel "Sunday work" / "Holiday work: <name>" / "Off Saturday work" while available, additive offDay true,
+    workKind, workLabel, holidayName, compType, suggestedShifts. Its calendar and POST work like a Type 2 value; the claim
+    is a holiday_work claim decided by the Department Head, then HR. HR's assign of such a source raises the same pending
+    claim (never applied at once).
+
 HR (require_hr, branch scope; the master switch off refuses writes):
 
-    GET  /api/compensation/ot/balance?employeeId=   -> {employee, isStaff, enabled, today, otClaimsFrom, allowance, shift}
-         (permission key compensation.ot: View)
-    POST /api/compensation/ot/assign  {employeeId, source, useDate, reason?} -> 201 {claim, message}
+    GET  /api/compensation/ot/balance?employeeId=   -> {employee, isStaff, enabled, today, otClaimsFrom, allowance, shift,
+         hod} (permission key compensation.ot: View). Additive 2026-12-02: hod {name, canApprove, problem} (worded for HR:
+         a Type 2 assignment goes to that head first), allowance.assignMode "apply", shift.assignMode "send".
+    POST /api/compensation/ot/assign  {employeeId, source, useDate, reason?}
+         -> 201 {claim, message, applied, sent, stage, hodName, approvalPath}
          The same path as the older Type 2 Assign ({records: [...], mode}); a body with `source` is this one
-         (compensation_views.overtime_assign hands it here). APPROVED at once ("Assigned by HR <name>") and applied; the
-         employee gets an in-app notice + a phone push. Needs Edit on compensation.ot.type2 (the path's key) and the
-         approval right "compensation_ot"; a Type 1 source also needs Edit on compensation.ot.type1.
+         (compensation_views.overtime_assign hands it here). A Type 1 allowance (allowance:<id>) is APPROVED at once
+         ("Assigned by HR <name>", applied true, stage null) and applied; the employee gets an in-app notice + a phone
+         push. A Type 2 value (overtime:<id>, owner 2026-12-02) and a worked Sunday / holiday are NEVER applied at once:
+         the claim is SENT (applied false, sent true, stage "hod", hodName = the Department Head, approvalPath
+         "Department Head, then HR"), message "Sent to <head> for approval, then HR: ..."; the Department Head decides it
+         first (PATCH /api/manager/holiday-work/<id>/status), then HR (PATCH /api/compensation/placements/<id>/decision);
+         only that final approval credits, debits and relaxes the day. HR raising it is never the HR approval. No
+         Department Head who may approve it: 409 no_hod (nothing saved). Needs Edit on compensation.ot.type2 (the path's
+         key) and the approval right "compensation_ot"; a Type 1 source also needs Edit on compensation.ot.type1.
     Calendar: GET /api/compensation/placements/calendar?employeeId=&month=&source=allowance:<id>|overtime:<id>
 """
 
@@ -158,7 +173,10 @@ def employee_ot_compensation(request: Request) -> Response:
         )
     try:
         view = month_view.MonthView.from_query(
-            request.query_params, today, ot_claims.rules_of(cfg), (win.KIND_OT_ALLOWANCE, win.KIND_OT_SHIFT)
+            request.query_params,
+            today,
+            ot_claims.rules_of(cfg),
+            (win.KIND_OT_ALLOWANCE, win.KIND_OT_SHIFT, win.KIND_HOLIDAY_WORK),
         )
     except month_view.MonthError as exc:
         return _bad(str(exc))
@@ -169,6 +187,13 @@ def employee_ot_compensation(request: Request) -> Response:
         refresh_employee_overtime(emp, today)
     except Exception:
         logger.exception("Refreshing the OT rows of employee %s failed", emp.pk)
+    # ... and their worked Sundays / holidays (2026-12-02: Type 2 items too, off_day_work.py)
+    try:
+        from . import off_day_work
+
+        off_day_work.refresh_employee(emp, today)
+    except Exception:
+        logger.exception("Refreshing the Sunday / holiday work rows of employee %s failed", emp.pk)
     blocks = ot_claims.items(emp, today=today, cfg=cfg, for_role="employee", view=view)
     return Response(
         {
@@ -185,7 +210,10 @@ def employee_ot_compensation(request: Request) -> Response:
 def _source_record(emp, raw):
     """(source type, record) of the employee's own record named by `raw`, or a ClaimError."""
     source_type, record_id = ot_claims.parse_source(raw)
-    record = OvertimeRecord.objects.select_related("employee").filter(pk=record_id, employee=emp).first()
+    # all_objects: a worked Sunday / holiday (off_day, 2026-12-02) is an `overtime:<id>` source too
+    record = OvertimeRecord.all_objects.select_related("employee").filter(pk=record_id, employee=emp).first()
+    if record is not None and source_type == ot_claims.SOURCE_ALLOWANCE and ot_claims.is_off_day(record):
+        record = None
     if record is None:
         raise claims.ClaimError("not_found", "That overtime was not found.", 404)
     return source_type, record
@@ -207,7 +235,12 @@ def employee_ot_calendar(request: Request) -> Response:
         source_type, record = _source_record(emp, q.get("source"))
     except claims.ClaimError as exc:
         return _refused(exc)
-    first, window = _month(q, today, cfg, record.date, ot_claims.rule_kind(source_type))
+    rule = (
+        ot_claims.record_rule_kind(record)
+        if source_type == ot_claims.SOURCE_OVERTIME
+        else ot_claims.rule_kind(source_type)
+    )
+    first, window = _month(q, today, cfg, record.date, rule)
     if first is None:
         return _bad(
             f"month must be YYYY-MM between {places.month_key(window[0])} and {places.month_key(window[1])} (the days "
@@ -223,10 +256,12 @@ def employee_ot_calendar(request: Request) -> Response:
         path = "Your Department Head"
     else:
         places.refresh_days(emp, first, last, today)
-        value = ot_claims.shift_value(record)
+        off_day = ot_claims.is_off_day(record)
+        # a worked Sunday / holiday (2026-12-02): the system value, placed whole like a Type 2 value
+        value = ot_claims.off_days.record_value(record) if off_day else ot_claims.shift_value(record)
         days = [
             ot_claims.shift_day_json(d)
-            for d in ot_claims.shift_days(emp, first, last, today, value, cfg=cfg, earned=record.date)
+            for d in ot_claims.shift_days(emp, first, last, today, value, cfg=cfg, earned=record.date, rule=rule)
         ]
         path = "Your Department Head, then HR"
     if not source["canClaim"]:
@@ -322,12 +357,16 @@ def hr_ot_balance(request: Request) -> Response:
             }
         )
     blocks = ot_claims.items(emp, today=today, cfg=cfg, for_role="hr")
+    # 2026-12-02: HR's Type 1 assignment applies at once; a Type 2 one is sent to the Department Head, then HR
+    blocks["allowance"]["assignMode"] = "apply"
+    blocks["shift"]["assignMode"] = "send"
     return Response(
         {
             **base,
             "isStaff": True,
             "enabled": bool(blocks["allowance"]["enabled"] or blocks["shift"]["enabled"]),
             **blocks,
+            "hod": ot_claims.hod_json(emp, for_employee=False),
             "message": None,
         }
     )
@@ -380,7 +419,13 @@ def hr_ot_assign(request: Request, data: dict) -> Response:
         )
     except claims.ClaimError as exc:
         return _refused(exc)
+    # 2026-12-02: additive applied / sent / stage / hodName / approvalPath. A Type 2 value (and a worked Sunday / holiday)
+    # is SENT to the Department Head, then HR (applied false, stage "hod"); a Type 1 allowance is applied at once
     return Response(
-        {"claim": _claim_payload(claim.pk, for_role="hr"), "message": ot_claims.created_message(claim, assign=True)},
+        {
+            "claim": _claim_payload(claim.pk, for_role="hr"),
+            "message": ot_claims.created_message(claim, assign=True),
+            **ot_claims.sent_json(claim),
+        },
         status=201,
     )

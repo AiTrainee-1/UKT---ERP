@@ -275,8 +275,10 @@ class CalendarTests(PlacementBase):
         ot = self.calendar(f"overtime:{self.ot.id}").json()["source"]
         self.assertEqual((ot["compType"], ot["total"], ot["placesAtOnce"], ot["canPlace"]), ("shift", 0.75, True, True))
         hw = self.calendar(f"holiday_work:{SUNDAY.isoformat()}").json()["source"]
+        # 2026-12-02: a Sunday worked from 1 Oct 2026 gives the system's value, placed whole (tests_off_day_work)
         self.assertEqual(
-            (hw["compType"], hw["compTypeLabel"], hw["creditFixed"]), ("sunday", "Sunday compensation", False)
+            (hw["compType"], hw["compTypeLabel"], hw["creditFixed"], hw["wholeValue"]),
+            ("sunday", "Sunday compensation", True, True),
         )
         none = self.calendar("balance").json()["source"]
         self.assertFalse(none["canPlace"])
@@ -392,6 +394,9 @@ class PlaceAtOnceTests(PlacementBase):
         self.assertEqual(claims.status_label(claim), "Approved: given on Wednesday 2 Dec 2026")
 
     def test_a_sunday_worked_placed_in_part_leaves_the_rest_in_the_balance(self):
+        # a day before off_day_claims_from (2026-12-02): HR's credit, placed in part; from 1 Oct 2026 the system's value
+        # is placed whole (tests_off_day_work)
+        CompensationConfig.objects.filter(pk=1).update(off_day_claims_from=date(2099, 1, 1))
         res = self.place({"type": "holiday_work", "date": SUNDAY.isoformat()}, FUTURE2, 0.5, creditShifts=1.0)
         self.assertEqual(res.status_code, 201, res.content)
         cid = res.json()["claim"]["id"]
@@ -405,14 +410,17 @@ class PlaceAtOnceTests(PlacementBase):
         self.assertEqual((source["placed"], source["leftToPlace"]), (0.5, 0.5))
 
     def test_a_record_with_an_open_claim_cannot_be_placed(self):
-        claims.create_claim(
+        # a dateless credit claim raised before 2026-12-02 (a new one is refused now: use_ot_shift_claims)
+        HolidayWorkClaim.objects.create(
             employee=self.asha,
             kind=HolidayWorkClaim.KIND_OT_SHIFT,
-            date=OT_DAY,
+            work_date=OT_DAY,
             overtime_record=self.ot,
-            reason="",
+            shifts=Decimal("0.75"),
+            status=HolidayWorkClaim.STATUS_PENDING,
             raised_by_role="employee",
-            raised_by_name="PL1",
+            requested_by="PL1",
+            approval_trail=[],
         )
         res = self.place({"type": "overtime", "id": self.ot.id}, FUTURE, 0.75)
         self.assertEqual(res.status_code, 400)

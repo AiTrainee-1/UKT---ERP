@@ -286,6 +286,20 @@ export function problemsOf(error: unknown): { employeeId: number; error: string 
   });
 }
 
+/** The refusal's `code` ("switched_off", "system_value" ...), or undefined when it sent none. */
+export function errorCode(error: unknown): string | undefined {
+  if (!(error instanceof ApiError)) return undefined;
+  const code = (error.data as { code?: unknown } | null)?.code;
+  return typeof code === "string" && code !== "" ? code : undefined;
+}
+
+/** Does any `{employeeId, error, code}` problem of an all-or-nothing refusal carry `code`? */
+export function hasProblemCode(error: unknown, code: string): boolean {
+  if (!(error instanceof ApiError)) return false;
+  const list = (error.data as { problems?: unknown } | null)?.problems;
+  return Array.isArray(list) && list.some((p) => (p as { code?: unknown } | null)?.code === code);
+}
+
 /** Free text matches a name, a code or a department, whatever the case. */
 export function matchesText(query: string, ...fields: (string | null | undefined)[]): boolean {
   const q = query.trim().toLowerCase();

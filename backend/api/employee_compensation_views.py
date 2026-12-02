@@ -96,6 +96,12 @@ listed (`isStaff: false`). The Department Head card is for everybody, production
         lapsed, `birthdayCompensation` {state, label, total, held, used, available, lapsed, windowFrom, lapsesOn,
         windowOpen, uses[]}, `canPlace`); it is placed through /api/employee/compensation/birthday (never claimable).
         birthday_credit stays for a credit claim raised before (waiting / approved).
+  ot_shift (key ot-<id>, 2026-12-02): a Type 2 record under the chosen-date rules (from CompensationConfig.ot_claims_from)
+      is never claimable here, like a worked Sunday / holiday: status available, statusLabel "Claim it under OT shift
+      (Type 2)", claimIn "ot_shift", claimable false, claimMessage the pointer (it is placed on a chosen day under Claims >
+      OT shift: GET/POST /api/employee/compensation/ot*, the Department Head then HR); expired / not_applicable (below a
+      quarter) otherwise. POST /api/employee/compensation/claims refuses a new dateless ot_shift claim for it (400
+      use_ot_shift_claims). A claim it already has keeps its own item as before.
   todayAllowance / tomorrowAllowance: on and after claims_from only an allowance whose claim the Department Head APPROVED.
   Top level adds canClaim, claimWindowDays (45) and useBalance {allowed, balanceShifts, pendingShifts, availableShifts,
   message}. A notification about a claim opens hw-<claim id>: match it against `claim.id` of an item.
@@ -558,7 +564,17 @@ def _ot_items(
                     f" {_stop(claim.review_comment)}" if claim.review_comment else ""
                 )
             fields = _claim_fields(HolidayWorkClaim.KIND_OT_SHIFT, claim=claim, suggested=claim.shifts)
-            if claim.status == HolidayWorkClaim.STATUS_REJECTED and r.status == OvertimeRecord.STATUS_DETECTED:
+            if (
+                claim.status == HolidayWorkClaim.STATUS_REJECTED
+                and r.status == OvertimeRecord.STATUS_DETECTED
+                and ot_claims.is_v2_shift(r, cfg)
+            ):
+                # claimed again under Claims > OT shift (Type 2) on a chosen day, never as a dateless credit (2026-12-02)
+                fields = _claim_fields(
+                    HolidayWorkClaim.KIND_OT_SHIFT, claim=claim, message=OT_SHIFT_POINTER, suggested=claim.shifts
+                )
+                fields["claimIn"] = "ot_shift"
+            elif claim.status == HolidayWorkClaim.STATUS_REJECTED and r.status == OvertimeRecord.STATUS_DETECTED:
                 can, why, suggested = _claimability(emp, HolidayWorkClaim.KIND_OT_SHIFT, r, ctx)
                 fields = _claim_fields(
                     HolidayWorkClaim.KIND_OT_SHIFT, claimable=can, claim=claim, message=why, suggested=suggested
@@ -624,7 +640,42 @@ def _ot_items(
                 )
             )
         elif r.status == OvertimeRecord.STATUS_DETECTED:
-            if new_rule and r.ot_type == OvertimeRecord.OT_TYPE_SHIFT:
+            if r.ot_type == OvertimeRecord.OT_TYPE_SHIFT and ot_claims.is_v2_shift(r, cfg):
+                # 2026-12-02 (owner: no way around the Department Head AND HR): a Type 2 value under the chosen-date rules
+                # is claimed under Claims > OT shift (Type 2) on a chosen day, never through the old dialog (a dateless
+                # credit the head alone approved: POST employee/compensation/claims refuses it, code use_ot_shift_claims)
+                suggested = claims_mod.ot_credit(r) or None
+                fields = _claim_fields(
+                    HolidayWorkClaim.KIND_OT_SHIFT,
+                    claim=claim,
+                    message=OT_SHIFT_POINTER if suggested else None,
+                    suggested=suggested,
+                )
+                fields["claimIn"] = "ot_shift"
+                gone = expired_fields(r, comp_window.KIND_OT_SHIFT)
+                if not suggested:
+                    status, title = "not_applicable", "Extra hours: less than a quarter shift"
+                    fields["statusLabel"] = "Less than a quarter shift"
+                    detail = (
+                        f"You worked until {worked_until} ({extra_minutes} minutes past your shift end): less than a "
+                        "quarter shift, so there is no shift compensation."
+                    )
+                elif gone:
+                    status, title = "expired", "Extra hours: not claimed"
+                    fields["statusLabel"] = gone["statusLabel"]
+                    fields["claimMessage"] = None
+                    detail = (
+                        f"You worked until {worked_until} ({extra_minutes} minutes past your shift end), which earned "
+                        f"{shifts_text(suggested)} shift." + gone["tail"]
+                    )
+                else:
+                    status, title = "available", "Extra hours detected: claim under OT shift (Type 2)"
+                    fields["statusLabel"] = OT_SHIFT_STATUS_LABEL
+                    detail = (
+                        f"You worked until {worked_until} ({extra_minutes} minutes past your shift end), which earns "
+                        f"{shifts_text(suggested)} shift. " + OT_SHIFT_POINTER
+                    )
+            elif new_rule and r.ot_type == OvertimeRecord.OT_TYPE_SHIFT:
                 can, why, suggested = _claimability(emp, HolidayWorkClaim.KIND_OT_SHIFT, r, ctx)
                 if suggested is None:
                     suggested = claims_mod.ot_credit(r) or None
@@ -813,6 +864,60 @@ def _worked_off_days(emp, start: date, end: date, holidays: dict) -> set[date]:
     return {d for d in days if day_kind(d, holidays) is not None} | off_saturdays
 
 
+# 2026-12-02: a worked Sunday / holiday is claimed under Claims -> OT shift (Type 2), for the system's value
+OFF_DAY_STATUS_LABEL = "Claim it under OT shift (Type 2)"
+OFF_DAY_POINTER = (
+    "Claim it under Claims > OT shift (Type 2): choose the day to use it on there. Your Department Head, then HR, "
+    "approve it."
+)
+
+
+# 2026-12-02: a Type 2 OT shift value under the chosen-date rules is claimed the same way (never the old dialog)
+OT_SHIFT_STATUS_LABEL = OFF_DAY_STATUS_LABEL
+OT_SHIFT_POINTER = OFF_DAY_POINTER
+
+
+def _off_day_item(emp, day: date, what: str, value: Decimal | None, why: str | None) -> dict:
+    """A worked Sunday / holiday / off Saturday from 1 Oct 2026 with no claim yet (2026-12-02): never claimable here (the
+    old dialog lets the employee pick a value); it points to the Type 2 section, where the same day is an item for the
+    system's value (off_day_work.py)."""
+    if value is None:
+        status, label = "not_applicable", "Less than a quarter shift"
+        detail = (
+            f"You worked on {date_text(day)}, but the attendance gives less than a quarter shift for it, so there is no "
+            "compensation. If a punch is missing, ask HR to correct it."
+        )
+    else:
+        status, label = "available", OFF_DAY_STATUS_LABEL
+        detail = (
+            f"You worked on {date_text(day)}: the system gives {shifts_text(value)} shift for it, from your punches. "
+            + OFF_DAY_POINTER
+        )
+        if why:
+            detail += f" {why}"
+    return _item(
+        f"hwd-{day.isoformat()}",
+        "holiday_work",
+        "detected",
+        day,
+        f"{what} work: {shifts_text(value)} shift" if value is not None else f"{what} work",
+        detail,
+        status,
+        shifts=float(value) if value is not None else None,
+        workDate=_iso(day),
+        statusLabel=label,
+        # additive: where it is claimed now (the same day's Type 2 item names this source)
+        claimIn="ot_shift",
+        offDay=True,
+        **_claim_fields(
+            HolidayWorkClaim.KIND_HOLIDAY_WORK,
+            claimable=False,
+            message=(why or OFF_DAY_POINTER) if value is not None else None,
+            suggested=value,
+        ),
+    )
+
+
 def _claim_items(emp, today: date, holidays: dict, since: date | None = None, ctx=None):
     """The employee's holiday-work claims (hw-<id>, as before), their requests to use the balance that are waiting or were
     not approved (use_balance, hw-<id>), and the Sundays / holidays of the claim window they worked and have not claimed
@@ -874,8 +979,22 @@ def _claim_items(emp, today: date, holidays: dict, since: date | None = None, ct
         )
         what = {"sunday": "Sunday", "off_saturday": "Off Saturday"}.get(kind, "Holiday")
         status = {"pending": "pending_hod"}.get(c.status, c.status)
-        if c.status == HolidayWorkClaim.STATUS_APPROVED:
+        if c.status == HolidayWorkClaim.STATUS_APPROVED and c.use_date:
+            # placed on a chosen day (claimed like a Type 2 value 2026-12-02, or placed by HR)
+            detail = (
+                f"Approved by {c.reviewed_by or 'HR'}: {shifts_text(c.use_shifts or c.shifts)} shift is given to you on "
+                f"{date_text(c.use_date)}."
+            )
+        elif c.status == HolidayWorkClaim.STATUS_APPROVED:
             detail = f"Approved by {c.reviewed_by or 'your Department Head'}: {shifts_text(c.shifts)} shift was added to your compensation balance."
+        elif c.status == HolidayWorkClaim.STATUS_PENDING and c.hr_step and not stuck:
+            waits = "HR" if _hod_approved(c) else "your Department Head (then HR)"
+            on = f" on {date_text(c.use_date)}" if c.use_date else ""
+            who = "You claimed" if own else "HR claimed, for you,"
+            detail = f"{who} {shifts_text(c.use_shifts or c.shifts)} shift{on}. It is waiting for {waits}."
+            if _hod_approved(c):
+                status = "pending"
+                extra["statusLabel"] = "Approved by your Department Head, waiting for HR"
         elif c.status == HolidayWorkClaim.STATUS_REJECTED:
             detail = f"Not approved by {c.reviewed_by or 'your Department Head'}." + (
                 f" {_stop(c.review_comment)}" if c.review_comment else ""
@@ -917,7 +1036,12 @@ def _claim_items(emp, today: date, holidays: dict, since: date | None = None, ct
         from . import comp_window
 
         rules = comp_window.rules_for(ctx.cfg)
-        for day in sorted(_worked_off_days(emp, start, today, holidays) - claimed, reverse=True):
+        from . import off_day_work
+
+        unclaimed = sorted(_worked_off_days(emp, start, today, holidays) - claimed, reverse=True)
+        # the system's value of each day (2026-12-02; no write: the off_day rows, else the stored days)
+        values = off_day_work.employee_values(emp, [d for d in unclaimed if off_day_work.applies_on(d, ctx.cfg)])
+        for day in unclaimed:
             if not (can or why):
                 continue
             if rules.is_expired(day, today, comp_window.KIND_HOLIDAY_WORK):
@@ -955,6 +1079,10 @@ def _claim_items(emp, today: date, holidays: dict, since: date | None = None, ct
                 if kind == "holiday"
                 else "Off Saturday"
             )
+            if off_day_work.applies_on(day, ctx.cfg):
+                # 2026-12-02: claimed under Claims -> OT shift (Type 2) for the system's value, never here
+                items.append(_off_day_item(emp, day, what, values.get(day), why))
+                continue
             detail = (
                 f"You worked on {date_text(day)}. Claim compensation for it: once your Department Head approves, it is "
                 "added to your compensation balance to use on another day."
@@ -1115,6 +1243,12 @@ def _birthday_items(
         days = [this_year]
         if this_year < today:
             days.append(birthday_in_year(emp.date_of_birth, today.year + 1))
+        # a December birthday stays open until its claim deadline in January (2026-12-02: the 8th by default)
+        from . import birthday_compensation as bday_comp
+
+        last_year = birthday_in_year(emp.date_of_birth, today.year - 1)
+        if today <= bday_comp.claim_deadline(last_year, cfg):
+            days.append(last_year)
     records = {
         r.date: r for r in AttendanceDayRecord.objects.filter(employee=emp, date__in=days, compensation_kind="birthday")
     }
@@ -1183,13 +1317,14 @@ def _birthday_compensation_item(emp, day: date, today: date) -> dict:
         status, title = "available", f"Birthday Compensation: {bday_comp.days_text(block['available'])} to place"
         detail = (
             f"You worked on your birthday, so you have {bday_comp.days_text(block['available'])} of Birthday Compensation "
-            f"to place on a day (or two halves) of {month}, by {bday_comp.short_day(bday_comp.month_bounds(day)[1])}. "
-            "Your Department Head, then HR, approve it."
+            f"to place on a day (or two halves) of {month}. Request it by "
+            f"{bday_comp.short_day(bday_comp.claim_deadline(day))}. Your Department Head, then HR, approve it."
         )
     elif state == bday_comp.STATE_LAPSED:
         status, title = "lapsed", "Birthday Compensation: lapsed"
         detail = (
-            f"{month} is over: {bday_comp.days_text(block['lapsed'])} of your Birthday Compensation was not placed."
+            f"It was not requested by {bday_comp.short_day(bday_comp.claim_deadline(day))}: "
+            f"{bday_comp.days_text(block['lapsed'])} of your Birthday Compensation was not placed and lapsed."
         )
     else:
         status, title = "placed", "Birthday Compensation: placed"

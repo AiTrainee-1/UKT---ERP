@@ -202,7 +202,7 @@ def birthday_rows(
         credit_open = claim.get("status") in ("pending", "approved")
         worked = (outcome.get("base") or value) == effects.BIRTHDAY_CREDIT_CLAIMABLE
         placement = bday_comp.list_block(
-            day, today, worked, credit_open, placements.get((emp.id, day)) or bday_comp.empty_summary()
+            day, today, worked, credit_open, placements.get((emp.id, day)) or bday_comp.empty_summary(), cfg
         )
         if not credit_open and placement["state"] in bday_comp.OUTCOME_OF_STATE:
             # a worked birthday gives Birthday Compensation to place now, not a credit to claim (2026-11-25)
@@ -217,7 +217,8 @@ def birthday_rows(
                     f"({placement['label'].removeprefix('Placed: ')})."
                 ),
                 bday_comp.OUTCOME_LAPSED: (
-                    f"Worked on the birthday: {placement['label']} (it was not placed before the birthday month ended)."
+                    f"Worked on the birthday: {placement['label']} (it was not requested by its deadline, "
+                    f"{bday_comp.short_day(bday_comp.claim_deadline(day, cfg))})."
                 ),
             }[value]
         rows.append(

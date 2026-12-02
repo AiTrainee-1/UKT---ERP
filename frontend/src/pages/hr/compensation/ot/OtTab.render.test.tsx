@@ -326,7 +326,9 @@ describe("the Assign dialog", () => {
     expect(text(q("assign-row-E13-2026-10-05"))).toContain("Suggested: 0.50 shifts");
     expect(button("assign-submit").disabled).toBe(true);
     expect(text(q("assign-problem-E13-2026-10-05"))).toBe("Choose the date the day off is granted.");
-    expect(text(button("assign-submit"))).toBe("Assign 2 records");
+    // Relaxation is sent for approval (owner 2026-12-02): the Department Head, then HR
+    expect(text(button("assign-submit"))).toBe("Send 2 records for approval");
+    expect(text(must("assign-mode-relaxation"))).toContain("sent to the Department Head, then HR");
   });
 
   it("Choose date opens the employee's attendance of the OT month and fills the granted date (2026-11-28)", async () => {
@@ -380,7 +382,9 @@ describe("the Assign dialog", () => {
       "12 Oct 2026 is topped up by 0.50 shifts (a day never goes above 1 shift).",
     );
     expect(text(q("assign-summary"))).toContain("2 records for 2 employees, 1.25 shifts in all.");
-    expect(text(q("assign-summary"))).toContain("Relaxation: each granted day's attendance is topped up");
+    expect(text(q("assign-summary"))).toContain(
+      "Relaxation: each record is sent to the employee's Department Head, then HR; once HR approves it, the granted day's attendance is topped up",
+    );
     click(must("assign-mode-pay"));
     expect(must("assign-mode-pay").getAttribute("aria-checked")).toBe("true");
     expect(text(q("assign-row-E13-2026-10-05"))).toContain(
@@ -404,7 +408,7 @@ describe("the Assign dialog", () => {
     });
   });
 
-  it("sends the mode, every record's own shifts and date, then closes and moves the rows into the history", async () => {
+  it("sends the mode, every record's own shifts and date, then closes; the rows wait for the Department Head, then HR", async () => {
     await openAssign();
     typeInto(input("assign-date-all"), "2026-10-12");
     click(must("assign-shifts-E11-2026-10-09-0.5")); // HR changes the suggestion
@@ -418,15 +422,22 @@ describe("the Assign dialog", () => {
       ],
     });
     await waitFor(() => !q("assign-dialog"), "the dialog to close");
-    await waitFor(() => !q("ot-type2-row-E13-2026-10-05"), "the rows to leave the waiting list");
-    expect(text(q("ot-kpi-waiting-value"))).toBe("0");
-    expect(h.toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Assigned 2 records" }));
+    // Relaxation is sent for approval (owner 2026-12-02): never "Assigned" or given at once
+    expect(h.toast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Sent 2 records for approval",
+        description: "Sent 2 to the Department Head for approval, then HR.",
+      }),
+    );
+    expect(h.toast).not.toHaveBeenCalledWith(expect.objectContaining({ title: expect.stringMatching(/^Assigned/) }));
     expect(text(q("ot2-selected"))).toBe("0 selected");
-    // the tabs follow: nothing waiting any more, four in the history
-    expect(nestedLabels("ot-type2-nested")[0]).toBe("Waiting for HR (0)");
-    expect(nestedLabels("ot-type2-nested")[1]).toBe("Assigned and rejected (4)");
-    await openNested("ot-type2-nested", "assigned", "ot-type2-history-table");
-    expect(text(q("ot-type2-history-row-E11-2026-10-09"))).toContain("Relaxation on 12 Oct 2026");
+    // the rows stay, waiting for the Department Head, with the day asked for
+    await waitFor(
+      () => text(q("ot-type2-claim-E13-2026-10-05")).includes("Waiting for the Department Head"),
+      "the pending claim on the row",
+    );
+    expect(text(q("ot-type2-claim-E13-2026-10-05-day"))).toBe("Day off on Mon 12 Oct · 0.50 shift");
+    expect(button("ot2-select-E13-2026-10-05").disabled).toBe(true);
   });
 
   it("offers only the modes switched on in Settings", async () => {
@@ -445,8 +456,10 @@ describe("the Assign dialog", () => {
 
   it("keeps a record the server refuses, with the reason under it, and assigns the others", async () => {
     world.on.set(`POST ${ASSIGN}`, () => ({
-      assigned: 1,
-      results: [{ ...world.ot.find((r) => r.id === 3)!, status: "announced", statusLabel: "Assigned" }],
+      assigned: 0,
+      results: [],
+      sent: 1,
+      sentClaims: [{ employeeId: 13, date: "2026-10-05", claimId: 3800, useDate: "2026-10-12", shifts: 0.5 }],
       skipped: [
         { employeeId: 11, date: "2026-10-09", reason: "E11 on 09 Oct 2026: the date is a Sunday, already a day off." },
       ],
@@ -461,9 +474,9 @@ describe("the Assign dialog", () => {
     // the dialog stays, with the refused row only
     expect(q("assign-dialog")).not.toBeNull();
     expect(q("assign-row-E13-2026-10-05")).toBeNull();
-    expect(text(button("assign-submit"))).toBe("Assign 1 record");
+    expect(text(button("assign-submit"))).toBe("Send 1 record for approval");
     expect(h.toast).toHaveBeenCalledWith(
-      expect.objectContaining({ title: "Assigned 1; 1 could not be assigned", variant: "destructive" }),
+      expect.objectContaining({ title: "Sent 1 record for approval; 1 could not go through", variant: "destructive" }),
     );
     // changing the refused row clears its reason
     typeInto(input("assign-claim-E11-2026-10-09"), "2026-10-13");

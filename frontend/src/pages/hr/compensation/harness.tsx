@@ -8,6 +8,7 @@ import type {
   BalanceListRow,
   BirthdayCompEntitlement,
   BirthdayCompPortion,
+  BirthdayCompUse,
   CompensationClaim,
   CompensationCreditRow,
   CompensationReport,
@@ -24,6 +25,7 @@ import type {
 import Compensation from "../Compensation";
 import {
   BALANCES,
+  BIRTHDAY_USES,
   BRANCHES,
   CLAIMS,
   CONFIG,
@@ -77,6 +79,8 @@ export type World = {
   birthdayEnabled: boolean;
   /** Birthday Compensation of each employee (GET /birthday-compensation?employeeId=), by employee id. */
   birthdayComp: Record<number, BirthdayCompEntitlement>;
+  /** Every Birthday Compensation use (GET /birthday-compensation/uses: the Applied and Redeemed tabs, 2026-12-02). */
+  birthdayUses: BirthdayCompUse[];
   /** The calendar of compensation days on a chosen date (GET /placements/calendar?employeeId=&month=&source=). */
   placement: (qs: URLSearchParams) => PlacementCalendar;
   /** One employee's OT items (GET /compensation/ot/balance?employeeId=, 2026-11-30): read from `ot` by default. */
@@ -135,6 +139,7 @@ export function installWorld(fetchMock: Mock, over: Partial<World> = {}): World 
     credits: copy(CREDITS),
     birthdayEnabled: true,
     birthdayComp: { 31: malaEntitlement() },
+    birthdayUses: copy(BIRTHDAY_USES),
     placement: (qs) => placementOf(world, qs),
     otBalance: (employeeId) => otBalanceOf(world, employeeId),
     report: (qs) => reportOf(qs),
@@ -222,11 +227,14 @@ export function installWorld(fetchMock: Mock, over: Partial<World> = {}): World 
         });
       }
       case method === "POST" && path === "/api/compensation/ot/assign" && typeof body.source === "string":
-        // HR assigns one OT item on a date (2026-11-30): approved at once, the row reads used / credited
+        // HR assigns one OT item on a date (2026-11-30): an allowance is approved at once (the row reads used); a Type 2
+        // value is sent to the Department Head, then HR (owner 2026-12-02: a pending claim, the row waits)
         return assignOnDate(world, body);
       case method === "POST" && path === "/api/compensation/ot/assign": {
-        // every record goes through, as the server would: assigned, with the shifts and the date it was given
+        // every record goes through, as the server would: Payment is assigned at once, with the shifts and the date; a
+        // Relaxation is SENT to the Department Head, then HR (2026-12-02): the row stays detected with its pending claim
         const results: OvertimeRow[] = [];
+        const sentClaims: Record<string, unknown>[] = [];
         for (const rec of (body.records ?? []) as {
           employeeId: number;
           date: string;
@@ -235,18 +243,61 @@ export function installWorld(fetchMock: Mock, over: Partial<World> = {}): World 
         }[]) {
           const row = world.ot.find((r) => r.employeeId === rec.employeeId && r.date === rec.date);
           if (!row) continue;
+          const shifts = rec.shifts ?? row.suggestedShifts;
+          if (body.mode === "relaxation") {
+            const claimId = 3800 + sentClaims.length;
+            Object.assign(row, {
+              stage: "hod",
+              claimId,
+              claimable: false,
+              claim: {
+                id: claimId,
+                kind: "ot_shift",
+                status: "pending",
+                stage: "hod",
+                shifts,
+                minutes: null,
+                raisedByRole: "hr",
+                hodName: "Suresh Raj",
+                useDate: rec.claimDate ?? null,
+                useShifts: shifts,
+              },
+            });
+            sentClaims.push({
+              employeeId: row.employeeId,
+              date: row.date,
+              claimId,
+              useDate: rec.claimDate ?? null,
+              shifts,
+              applied: false,
+              sent: true,
+              stage: "hod",
+              hodName: "Suresh Raj",
+              approvalPath: "Department Head, then HR",
+              message: `Sent to Suresh Raj for approval, then HR.`,
+            });
+            continue;
+          }
           Object.assign(row, {
             status: "announced",
             statusLabel: "Assigned",
             canAssign: false,
             compensationType: body.mode,
-            shifts: rec.shifts ?? row.suggestedShifts,
+            shifts,
             claimDate: rec.claimDate ?? null,
             announcedBy: "Meena",
           });
           results.push(copy(row));
         }
-        return { assigned: results.length, results, skipped: [] };
+        return {
+          assigned: results.length,
+          results,
+          skipped: [],
+          sent: sentClaims.length,
+          sentClaims,
+          message:
+            sentClaims.length > 0 ? `Sent ${sentClaims.length} to the Department Head for approval, then HR.` : null,
+        };
       }
       case method === "POST" && path === "/api/compensation/ot/reject": {
         let rejected = 0;
@@ -413,6 +464,30 @@ export function installWorld(fetchMock: Mock, over: Partial<World> = {}): World 
         if (!found) throw apiError(404, { error: "Employee not found.", code: "not_found" });
         return copy(found);
       }
+      case GET && path === "/api/compensation/birthday-compensation/uses": {
+        // the uses list (2026-12-02): status applied = every use not approved; month / year = the day used
+        const status = qs.get("status") ?? "all";
+        const month = qs.get("month");
+        const year = qs.get("year");
+        const q = (qs.get("q") ?? "").toLowerCase();
+        const keyOf = (u: BirthdayCompUse) => (u.status === "pending" ? u.statusKey : u.status);
+        const matching = world.birthdayUses.filter(
+          (u) =>
+            (status === "all" ||
+              (status === "applied" && u.status !== "approved") ||
+              (status === "waiting_hod" && keyOf(u) === "pending") ||
+              (status === "waiting_hr" && keyOf(u) === "pending_hr") ||
+              u.status === status) &&
+            (!month || Number(u.useDate.slice(5, 7)) === Number(month)) &&
+            (!year || u.useDate.startsWith(year)) &&
+            (!qs.get("departmentId") || String(u.departmentId) === qs.get("departmentId")) &&
+            (!q || `${u.employeeName} ${u.employeeCode}`.toLowerCase().includes(q)),
+        );
+        return copy({
+          ...pageOfRows(matching, qs, "items", "total"),
+          summary: { byStatus: {}, pendingDays: 0, approvedDays: 0 },
+        });
+      }
       case method === "POST" && path === "/api/compensation/birthday-compensation/uses": {
         // placed for the employee, as the server would: waiting for the Department Head, holding its part of the 1.00
         const ent = world.birthdayComp[Number(body.employeeId)];
@@ -432,6 +507,15 @@ export function installWorld(fetchMock: Mock, over: Partial<World> = {}): World 
       }
       case method === "DELETE" && /^\/api\/compensation\/birthday-compensation\/uses\/\d+$/.test(path): {
         const id = Number(path.split("/").pop());
+        const listed = world.birthdayUses.find((u) => u.id === id);
+        if (listed) {
+          Object.assign(listed, {
+            status: "withdrawn",
+            statusKey: "withdrawn",
+            statusLabel: "Withdrawn",
+            canWithdraw: false,
+          });
+        }
         for (const ent of Object.values(world.birthdayComp)) {
           const use = ent.uses.find((u) => u.id === id);
           if (!use) continue;
@@ -442,6 +526,7 @@ export function installWorld(fetchMock: Mock, over: Partial<World> = {}): World 
           if (ent.days) ent.days.held = Math.max(0, ent.days.held - use.days);
           return copy(use);
         }
+        if (listed) return copy(listed);
         throw apiError(404, { error: "Birthday Compensation request not found.", code: "not_found" });
       }
       // ── compensation days on a chosen date (2026-11-28) ──
@@ -511,7 +596,13 @@ export function installWorld(fetchMock: Mock, over: Partial<World> = {}): World 
         const shiftsOf = (status: string) =>
           scoped.filter((c) => c.status === status).reduce((t, c) => t + c.shifts, 0);
         const matching = scoped.filter(
-          (c) => (!qs.get("status") || c.status === qs.get("status")) && (!qs.get("kind") || c.kind === qs.get("kind")),
+          (c) =>
+            // "applied" (2026-12-02): waiting or rejected; a kind may be several, joined by commas
+            (!qs.get("status") ||
+              (qs.get("status") === "applied"
+                ? c.status === "pending" || c.status === "rejected"
+                : c.status === qs.get("status"))) &&
+            (!qs.get("kind") || (qs.get("kind") ?? "").split(",").includes(c.kind)),
         );
         return copy({
           ...pageOfRows(matching, qs, "items", "total"),
@@ -855,10 +946,12 @@ function assignOnDate(world: World, body: Record<string, unknown>) {
       claim: {
         id,
         kind: "ot_shift",
-        status: "approved",
+        status: "pending",
+        stage: "hod",
         shifts,
         minutes: null,
         raisedByRole: "hr",
+        hodName: "Suresh Raj",
         useDate,
         useShifts: shifts,
       },
@@ -869,19 +962,28 @@ function assignOnDate(world: World, body: Record<string, unknown>) {
     id,
     employeeId: row.employeeId,
     kind: type === "allowance" ? "ot_allowance" : "ot_shift",
-    status: "approved",
+    status: type === "allowance" ? "approved" : "pending",
+    stage: type === "allowance" ? null : "hod",
+    hrStep: type !== "allowance",
     workDate: row.date,
     useDate,
     overtimeRecordId: row.id,
     reason: String(body.reason ?? ""),
   };
+  const sent = type !== "allowance";
   return {
     claim,
+    // 2026-12-02: a Type 2 value is sent (Department Head, then HR), an allowance applied
+    applied: !sent,
+    sent,
+    stage: sent ? "hod" : null,
+    hodName: sent ? "Suresh Raj" : null,
+    approvalPath: sent ? "Department Head, then HR" : "HR (applies at once)",
     // the server's own wording (ot_claims.created_message)
     message:
       type === "allowance"
         ? `Applied: the ${row.allowanceMinutes} min OT allowance of ${row.employeeName} is placed on ${useDate}.`
-        : `Applied: the OT shift of ${row.employeeName} is placed on ${useDate}.`,
+        : `Sent to Suresh Raj for approval, then HR: ${(row.creditShifts ?? row.suggestedShifts ?? 0).toFixed(2)} shift of OT compensation on ${useDate} for ${row.employeeName}.`,
   };
 }
 

@@ -314,12 +314,20 @@ describe("Settings -> Compensation: what it shows", () => {
       "given only after a claim (by the employee or HR) that the Department Head approves",
     );
     expect(q('[data-testid="link-approval-workflow"]')?.getAttribute("href")).toBe("/hr/user-management?tab=approvals");
-    expect(text('[data-testid="setting-holiday-work-enabled"]')).toContain("Department Head approves");
+    // Sunday / holiday work (owner 2026-12-02): the system value only, the Department Head THEN HR, the 8th deadline
+    expect(text('[data-testid="setting-holiday-work-enabled"]')).toContain("Department Head, then HR");
+    expect(text('[data-testid="setting-holiday-work-enabled"]')).toContain("system value");
+    expect(text('[data-testid="setting-holiday-work-enabled"]')).toContain("requested by the 8th of the next month");
+    expect(text('[data-testid="setting-holiday-work-enabled"]')).not.toContain("0.25, 0.50, 0.75 or 1 shift");
     expect(text('[data-testid="setting-windows-enabled"]')).toContain("grace do not apply");
     // the birthday is judged from attendance now: paid leave when absent, a credit to claim when present
     expect(text('[data-testid="setting-birthday-enabled"]')).toContain("judged from attendance");
     expect(text('[data-testid="setting-birthday-enabled"]')).toContain("paid Birthday leave (1.00 shift)");
     expect(text('[data-testid="setting-birthday-enabled"]')).not.toContain("automatically");
+    // worked: Birthday Compensation placed in the birthday month, requested by the 8th of the next month (2026-12-02)
+    expect(text('[data-testid="setting-birthday-enabled"]')).toContain("requested by the 8th of the next month");
+    expect(text('[data-testid="setting-birthday-enabled"]')).not.toContain("credit to claim");
+    expect(text('[data-testid="setting-birthday-enabled"]')).not.toContain("into the balance");
   });
 
   it("tells HR when the master switch is off: still editable, but nothing acts", async () => {

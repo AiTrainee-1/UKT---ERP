@@ -27,6 +27,10 @@ the same thing for every kind in approval_workflow.DEFINITIONS plus the general 
 kind, how many are waiting and who for, the request rows themselves (employee, what was asked, where it stands in its
 approval pipeline, who decided it and when) and the figures for the cards above the list.
 
+Every item (list, page and focusItem) also carries `contact` (the employee's phone, their Department Head with phone) and
+`timeline` (submitted -> each approval step with who / when / how long it waited -> done, the current wait), added
+2026-12-02 by request_timeline.py in a fixed number of queries.
+
 It only reads. Deciding a request still goes to the endpoint of its own kind (leave-requests/<id>/status, permissions/<id>,
 casual-leaves/<id>, ...), so the approval pipeline in approval_workflow.py is never bypassed here. Visibility is the one the
 existing list of each kind has: branch-scoped by the HR user's branch, and a kind is left out entirely when the user's role
@@ -1197,6 +1201,14 @@ def _with_comp_details(rows: list[tuple[Kind, object, dict]]) -> None:
             item["compDetail"] = by_use.get(obj.id)
 
 
+def _with_timelines(rows: list[tuple[Kind, object, dict]]) -> None:
+    """Adds `contact` (the employee's and their Department Head's phones) and `timeline` (every approval step with who,
+    when and how long) to every item, in place, in a fixed number of queries (request_timeline.py, 2026-12-02)."""
+    from . import request_timeline
+
+    request_timeline.attach((kind.key, obj, item) for kind, obj, item in rows)
+
+
 def _build(pairs: list[tuple[Kind, int]], request: Request, extra: dict) -> list[dict]:
     """The full rows of one page, in the page's order (one query per kind on the page, one for the photos, and a fixed
     few for the compensation kinds' compDetail)."""
@@ -1218,6 +1230,7 @@ def _build(pairs: list[tuple[Kind, int]], request: Request, extra: dict) -> list
             items.append(_item(kind, obj, cfg, extra, photos))
             built.append((kind, obj, items[-1]))
     _with_comp_details(built)
+    _with_timelines(built)
     return items
 
 
@@ -1297,6 +1310,7 @@ def hr_requests(request: Request) -> Response:
                 items.append(_item(kind, obj, cfg, extra, photos))
                 built.append((kind, obj, items[-1]))
         _with_comp_details(built)
+        _with_timelines(built)
         items.sort(key=lambda i: (i["submittedAt"] or "", i["id"]), reverse=True)
 
     kinds_json = []

@@ -109,14 +109,17 @@ describe("the five pages", () => {
     await waitFor(() => !!q("holiday-part"), "the Sunday / holiday work part");
     expect(tab("B. Sunday & holiday work").getAttribute("aria-selected")).toBe("true");
     expect(pathname()).toBe("/hr/compensation/compensation-leave/holiday-work/raise");
+    // owner 2026-12-02: ONE row, Available | Applied | Redeemed | Balance | Credits
     expect(nestedLabels("holiday-nested").map((l) => l.replace(/ \(\d+\)$/, ""))).toEqual([
-      "Raise a claim",
-      "Claims",
+      "Available",
+      "Applied",
+      "Redeemed",
       "Balance",
       "Credits",
     ]);
     expect(q("claim-form")).not.toBeNull();
     expect(q("claim-list")).toBeNull();
+    expect(q("redeemed-list")).toBeNull();
     expect(q("balance-part")).toBeNull();
     expect(q("credits-part")).toBeNull();
     expect(q("windows-part")).toBeNull();

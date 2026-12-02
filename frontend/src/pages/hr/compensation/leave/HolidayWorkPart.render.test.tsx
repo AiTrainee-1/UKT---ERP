@@ -21,12 +21,14 @@ import {
   waitFor,
   type World,
 } from "../harness";
+import { claim } from "../fixtures";
 import { choose, lastQuery, rowKeys, rowOf } from "./leave-test-utils";
 
-// Compensation Leave B in jsdom: the one compensation claim workflow. Raise: the Sundays and holidays of the month week by
-// week with how many worked (the previous Sunday open by default), then who worked the day picked, ticked and raised for
-// the Department Head. Claims: every kind of claim with its filters, the figures by status and by kind, the drawer with the
-// approval trail, what the claim is based on and what it put on the balance (with links), and Withdraw. HR never approves.
+// Compensation Leave B in jsdom, in ONE row of sections (owner 2026-12-02): Available (the Sundays and holidays of the
+// month week by week with how many worked, the previous Sunday open by default, then who worked the day picked and can
+// still be claimed for, ticked and raised), Applied (every request sent and not given: who sent it, where it waits, or why
+// it was rejected; the drawer with the approval trail and what the claim is based on; Withdraw) and Redeemed (approved:
+// the day off it gave and who approved it, when).
 
 const h = vi.hoisted(() => ({ fetch: vi.fn(), toast: vi.fn() }));
 
@@ -92,15 +94,31 @@ async function switchTo(value: string, ready: () => boolean) {
 
 const button = (id: string) => must(id) as HTMLButtonElement;
 const area = (id: string) => must(id) as unknown as HTMLTextAreaElement;
-const claimsAsked = () => lastQuery(world.requests(), CLAIMS_API)!;
+// Applied's own request, and Redeemed's (status=approved): both are asked for above the tabs, so each tab counts them
+const claimsAsked = () =>
+  lastQuery(
+    world.requests().filter((r) => !r.includes("status=approved")),
+    CLAIMS_API,
+  )!;
+const redeemedAsked = () =>
+  lastQuery(
+    world.requests().filter((r) => r.includes("status=approved")),
+    CLAIMS_API,
+  )!;
 const asked = (path: string) => world.requests().filter((r) => r.split("?")[0] === path).length;
 
 describe("the nested subtabs", () => {
-  it("are Raise a claim, Claims (with its count), Balance and Credits, one section each", async () => {
+  it("are Available, Applied and Redeemed (with their counts), Balance and Credits, one section each", async () => {
     await openRaise();
-    await waitFor(() => /\(\d+\)/.test(nestedLabels("holiday-nested")[1] ?? ""), "the claims count");
-    // October 2026 has seven claims of every kind
-    expect(nestedLabels("holiday-nested")).toEqual(["Raise a claim", "Claims (7)", "Balance", "Credits"]);
+    await waitFor(() => /\(\d+\)/.test(nestedLabels("holiday-nested")[2] ?? ""), "the counts");
+    // October 2026: 3 still to claim on the strip, 2 Sunday requests waiting or rejected, 1 approved
+    expect(nestedLabels("holiday-nested")).toEqual([
+      "Available (3)",
+      "Applied (2)",
+      "Redeemed (1)",
+      "Balance",
+      "Credits",
+    ]);
     expect(nestedTab("holiday-nested", "raise").getAttribute("aria-selected")).toBe("true");
     expect(q("claim-form")).not.toBeNull();
     for (const other of ["claim-list", "balance-part", "credits-part"]) expect(q(other), other).toBeNull();
@@ -108,8 +126,13 @@ describe("the nested subtabs", () => {
     await switchTo("claims", claimsReady);
     expect(window.location.pathname).toBe(CLAIMS_PATH);
     expect(q("claim-form")).toBeNull();
-    expect(q("claim-kpis")).not.toBeNull();
+    expect(q("claim-list")).not.toBeNull();
     expect(q("claim-status")).not.toBeNull();
+
+    await switchTo("redeemed", claimsReady);
+    expect(window.location.pathname).toBe(`${HOLIDAY}/redeemed`);
+    expect(q("redeemed-list")).not.toBeNull();
+    expect(q("claim-list")).toBeNull();
 
     await switchTo("balance", () => rowKeys("balance-table").length > 0);
     expect(window.location.pathname).toBe(`${HOLIDAY}/balance`);
@@ -121,14 +144,24 @@ describe("the nested subtabs", () => {
     expect(q("balance-part")).toBeNull();
   });
 
-  it("do not ask the server again for what they share: the claims once, the ledger once", async () => {
+  it("do not ask the server again for what they share: each list once, the ledger once", async () => {
     await openRaise();
     await switchTo("claims", claimsReady);
     await switchTo("credits", () => rowKeys("ledger-table").length > 0);
     await switchTo("claims", claimsReady);
+    await switchTo("redeemed", claimsReady);
     await switchTo("credits", () => rowKeys("ledger-table").length > 0);
-    expect(asked(CLAIMS_API)).toBe(1);
-    expect(asked("/api/compensation/ledger")).toBe(1);
+    // Applied and Redeemed: one request each
+    expect(asked(CLAIMS_API)).toBe(2);
+    expect(world.requests().filter((r) => r.startsWith(`${CLAIMS_API}?`) && r.includes("status=applied"))).toHaveLength(
+      1,
+    );
+    expect(
+      world.requests().filter((r) => r.startsWith(`${CLAIMS_API}?`) && r.includes("status=approved")),
+    ).toHaveLength(1);
+    // the ledger once, and its expired debits once (counted apart from the days off)
+    expect(asked("/api/compensation/ledger")).toBe(2);
+    expect(world.requests().filter((r) => r.includes("source=expired"))).toHaveLength(1);
     expect(asked("/api/compensation/credits")).toBe(1);
   });
 
@@ -160,20 +193,25 @@ describe("the nested subtabs", () => {
 });
 
 describe("how it works", () => {
-  it("says employees claim from their apps, HR can raise on their behalf, and every claim goes to the Department Head", async () => {
+  it("says the value is the system's, who claims it, and that the Department Head, then HR, approve it", async () => {
     await openRaise();
     const how = text(q("holiday-how"));
-    expect(how).toContain("employees can now claim a Sunday or holiday they worked themselves");
-    expect(how).toContain("in the mobile app or the Employee Web App");
+    expect(how).toContain(
+      "the system values each Sunday, declared holiday or off Saturday worked from the day's punches",
+    );
+    expect(how).toContain("Only that value can be claimed");
+    expect(how).toContain("in the mobile app or the Employee Web App (Claims → OT shift (Type 2))");
     expect(how).toContain("HR can raise it here on their behalf");
-    expect(how).toContain("Every claim goes to the employee's Department Head");
-    expect(how).toContain("HR cannot approve it");
-    expect(how).toContain("the shifts are added to the employee's compensation balance");
-    expect(how).toContain("A rejected claim credits nothing");
-    expect(how).not.toContain("only HR raises");
+    expect(how).toContain("Every claim goes to the employee's Department Head first, then HR");
+    expect(how).toContain("nothing is credited until both approve");
+    expect(how).not.toContain("HR cannot approve it");
+    // the owner's rule of when
+    expect(text(q("holiday-how-window"))).toBe(
+      "When: it is used on a day of the month it was earned in, and must be requested by the 8th of the next month; anything not requested by then expires from the 9th.",
+    );
   });
 
-  it("offers no approve or reject on a claim: HR only follows it", async () => {
+  it("offers no approve or reject on a request still with the Department Head", async () => {
     await openClaims();
     const buttons = [...must("claims-table").querySelectorAll("button")].map((b) => text(b));
     expect(buttons.filter((b) => /approve|reject/i.test(b))).toEqual([]);
@@ -189,7 +227,7 @@ describe("the month strip of Raise", () => {
       [...document.body.querySelectorAll('[data-testid="hw-week"]')].map((w) => text(w.querySelector("p"))),
     ).toEqual(["Week 1", "Week 2", "Week 3", "Week 4"]);
     expect(text(q("hw-strip-summary"))).toBe(
-      "4 Sundays and 1 holiday · 6 worked · 3 still to claim · 1 waiting for HOD",
+      "4 Sundays and 1 holiday · 6 worked · 3 still to claim · 1 waiting for approval",
     );
     expect(text(q("hw-day-2026-10-02"))).toContain("Gandhi Jayanti");
     expect(text(q("hw-day-2026-10-11-worked"))).toBe("3 worked · 2 to claim");
@@ -299,10 +337,16 @@ describe("the month strip of Raise", () => {
 });
 
 describe("raising a claim", () => {
-  it("explains why somebody who worked cannot be claimed for, and does not let them be ticked", async () => {
+  it("lists only who can still be claimed for, and folds the others away with the reason", async () => {
     await openSunday();
+    expect(q("claim-person-E21")).not.toBeNull();
+    expect(q("claim-person-E22")).not.toBeNull();
+    // Hari Om has a claim already: not Available, said why below the list
+    expect(q("claim-person-E23")).toBeNull();
+    expect(q("claim-select-E23")).toBeNull();
+    expect(text(q("claim-unavailable"))).toContain("Worked, but not available to claim (1)");
     expect(text(q("claim-reason-E23"))).toContain("already has a claim for 11 Oct 2026 that is pending");
-    expect(button("claim-select-E23").disabled).toBe(true);
+    expect(text(q("claim-reason-E23"))).toContain("It is listed under Applied or Redeemed.");
     expect(button("claim-select-E21").disabled).toBe(false);
     expect(q("claim-shifts-E23-0.5")).toBeNull();
   });
@@ -379,7 +423,7 @@ describe("raising a claim", () => {
     expect(params().hdate).toBe("2026-10-11");
     await waitFor(() => !!rowOf("claims-table", 3100), "the new claim in the list");
     expect(text(rowOf("claims-table", 3100))).toContain("Fara Khan");
-    expect(text(rowOf("claims-table", 3100))).toContain("Waiting for HOD");
+    expect(text(rowOf("claims-table", 3100))).toContain("Waiting for the Department Head");
   });
 
   it("clears the form after a claim is raised, and shows on Claims who nobody can decide for yet", async () => {
@@ -436,125 +480,225 @@ describe("raising a claim", () => {
     click(must("claim-select-all"));
     expect(button("claim-select-E21").getAttribute("data-state")).toBe("checked");
     expect(button("claim-select-E22").getAttribute("data-state")).toBe("checked");
-    expect(button("claim-select-E23").getAttribute("data-state")).toBe("unchecked");
+    expect(q("claim-select-E23")).toBeNull();
     expect(text(button("claim-submit"))).toBe("Submit 2 claims for HOD approval");
     click(must("claim-select-all"));
     expect(text(button("claim-submit"))).toBe("Submit claim for HOD approval");
   });
 });
 
-describe("the claims of every kind", () => {
-  it("opens on the current month, every kind and status, a page of 25", async () => {
-    await openClaims();
-    const sent = claimsAsked();
-    expect(Object.fromEntries(sent)).toEqual({ month: "10", year: "2026", page: "1", pageSize: "25" });
-    expect(rowKeys("claims-table")).toEqual(["3001", "3002", "3003", "3004", "3005", "3006", "3007"]);
+describe("the system value (owner 2026-12-02: a day from 1 Oct 2026)", () => {
+  beforeEach(() => {
+    const day = world.eligible[SUNDAY_DATE];
+    world.eligible[SUNDAY_DATE] = {
+      ...day,
+      systemValue: true,
+      approvalPath: "Department Head, then HR",
+      counts: { worked: 3, eligible: 1 },
+      employees: day.employees.map((p) =>
+        p.employeeCode === "E21"
+          ? { ...p, suggestedShifts: 1, systemValue: true, shiftsEarned: 1.12 }
+          : p.employeeCode === "E22"
+            ? {
+                ...p,
+                eligible: false,
+                suggestedShifts: null,
+                systemValue: true,
+                shiftsEarned: 0.2,
+                reason:
+                  "Gopal Das's work on 11 Oct 2026 is less than a quarter shift by the attendance, so there is no compensation to claim.",
+              }
+            : { ...p, systemValue: true },
+      ),
+    };
   });
 
-  it("count them by status (with their shifts) and by kind", async () => {
-    await openClaims();
-    expect(text(q("claim-kpi-pending-value"))).toBe("4");
-    // credits waiting (in) apart from days off waiting (out): 1.50 + 0.50, no longer one 2 shifts total
-    expect(text(q("claim-kpi-pending"))).toContain("1.50 in · 0.50 out");
-    expect(text(q("claim-kpi-approved-value"))).toBe("2");
-    expect(text(q("claim-kpi-approved"))).toContain("1.50 shifts credited");
-    expect(text(q("claim-kpi-rejected-value"))).toBe("1");
-    expect(text(q("claim-kpi-kind-holiday_work-value"))).toBe("3");
-    expect(text(q("claim-kpi-kind-ot_allowance-value"))).toBe("1");
-    expect(text(q("claim-kpi-kind-ot_shift-value"))).toBe("1");
-    expect(text(q("claim-kpi-kind-birthday-value"))).toBe("1");
-    expect(text(q("claim-kpi-kind-use_balance-value"))).toBe("1");
+  it("shows each employee's system value instead of a choice, and leaves out less than a quarter shift", async () => {
+    await openSunday();
+    expect(text(q("claim-system-note"))).toContain("system value");
+    expect(text(q("claim-system-note"))).toContain("Approval: Department Head, then HR.");
+    expect(q("claim-bulk")).toBeNull();
+    expect(q("claim-shifts-E21-1")).toBeNull();
+    expect(text(q("claim-value-E21"))).toContain("1 shift");
+    expect(text(q("claim-value-E21"))).toContain("the attendance gives the day 1.12 shifts");
+    // less than a quarter shift: not Available, with the server's reason
+    expect(q("claim-person-E22")).toBeNull();
+    expect(text(q("claim-reason-E22"))).toContain("less than a quarter shift by the attendance");
+    // the strip and the tab count the day from who can be claimed for: 1, not the month's 2
+    expect(text(q("hw-day-2026-10-11-worked"))).toBe("3 worked · 1 to claim");
+    expect(text(q("hw-strip-summary"))).toContain("2 still to claim");
+    await waitFor(() => nestedLabels("holiday-nested")[0] === "Available (2)", "the tab's count");
   });
 
-  it("let the status tiles' labels and hints wrap instead of being cut off on a phone", async () => {
-    await openClaims();
-    for (const status of ["pending", "approved", "rejected"]) {
-      const label = must(`claim-kpi-${status}-label`);
-      expect(label.className, status).not.toContain("truncate");
-      expect(label.className, status).toContain("break-words");
-      const hint = must(`claim-kpi-${status}-hint`);
-      expect(hint.className, status).not.toContain("truncate");
-      expect(hint.className, status).toContain("break-words");
-    }
-    expect(text(q("claim-kpi-pending-hint"))).toBe("1.50 in · 0.50 out");
-    expect(text(q("claim-kpi-approved-hint"))).toBe("1.50 shifts credited");
-  });
-
-  it("shrink the kind tiles' icons and letter spacing below 640 px, so a 360 px phone keeps each word whole", async () => {
-    await openClaims();
-    for (const kind of ["holiday_work", "ot_allowance", "ot_shift", "birthday", "use_balance"]) {
-      expect(must(`claim-kpi-kind-${kind}`).querySelector('[aria-hidden="true"]')!.className, kind).toContain(
-        "max-sm:size-6",
-      );
-      expect(must(`claim-kpi-kind-${kind}-label`).className, kind).toContain("max-sm:tracking-normal");
-    }
-  });
-
-  it("label the kind tiles with short full words that wrap instead of being cut off", async () => {
-    await openClaims();
-    const labels = ["holiday_work", "ot_allowance", "ot_shift", "birthday", "use_balance"].map((kind) => {
-      const label = must(`claim-kpi-kind-${kind}-label`);
-      expect(label.className).not.toContain("truncate");
-      expect(label.className).toContain("break-words");
-      return text(label);
+  it("raises without a value (the server takes each one's system value), for the Department Head, then HR", async () => {
+    await openSunday();
+    click(must("claim-select-E21"));
+    typeInto(area("claim-reason"), "Dispatch rush");
+    expect(text(button("claim-submit"))).toBe("Send 1 claim to the Department Head, then HR");
+    expect(text(q("claim-form"))).toContain("The Department Head and HR read it before deciding.");
+    click(must("claim-submit"));
+    await waitFor(() => bodiesOf(world, "POST", RAISE_API).length === 1, "the request");
+    expect(bodiesOf(world, "POST", RAISE_API)[0]).toEqual({
+      workDate: "2026-10-11",
+      reason: "Dispatch rush",
+      items: [{ employeeId: 21 }],
     });
-    expect(labels).toEqual(["Sunday work", "Allowance", "OT credit", "Birthday", "Day off"]);
-    // the full name stays in the tile's tooltip
-    expect(must("claim-kpi-kind-ot_shift").getAttribute("title")).toBe("Show only: OT shift credit (Type 2)");
-    // five in a row only on a wide screen (1280 px and up)
-    expect(must("claim-kinds").className).toContain("xl:grid-cols-5");
-    expect(must("claim-kinds").className).toContain("lg:grid-cols-3");
-    expect(must("claim-kinds").className).not.toContain("lg:grid-cols-5");
+    expect(h.toast).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Sent 1 claim to the Department Head, then HR" }),
+    );
   });
 
-  it("show each claim's kind, who raised it, its date and source, what was claimed and where it stands", async () => {
+  it("says in plain words when the server refuses another value, and reads who worked again", async () => {
+    world.on.set(`POST ${RAISE_API}`, () =>
+      apiError(400, {
+        error: "The system value of Fara Khan's work on 11 Oct 2026 is 1.00 shift.",
+        problems: [
+          {
+            employeeId: 21,
+            code: "system_value",
+            error:
+              "The system value of Fara Khan's work on 11 Oct 2026 is 1.00 shift (the day's shifts by the attendance), so 0.50 cannot be claimed: only the system value can.",
+          },
+        ],
+      }),
+    );
+    await openSunday();
+    const before = asked(`${RAISE_API}/eligible`);
+    click(must("claim-select-E21"));
+    typeInto(area("claim-reason"), "Dispatch rush");
+    click(must("claim-submit"));
+    await waitFor(() => !!q("claim-error"), "the error");
+    expect(text(q("claim-error"))).toBe(
+      "Only the system value (worked out from the day's punches) can be claimed for this day. The list was read again with each employee's value: check it and send again. Nothing was raised.",
+    );
+    expect(text(q("claim-problem-E21"))).toContain("only the system value can");
+    await waitFor(() => asked(`${RAISE_API}/eligible`) > before, "who worked, read again");
+  });
+
+  it("says where to switch the approval on when it is off (403), and raises nothing", async () => {
+    world.on.set(`POST ${RAISE_API}`, () =>
+      apiError(403, {
+        error:
+          "Compensation days decided by the Department Head and HR are switched off in Approval Workflow Control, so Sunday / holiday work can't be claimed right now.",
+        code: "switched_off",
+      }),
+    );
+    await openSunday();
+    click(must("claim-select-E21"));
+    typeInto(area("claim-reason"), "Dispatch rush");
+    click(must("claim-submit"));
+    await waitFor(() => !!q("claim-error"), "the error");
+    expect(text(q("claim-error"))).toContain("switched off in Approval Workflow Control");
+    expect(text(q("claim-error"))).toContain("Nothing was raised.");
+    expect(must("claim-error").querySelector("a")!.getAttribute("href")).toBe("/hr/user-management?tab=approvals");
+  });
+});
+
+describe("Applied: every request sent and not given yet", () => {
+  it("opens on the month, Sunday / holiday work, waiting or rejected, a page of 25", async () => {
     await openClaims();
-    const sunday = text(rowOf("claims-table", 3001));
-    expect(sunday).toContain("Hari Om");
-    expect(sunday).toContain("Sunday / holiday work");
-    expect(sunday).toContain("Raised by HR (Meena)");
-    expect(sunday).toContain("11 Oct 2026");
-    expect(sunday).toContain("0.50 shifts");
-    expect(sunday).toContain("Waiting for HOD");
-    expect(text(q("claim-hod-3001"))).toBe("HOD: Suresh Raj");
-
-    const allowance = text(rowOf("claims-table", 3004));
-    expect(allowance).toContain("OT allowance (Type 1)");
-    expect(allowance).toContain("Raised by Employee (app)");
-    expect(allowance).toContain("Shift end 17:30, last punch 19:30, 2 h past the shift end");
-    expect(allowance).toContain("1 h late-in");
-
-    const shift = text(rowOf("claims-table", 3005));
-    expect(shift).toContain("OT shift credit (Type 2)");
-    expect(shift).toContain("last punch 02:10 next day");
-    expect(text(q("claim-decision-3005"))).toBe("Approved by Suresh Raj, 6 Oct 2026");
-
-    expect(text(rowOf("claims-table", 3006))).toContain("Birthday credit");
-    expect(text(rowOf("claims-table", 3007))).toContain("Use of balance");
-    expect(text(rowOf("claims-table", 3007))).toContain("Day off from the balance");
-    expect(text(q("claim-decision-3003"))).toBe("Rejected by Suresh Raj, 12 Oct 2026");
+    expect(Object.fromEntries(claimsAsked())).toEqual({
+      kind: "holiday_work",
+      status: "applied",
+      month: "10",
+      year: "2026",
+      page: "1",
+      pageSize: "25",
+    });
+    // the approved Sunday (3002) is Redeemed, not Applied
+    expect(rowKeys("claims-table")).toEqual(["3001", "3003"]);
+    expect(text(q("claim-list"))).toContain("where it waits (the Department Head, then HR)");
   });
 
-  it("say when the employee has no Department Head to decide", async () => {
+  it("says who sent each request, when, and where it waits or why it was rejected", async () => {
+    await openClaims();
+    const waiting = text(rowOf("claims-table", 3001));
+    expect(waiting).toContain("Hari Om");
+    expect(waiting).toContain("11 Oct 2026");
+    expect(waiting).toContain("Sunday");
+    expect(waiting).toContain("0.50 shifts");
+    expect(text(q("claim-submitted-3001"))).toBe("HR: Meena12 Oct 2026, 11:30 am");
+    expect(text(q("claim-status-3001"))).toBe("Waiting for the Department Head");
+    expect(text(q("claim-stage-3001"))).toBe("Department Head: Suresh Raj");
+    expect(text(q("claim-status-3003"))).toBe("Rejected");
+    expect(text(rowOf("claims-table", 3003))).toContain("By Suresh Raj, 12 Oct 2026, 11:00 am");
+    expect(text(rowOf("claims-table", 3003))).toContain("“Not authorised”");
+  });
+
+  it("names the employee who sent it from the app, from the request's details", async () => {
+    world.claims[0] = {
+      ...world.claims[0],
+      raisedByRole: "employee",
+      requestedBy: "Hari Om",
+      compDetail: {
+        type: "sunday_work",
+        typeLabel: "Sunday work",
+        submittedBy: { name: "Hari Om", role: "employee" },
+        submittedAt: "2026-10-12T09:15:00+05:30",
+        status: "pending",
+        trail: [],
+      },
+    };
+    await openClaims();
+    expect(text(q("claim-submitted-3001"))).toBe("Employee (app): Hari Om12 Oct 2026, 9:15 am");
+  });
+
+  it("names whose turn it is after the Department Head approved: HR, with who approved and when", async () => {
+    world.claims[0] = {
+      ...world.claims[0],
+      hrStep: true,
+      stage: "hr",
+      useDate: "2026-10-20",
+      useShifts: 0.5,
+      compDetail: {
+        type: "sunday_work",
+        typeLabel: "Sunday work",
+        status: "pending",
+        trail: [
+          { role: "hr", roleLabel: "HR", name: "Meena", action: "submitted", at: "2026-10-12T11:30:00+05:30" },
+          {
+            role: "hod",
+            roleLabel: "Department Head",
+            name: "Suresh Raj",
+            action: "approved",
+            at: "2026-10-13T10:05:00+05:30",
+          },
+        ],
+      },
+    };
+    await openClaims();
+    expect(text(q("claim-status-3001"))).toBe("Waiting for HR");
+    expect(text(q("claim-stage-3001"))).toBe("Approved by Department Head: Suresh Raj, 13 Oct 2026, 10:05 am");
+    expect(text(q("claim-dayoff-3001"))).toBe("Day off on 20 Oct 2026 · 0.50 shift");
+  });
+
+  it("says when the employee has no Department Head to decide", async () => {
     world.claims[0] = { ...world.claims[0], hodName: null };
     await openClaims();
-    expect(text(q("claim-hod-3001"))).toBe("No Department Head assigned");
+    expect(text(q("claim-stage-3001"))).toBe("No Department Head assigned");
   });
 
-  it("filter by kind, status, who raised it, department, branch and name: each one asks the server", async () => {
+  it("filters by status, kind, who sent it, department, branch and name: each one asks the server", async () => {
     await openClaims();
-    choose("claim-kind", "ot_allowance");
-    await waitFor(() => claimsAsked().get("kind") === "ot_allowance", "the kind");
-    await waitFor(() => rowKeys("claims-table").join() === "3004", "the allowance only");
-    choose("claim-kind", "");
-    choose("claim-status", "approved");
-    await waitFor(() => claimsAsked().get("status") === "approved", "the status");
-    expect(params().hstatus).toBe("approved");
+    choose("claim-status", "rejected");
+    expect(params().hstatus).toBe("rejected");
+    await waitFor(() => claimsAsked().get("status") === "rejected", "the status");
+    await waitFor(() => rowKeys("claims-table").join() === "3003", "the rejected one");
     choose("claim-status", "");
     expect(params().hstatus).toBeUndefined();
+    await waitFor(() => rowKeys("claims-table").join() === "3001,3003", "waiting or rejected again");
+    // every kind: the OT, birthday and balance requests too
+    choose("claim-kind", "");
+    expect(params().hkind).toBe("all");
+    await waitFor(() => claimsAsked().get("kind") === null, "every kind");
+    await waitFor(() => rowKeys("claims-table").join() === "3001,3003,3004,3006,3007", "every kind waiting");
+    expect(text(rowOf("claims-table", 3004))).toContain("OT allowance (Type 1)");
+    choose("claim-kind", "ot_allowance");
+    await waitFor(() => claimsAsked().get("kind") === "ot_allowance", "the kind");
+    choose("claim-kind", "holiday_work");
+    expect(params().hkind).toBeUndefined();
     choose("claim-raised", "employee");
-    await waitFor(() => claimsAsked().get("raisedBy") === "employee", "who raised it");
-    await waitFor(() => rowKeys("claims-table").join() === "3004,3006", "the employees' claims");
+    await waitFor(() => claimsAsked().get("raisedBy") === "employee", "who sent it");
     choose("claim-dept", "1");
     await waitFor(() => claimsAsked().get("departmentId") === "1", "the department");
     choose("claim-branch", "2");
@@ -562,23 +706,9 @@ describe("the claims of every kind", () => {
     typeInto(must("claim-search") as HTMLInputElement, "asha");
     await waitFor(() => claimsAsked().get("q") === "asha", "the search");
     expect(params()).toMatchObject({ hraised: "employee", hdept: "1", hbranch: "2", hq: "asha" });
-    await waitFor(() => rowKeys("claims-table").join() === "3004", "Asha's claim");
   });
 
-  it("filter by a tile: the status tiles and the kind tiles", async () => {
-    await openClaims();
-    click(must("claim-kpi-rejected"));
-    expect(params().hstatus).toBe("rejected");
-    await waitFor(() => rowKeys("claims-table").join() === "3003", "the rejected one");
-    expect(must("claim-kpi-rejected").getAttribute("aria-pressed")).toBe("true");
-    click(must("claim-kpi-rejected"));
-    expect(params().hstatus).toBeUndefined();
-    click(must("claim-kpi-kind-use_balance"));
-    expect(params().hkind).toBe("use_balance");
-    await waitFor(() => rowKeys("claims-table").join() === "3007", "the use of the balance");
-  });
-
-  it("filter by the month, and can list every month at once (the year then does not apply)", async () => {
+  it("filters by the month, and can list every month at once (the year then does not apply)", async () => {
     await openClaims();
     choose("claim-month-month", "9");
     expect(params().hmonth).toBe("9");
@@ -594,26 +724,92 @@ describe("the claims of every kind", () => {
     expect(params().hmonth).toBe("10");
   });
 
-  it("say there are none for a month, and how to get one", async () => {
-    world.claims = [];
-    mountPage(CLAIMS_PATH);
-    await waitFor(() => text(q("claims-table")).includes("No claim for October 2026"), "the empty state");
-    expect(text(q("claims-table"))).toContain("raise one in the Raise a claim tab");
+  it("opens on the month of the day picked on Available", async () => {
+    mountPage(`${CLAIMS_PATH}?hdate=2026-09-20`);
+    await waitFor(() => lastQuery(world.requests(), CLAIMS_API)?.get("month") === "9", "September asked");
+    expect(claimsAsked().get("year")).toBe("2026");
   });
 
-  it("show an error with a Retry when they cannot be read", async () => {
+  it("says there are none for a month, and where else to look", async () => {
+    world.claims = [];
+    mountPage(CLAIMS_PATH);
+    await waitFor(
+      () => text(q("claims-table")).includes("No request waiting or rejected for October 2026"),
+      "the empty state",
+    );
+    expect(text(q("claims-table"))).toContain("what can still be claimed is under Available");
+  });
+
+  it("shows an error with a Retry when they cannot be read", async () => {
     world.failing.set(CLAIMS_API, { status: 500 });
     mountPage(CLAIMS_PATH);
-    await waitFor(() => text(q("claims-table")).includes("Could not load the claims"), "the error");
+    await waitFor(() => text(q("claims-table")).includes("Could not load the requests"), "the error");
     world.failing.clear();
     click([...must("claims-table").querySelectorAll("button")].find((b) => text(b) === "Try again"));
     await waitFor(claimsReady, "the claims");
   });
 });
 
+describe("Redeemed: every request approved", () => {
+  const REDEEMED = `${HOLIDAY}/redeemed`;
+
+  it("lists the month's approved Sunday / holiday work with what it gave and who approved it", async () => {
+    world.claims.push(
+      claim(3020, {
+        employeeId: 21,
+        employeeCode: "E21",
+        employeeName: "Fara Khan",
+        status: "approved",
+        shifts: 1,
+        hrStep: true,
+        useDate: "2026-10-20",
+        useShifts: 1,
+        raisedByRole: "employee",
+        compDetail: {
+          type: "sunday_work",
+          typeLabel: "Sunday work",
+          submittedBy: { name: "Fara Khan", role: "employee" },
+          submittedAt: "2026-10-12T09:15:00+05:30",
+          status: "approved",
+          trail: [
+            { role: "employee", name: "Fara Khan", action: "submitted", at: "2026-10-12T09:15:00+05:30" },
+            { role: "hod", name: "Suresh Raj", action: "approved", at: "2026-10-13T10:05:00+05:30" },
+            { role: "hr", name: "Meena", action: "approved", at: "2026-10-13T16:40:00+05:30" },
+          ],
+        },
+      }),
+    );
+    mountPage(REDEEMED);
+    await waitFor(claimsReady, "the approved claims");
+    expect(nestedTab("holiday-nested", "redeemed").getAttribute("aria-selected")).toBe("true");
+    expect(Object.fromEntries(redeemedAsked())).toMatchObject({ kind: "holiday_work", status: "approved" });
+    expect(rowKeys("claims-table")).toEqual(["3002", "3020"]);
+    // an older dateless claim: the credit it added to the balance
+    expect(text(q("claim-redeemed-3002"))).toBe("Added to the balance on 12 Oct 2026");
+    expect(text(q("claim-status-3002"))).toBe("Approved");
+    expect(text(rowOf("claims-table", 3002))).toContain("Suresh Raj, 12 Oct 2026, 10:30 am");
+    // a placed day: the day off it gave, and both approvals with their times
+    expect(text(q("claim-redeemed-3020"))).toBe("Day off on 20 Oct 2026 · 1.00 shift");
+    expect(text(q("claim-submitted-3020"))).toBe("Employee (app): Fara Khan12 Oct 2026, 9:15 am");
+    const approvals = text(rowOf("claims-table", 3020));
+    expect(approvals).toContain("Department Head: Suresh Raj, 13 Oct 2026, 10:05 am");
+    expect(approvals).toContain("HR: Meena, 13 Oct 2026, 4:40 pm");
+    // nothing to withdraw on an approved request; no status filter here
+    expect(q("claim-withdraw-3002")).toBeNull();
+    expect(q("claim-status")).toBeNull();
+  });
+
+  it("says there is none for a month", async () => {
+    world.claims = [];
+    mountPage(REDEEMED);
+    await waitFor(() => text(q("claims-table")).includes("No request approved for October 2026"), "the empty state");
+  });
+});
+
 describe("the drawer of a claim", () => {
   it("opens from a row: the claim, the OT it is based on, the approval trail and the credit, with links", async () => {
-    await openClaims();
+    // an approved OT shift credit: Redeemed, every kind
+    await openClaims(`${HOLIDAY}/redeemed?hkind=all`);
     click(rowOf("claims-table", 3005));
     expect(params().hclaim).toBe("3005");
     await waitFor(() => !!q("claim-drawer-claim"), "the drawer");
@@ -641,7 +837,7 @@ describe("the drawer of a claim", () => {
   });
 
   it("follows the link to the credit the claim made, marked in Credits", async () => {
-    await openClaims(`${CLAIMS_PATH}?hclaim=3005`);
+    await openClaims(`${HOLIDAY}/redeemed?hkind=all&hclaim=3005`);
     await waitFor(() => !!q("claim-drawer-credit-link"), "the drawer");
     click(must("claim-drawer-credit-link"));
     await waitFor(() => rowKeys("ledger-table").length > 0, "Credits");
@@ -657,7 +853,7 @@ describe("the drawer of a claim", () => {
   });
 
   it("says a pending Type 1 allowance applies nothing yet, raised by the employee, and offers Withdraw", async () => {
-    await openClaims(`${CLAIMS_PATH}?hclaim=3004`);
+    await openClaims(`${CLAIMS_PATH}?hkind=all&hclaim=3004`);
     await waitFor(() => !!q("claim-drawer-claim"), "the drawer");
     expect(text(q("claim-drawer-claim"))).toContain("Raised byEmployee (app)");
     expect(text(q("claim-drawer-source"))).toContain("Late-in allowance1 h");
@@ -679,10 +875,11 @@ describe("the drawer of a claim", () => {
   });
 
   it("opens from a link on one employee, every month: the request names the employee and the chip says who", async () => {
-    await openClaims(`${CLAIMS_PATH}?hmonth=all&hemp=24&hclaim=3002`);
+    // an approved claim's link opens Redeemed (2026-12-02)
+    await openClaims(`${HOLIDAY}/redeemed?hmonth=all&hemp=24&hclaim=3002`);
     await waitFor(() => !!q("claim-drawer-claim"), "the drawer");
-    expect(claimsAsked().get("employeeId")).toBe("24");
-    expect(claimsAsked().get("anyMonth")).toBe("1");
+    expect(redeemedAsked().get("employeeId")).toBe("24");
+    expect(redeemedAsked().get("anyMonth")).toBe("1");
     expect(rowKeys("claims-table")).toEqual(["3002"]);
     expect(text(q("claim-employee"))).toContain("Employee: Indu Nair");
     expect(text(q("claim-drawer-effect"))).toBe("1 shift added to the balance on 12 Oct 2026.");
@@ -693,7 +890,7 @@ describe("the drawer of a claim", () => {
 
 describe("withdrawing a claim", () => {
   it("is offered only on a claim still waiting for the Department Head", async () => {
-    await openClaims();
+    await openClaims(`${CLAIMS_PATH}?hkind=all`);
     expect(q("claim-withdraw-3001")).not.toBeNull();
     expect(q("claim-withdraw-3004")).not.toBeNull();
     expect(q("claim-withdraw-3002")).toBeNull();
@@ -811,7 +1008,7 @@ describe("an off Saturday", () => {
     expect(text(q(`hw-day-${OFF_SATURDAY}`))).toContain("Off Saturday");
     expect(text(q(`hw-day-${OFF_SATURDAY}`))).not.toContain("holiday");
     expect(text(q("hw-strip-summary"))).toBe(
-      "4 Sundays, 1 holiday and 1 off Saturday · 8 worked · 5 still to claim · 1 waiting for HOD",
+      "4 Sundays, 1 holiday and 1 off Saturday · 8 worked · 5 still to claim · 1 waiting for approval",
     );
     click(must(`hw-day-${OFF_SATURDAY}`));
     await waitFor(() => text(q("claim-day")).includes("Sat, 10 Oct 2026"), "who worked the off Saturday");
@@ -846,7 +1043,7 @@ describe("what is switched off", () => {
     expect(button("claim-submit").disabled).toBe(true);
     expect(button("claim-submit").title).toMatch(/switched off in Settings → Compensation/);
     await switchTo("claims", claimsReady);
-    expect(rowKeys("claims-table")).toHaveLength(7);
+    expect(rowKeys("claims-table")).toEqual(["3001", "3003"]);
   });
 
   it("says the approval itself is off, with a link to where to switch it on", async () => {
@@ -892,6 +1089,6 @@ describe("what is switched off", () => {
     expect(button("claim-withdraw-3001").disabled).toBe(true);
     expect(button("claim-view-3001").disabled).toBe(false);
     expect((must("claim-status") as HTMLSelectElement).disabled).toBe(false);
-    expect(button("claim-kpi-pending").disabled).toBe(false);
+    expect((must("claim-kind") as HTMLSelectElement).disabled).toBe(false);
   });
 });

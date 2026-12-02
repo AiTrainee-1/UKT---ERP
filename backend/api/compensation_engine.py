@@ -221,9 +221,11 @@ def build_context(settings, date_from: date_type, date_to: date_type, employee_i
         claim_date__lte=date_to,
         shifts__isnull=False,
     )
+    # an `expired` debit (comp_expiry: the unused remainder of a credit whose claim window ended) is NOT a day taken: it
+    # never tops a day up (2026-12-02 fix: it paid the deadline day)
     debits = CompensationLedger.objects.filter(
         entry_type=CompensationLedger.ENTRY_DEBIT, date__gte=date_from, date__lte=date_to
-    )
+    ).exclude(source=CompensationLedger.SOURCE_EXPIRED)
     if employee_ids is not None:
         ot_rows = ot_rows.filter(employee_id__in=list(employee_ids))
         debits = debits.filter(employee_id__in=list(employee_ids))

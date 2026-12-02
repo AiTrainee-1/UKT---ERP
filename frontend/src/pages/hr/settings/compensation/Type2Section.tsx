@@ -26,9 +26,9 @@ export function quarterHistoryLines(history: QuarterRuleHistoryEntry[]): RuleHis
 
 /**
  * OT Detection - Type 2: shift-based compensation (0.25 / 0.50 / 0.75 / 1 shift). From the claims date the credit is worked
- * out in quarters of the employee's own working shift (the quarters rule), claimed by the employee or HR and approved by the
- * Department Head into the compensation balance; HR may still pay a record. Days before the claims date keep the ladder and
- * HR's Relaxation or Payment.
+ * out in quarters of the employee's own working shift (the quarters rule) and placed whole on a chosen day (the employee in
+ * the apps, HR with Choose date), approved by the Department Head, then HR (2026-12-02); HR may still pay a record. Days
+ * before the claims date keep the ladder and HR's Relaxation or Payment.
  */
 export function Type2Section(props: SectionProps) {
   const { draft, patch, readOnly, masterOn, validation, claimsFrom, quarterRuleHistory = [] } = props;
@@ -41,7 +41,7 @@ export function Type2Section(props: SectionProps) {
       id="compensation-type2"
       icon={Moon}
       title={COMPENSATION_SECTIONS.type2}
-      purpose="For staff who work past their shift end. From the claims date, with the quarters rule on, a day is Type 2 once its overtime reaches a quarter of the employee's own working shift (less is the Type 1 allowance); before that date, or with the quarters rule off, it needs more than the threshold (2 hours 30 by default). Not automatic: the days are listed on Compensation, OT Detection with their credit. From the claims date the employee or HR claims it and the Department Head approves it into the compensation balance (to use on another day), or HR pays it; earlier days are assigned by HR as Relaxation or Payment. Staff only."
+      purpose="For staff who work past their shift end. From the claims date, with the quarters rule on, a day is Type 2 once its overtime reaches a quarter of the employee's own working shift (less is the Type 1 allowance); before that date, or with the quarters rule off, it needs more than the threshold (2 hours 30 by default). Not automatic: the days are listed on Compensation, OT Detection with their credit. From the claims date the employee picks the day in the apps, or HR uses Choose date on OT Detection (never without a date); the Department Head, then HR, approve it, and the day off is applied on the chosen day. It is used on a day of the month it was earned and requested by the 8th of the next month, or HR pays it while Payment is on; earlier days are assigned by HR as Relaxation or Payment. Staff only."
       usedBy={[
         { label: "Compensation", to: otPath("type-2") },
         { label: "Staff Payroll", to: "/hr/payroll" },
@@ -61,7 +61,7 @@ export function Type2Section(props: SectionProps) {
           },
           {
             where: "Approvals",
-            what: "a claim goes to the employee's Department Head; once approved the shifts are added to the compensation balance",
+            what: "the chosen day goes to the employee's Department Head, then HR; once both approve, the day off is applied on that day",
           },
           {
             where: "Staff Payroll",
@@ -70,7 +70,7 @@ export function Type2Section(props: SectionProps) {
           },
           {
             where: "Employee apps",
-            what: "the employee sees the day, claims it, and later uses the balance on another day",
+            what: "the employee sees the day and picks the day off for it (a day of the month it was earned, by the 8th of the next month)",
           },
         ]}
         note={notes(

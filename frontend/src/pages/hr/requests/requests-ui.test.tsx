@@ -304,7 +304,11 @@ describe("a Holiday / Sunday work claim in the hub", () => {
     for (const text of ["Work date", "Sunday", "Shifts claimed", "0.50", "Raised by", "Meena", "Dispatch rush"]) {
       expect(dialog.textContent, text).toContain(text);
     }
-    expect(dialog.querySelector('[data-testid="approval-trail"]')).not.toBeNull();
+    // the approval timeline (2026-12-02): submitted, then the HOD's step waiting now, then done
+    const timeline = dialog.querySelector('[data-testid="request-timeline"]')!;
+    expect(timeline).not.toBeNull();
+    expect(timeline.querySelector('[data-testid="request-timeline-hod"]')?.getAttribute("data-state")).toBe("pending");
+    expect(timeline.textContent).toContain("Waiting now");
     expect(names(dialog)).toEqual(expect.arrayContaining(["Open in Compensation"]));
     expect(names(dialog)).not.toContain("Approve");
     expect(names(dialog)).not.toContain("Reject");
@@ -346,7 +350,11 @@ describe("DetailDialog and DecisionDialog", () => {
       }),
     );
     const dialog = document.body.querySelector('[data-testid="request-detail"]')!;
-    expect(dialog.querySelector('[data-testid="approval-trail"]')).not.toBeNull();
+    const step = dialog.querySelector('[data-testid="request-timeline-hod_or_hr"]')!;
+    expect(step.getAttribute("data-state")).toBe("rejected");
+    // the step's decider and time come from the decision's own columns when the trail has none
+    expect(step.textContent).toContain("Meena");
+    expect(step.textContent).toContain("Not this week");
     expect(dialog.querySelector('[data-testid="decided-by"]')?.textContent).toContain("Rejected by");
     expect(dialog.textContent).toContain("Meena (HR)");
     expect(dialog.textContent).toContain("Not this week");

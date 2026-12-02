@@ -25,6 +25,7 @@ import {
   applySkipped,
   assignFailure,
   assignPayload,
+  assignResultText,
   assignSummary,
   checkAssign,
   commonBounds,
@@ -38,13 +39,14 @@ import { RelaxationDatePicker, type RelaxationPickTarget } from "./RelaxationDat
 
 // "Assign": HR gives Type 2 (shift-based) compensation to the selected records. The dialog asks how (Relaxation or Payment,
 // only those switched on in Settings), how many shifts for each record (starting at the rules' suggestion), the date it is
-// granted (the same month as the OT day), and says what will happen before anything is sent. A record the server refuses
-// stays in the dialog with the reason under it; the others are assigned.
+// granted (the same month as the OT day), and says what will happen before anything is sent. Relaxation is SENT for
+// approval (owner 2026-12-02): the Department Head, then HR, and the day is topped up only when HR approves it; Payment
+// is assigned at once. A record the server refuses stays in the dialog with the reason under it; the others go through.
 
 const MODE_INFO: Record<OvertimeMode, { title: string; text: string; icon: typeof CalendarClock }> = {
   relaxation: {
     title: "Relaxation",
-    text: "An alternative day off: the day you choose is topped up by the shifts, and attendance marks it as Compensation.",
+    text: "An alternative day off on the day you choose: sent to the Department Head, then HR; once HR approves, the day is topped up by the shifts and marked Compensation.",
     icon: CalendarClock,
   },
   pay: {
@@ -109,17 +111,20 @@ function AssignForm({
       try {
         const result = await assign.mutateAsync(assignPayload(mode, rows));
         onAssigned(result);
-        if (result.skipped.length === 0) {
-          toast({ title: `Assigned ${result.assigned} ${result.assigned === 1 ? "record" : "records"}` });
+        // Payment is decided at once (assigned); Relaxation is sent to the Department Head, then HR (sentClaims, 2026-12-02)
+        const words = assignResultText(result);
+        const skipped = result.skipped ?? [];
+        if (skipped.length === 0) {
+          toast({ title: words.title, description: words.description ?? undefined });
           onOpenChange(false);
           return;
         }
         toast({
-          title: `Assigned ${result.assigned}; ${result.skipped.length} could not be assigned`,
-          description: "The records that could not be assigned stay open here with the reason.",
+          title: `${words.title}; ${skipped.length} could not go through`,
+          description: "The records that could not go through stay open here with the reason.",
           variant: "destructive",
         });
-        setRows(remainingAfter(rows, result.skipped));
+        setRows(remainingAfter(rows, skipped));
       } catch (err) {
         const failure = assignFailure(err);
         setRows(applySkipped(rows, failure.skipped));
@@ -322,7 +327,8 @@ function AssignForm({
           title={check.ok ? undefined : "Fix the highlighted rows first"}
         >
           {assign.isPending && <Loader2 size={14} className="mr-2 animate-spin" />}
-          Assign {total} {total === 1 ? "record" : "records"}
+          {mode === "relaxation" ? "Send" : "Assign"} {total} {total === 1 ? "record" : "records"}
+          {mode === "relaxation" ? " for approval" : ""}
         </Button>
       </DialogFooter>
     </>

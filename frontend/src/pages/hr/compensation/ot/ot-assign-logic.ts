@@ -16,8 +16,10 @@ import { allowanceUseText, creditOf, type1V2Key, type Pause, type Type1V2Key } f
 // OT compensation on a CHOSEN date (owner brief 2026-11-30) as HR sees it, as pure functions. From the OT claims date
 // (1 Nov 2026) a Type 1 allowance is no longer applied by itself: it is a balance item placed on a day, where it moves that
 // day's on-time limit by its minutes (a late day it covers, or a day still to come). A Type 2 record's detected shift
-// value is placed whole on one day. HR's assignment applies at once (HR is the approver). The dialog (OtAssignDialog) and
-// the lists (Type1Section, Type2Section) only put the server's answers into words with these.
+// value is placed whole on one day. HR's assignment of a Type 1 allowance applies at once (HR is the approver); a Type 2
+// value (owner 2026-12-02), and a worked Sunday / holiday served as a Type 2 item, is SENT for approval: the Department
+// Head, then HR, and nothing is given until HR approves it. The dialog (OtAssignDialog) and the lists (Type1Section,
+// Type2Section) only put the server's answers into words with these.
 
 const EPS = 1e-9;
 
@@ -32,6 +34,9 @@ export type OtAssignItem = {
   minutes: number | null;
   shifts: number | null;
   extraMinutes?: number | null;
+  /** A worked Sunday / holiday / off Saturday served as a Type 2 item (2026-12-02), with the server's name for it. */
+  offDay?: boolean;
+  workLabel?: string | null;
 };
 
 /** Who and what the dialog assigns. */
@@ -78,7 +83,17 @@ export const itemOfBalance = (i: OtBalanceItem): OtAssignItem => ({
   minutes: i.minutes,
   shifts: i.shifts,
   extraMinutes: i.extraMinutes,
+  offDay: i.offDay,
+  workLabel: i.workLabel,
 });
+
+/** Is HR's assignment of this item SENT for approval (the Department Head, then HR) rather than applied at once? Every
+ *  Type 2 value (owner 2026-12-02), and so every worked Sunday / holiday; a Type 1 allowance applies at once. */
+export const sentForApproval = (item: Pick<OtAssignItem, "type">): boolean => item.type === "shift";
+
+/** "Sunday work", "Holiday work: Diwali", "Off Saturday work" for a worked off day; null for overtime. */
+export const offDayLabel = (item: Pick<OtAssignItem, "offDay" | "workLabel">): string | null =>
+  item.offDay ? item.workLabel || "Sunday / holiday work" : null;
 
 /** The allowance's minutes: the calendar's, else the item's. */
 export const minutesOf = (source: Pick<PlacementSource, "minutes"> | undefined, item: OtAssignItem): number =>
@@ -95,8 +110,10 @@ export const amountText = (item: Pick<OtAssignItem, "type" | "minutes" | "shifts
   item.type === "allowance" ? minutesText(item.minutes) : shiftWord(item.shifts);
 
 /** "OT allowance of Wed 12 Nov · 30 min" / "OT shift of Wed 12 Nov · 0.75 shift". */
-export const itemTitle = (item: Pick<OtAssignItem, "type" | "workDate" | "minutes" | "shifts">): string =>
-  `${item.type === "allowance" ? "OT allowance" : "OT shift"} of ${dayText(item.workDate)} · ${amountText(item)}`;
+export const itemTitle = (
+  item: Pick<OtAssignItem, "type" | "workDate" | "minutes" | "shifts" | "offDay" | "workLabel">,
+): string =>
+  `${offDayLabel(item) ?? (item.type === "allowance" ? "OT allowance" : "OT shift")} of ${dayText(item.workDate)} · ${amountText(item)}`;
 
 // ── the days ──────────────────────────────────────────────────────────────────
 
@@ -204,15 +221,26 @@ export function assignSummaryText(
         : "";
     return `${employeeName}'s on-time limit on ${dayText(date)} moves by ${minutesText(amount.minutes)}: arriving within it is not Late.${past} It applies at once.`;
   }
-  return `${employeeName} gets ${shiftWord(amount.value)} off on ${dayText(date)}. It applies at once, with no Department Head step.`;
+  return `${employeeName} gets ${shiftWord(amount.value)} off on ${dayText(date)}. It is sent to the Department Head, then HR: nothing is given until HR approves it.`;
 }
 
 /** The toast's line when the server sends no message. */
 export function appliedText(employeeName: string, item: Pick<OtAssignItem, "type">, date: string): string {
   return item.type === "allowance"
     ? `${employeeName}: the OT allowance is placed on ${dayText(date)}. It shows in the employee's claim history.`
-    : `${employeeName}: the shift compensation is placed on ${dayText(date)}. It shows in the employee's claim history.`;
+    : `${employeeName}: ${dayText(date)} is sent to the Department Head, then HR. Nothing is given until HR approves it.`;
 }
+
+/** The toast's title after HR's assignment: an allowance is applied; a Type 2 value (or Sunday / holiday work) is sent. */
+export const assignedTitle = (item: Pick<OtAssignItem, "type">): string =>
+  sentForApproval(item) ? "Sent for approval" : "Applied";
+
+/**
+ * The pause of one item: a worked Sunday / holiday follows the Sunday / holiday work switch, not Type 2's, so Type 2 being
+ * switched off does not pause it (the server says when holiday work is off).
+ */
+export const itemPause = (pause: Pause, item: Pick<OtAssignItem, "offDay">): Pause =>
+  item.offDay && pause?.setting === "shift-enabled" ? null : pause;
 
 // ── who may assign, and when ──────────────────────────────────────────────────
 
@@ -342,11 +370,19 @@ export const canAssignRow = (
 
 /** Is "Choose date" offered on this Type 2 row: available as a balance item, or claimable on an older server? */
 export const canPlaceShiftRow = (
-  row: Pick<OvertimeRow, "otType" | "canAssignDate" | "claimStatus">,
+  row: Pick<OvertimeRow, "otType" | "canAssignDate" | "claimStatus" | "claimIn" | "claim">,
   claimable: boolean,
 ): boolean =>
   row.otType === "shift" &&
-  (row.canAssignDate === true || row.claimStatus === "available" || (row.claimStatus == null && claimable));
+  (row.canAssignDate === true ||
+    row.claimStatus === "available" ||
+    (row.claimStatus == null && claimable) ||
+    // a record placed on a chosen date (2026-12-02): offered while nothing is open on it, unless the server says no
+    (row.claimIn === "choose_date" &&
+      row.canAssignDate !== false &&
+      row.claimStatus !== "expired" &&
+      row.claim?.status !== "pending" &&
+      row.claim?.status !== "approved"));
 
 /** Why an offered row cannot be assigned now although nothing is paused: the server said no (`canAssignDate: false`). */
 export const rowAssignBlock = (row: Pick<OvertimeRow, "canAssignDate">): string | null =>

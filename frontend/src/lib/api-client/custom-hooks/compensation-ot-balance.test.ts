@@ -80,6 +80,12 @@ describe("normalizeOtBalance", () => {
       canClaim: true,
       canUseToday: true,
       claim: null,
+      offDay: false,
+      workKind: null,
+      workLabel: null,
+      holidayName: null,
+      compType: null,
+      suggestedShifts: null,
     });
     expect(b.allowance.items[1].claim).toEqual({
       id: 90,
@@ -98,6 +104,35 @@ describe("normalizeOtBalance", () => {
     expect(
       normalizeOtItem({ claimBy: "2026-12-08", usableFrom: "2026-11-01", usableUntil: "2026-11-30" }, "shift"),
     ).toMatchObject({ claimBy: "2026-12-08", usableFrom: "2026-11-01", usableUntil: "2026-11-30" });
+    // a worked Sunday / holiday served as a Type 2 item (2026-12-02): what it is, read as the server says it
+    expect(
+      normalizeOtItem(
+        {
+          type: "shift",
+          recordId: 812,
+          workDate: "2026-11-22",
+          shifts: 1,
+          status: "available",
+          statusLabel: "Holiday work: Diwali",
+          offDay: true,
+          workKind: "holiday",
+          workLabel: "Holiday work: Diwali",
+          holidayName: "Diwali",
+          compType: "holiday",
+          suggestedShifts: 1,
+        },
+        "shift",
+      ),
+    ).toMatchObject({
+      recordId: 812,
+      shifts: 1,
+      offDay: true,
+      workKind: "holiday",
+      workLabel: "Holiday work: Diwali",
+      holidayName: "Diwali",
+      compType: "holiday",
+      suggestedShifts: 1,
+    });
     expect(b.allowance.enabled).toBe(true);
     expect(normalizeOtBalance({ shift: { enabled: false } }).shift.enabled).toBe(false);
     expect(normalizeOtBalance({ isStaff: false, message: "A production employee." }).message).toBe(

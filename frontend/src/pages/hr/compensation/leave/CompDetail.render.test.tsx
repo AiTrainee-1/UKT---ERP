@@ -94,7 +94,8 @@ const withDetail = () =>
   });
 
 async function openClaims(url = `${HOLIDAY}/claims`) {
-  mountPage(url);
+  // every kind: Applied lists Sunday / holiday work by default (2026-12-02)
+  mountPage(url.includes("hkind=") ? url : `${url}${url.includes("?") ? "&" : "?"}hkind=all`);
   await waitFor(() => rowKeys("claims-table").length > 0, "the claims");
 }
 
@@ -168,7 +169,8 @@ describe("the Claims drawer", () => {
   });
 
   it("a claim without details (an older server) keeps today's drawer", async () => {
-    await openClaims(`${HOLIDAY}/claims?hclaim=3005`);
+    // an approved claim is listed under Redeemed (2026-12-02)
+    await openClaims(`${HOLIDAY}/redeemed?hclaim=3005`);
     await waitFor(() => !!q("claim-drawer-claim"), "the drawer");
     expect(q("claim-drawer-detail")).toBeNull();
     expect(q("claim-drawer-source")).not.toBeNull();
@@ -218,7 +220,8 @@ describe("the Birthday Compensation placements", () => {
         compUse(43, { employeeId: 36, useDate: "2026-10-21", canWithdraw: false }),
       ],
     });
-    mountPage("/hr/compensation/compensation-leave/birthdays/list?bperiod=week");
+    // every birthday: Available opens on the ones still to place (2026-12-02)
+    mountPage("/hr/compensation/compensation-leave/birthdays/list?bperiod=week&boutcome=all");
     await waitFor(() => rowKeys("birthday-table").length > 0, "the birthdays");
     click(must("birthday-view-button-E36"));
     await waitFor(() => !!q("bc-uses"), "the placements");

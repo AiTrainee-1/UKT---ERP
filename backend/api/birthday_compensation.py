@@ -12,10 +12,13 @@ What a birthday gives (new birthday rule, CompensationConfig.birthday_claims_app
     claim is already waiting or approved keeps it (state "credit_claim", nothing to place), and no new credit claim can be
     raised (compensation_claims refuses it, code use_birthday_compensation).
 
-The window is the BIRTHDAY MONTH (the calendar month of the celebrated date; 29 Feb is the 28th in a common year). The
-compensation can be placed as soon as the birthday is known to be worked (a punch on it: compensation_effects.birthday_
-outcome says credit_claimable), and what is not placed by the month's last day LAPSES (no carry). A use waiting for a
-decision (pending) or approved holds its part of the 1.00; a rejected / withdrawn one frees it.
+The window is the BIRTHDAY MONTH (the calendar month of the celebrated date; 29 Feb is the 28th in a common year): the
+days it is placed ON. The compensation can be placed as soon as the birthday is known to be worked (a punch on it:
+compensation_effects.birthday_outcome says credit_claimable). Since 2026-12-02 (owner) it can be REQUESTED until the claim
+deadline (claim_deadline: day N of the next month, N = CompensationConfig.expiry_claim_until_day, 8 by default, the same
+deadline as every other compensation; 0 = the month's last day); what is not placed by then LAPSES from the next day (no
+carry). The days it is placed on stay inside the birthday month. A use waiting for a decision (pending) or approved holds
+its part of the 1.00; a rejected / withdrawn one frees it.
 
 Eligible dates (day_options): a working day of the birthday month - never the birthday itself, never a Sunday, a declared
 holiday or an off Saturday (compensation_engine.is_off_day), never before the employee joined, never in a finalized (Payroll
@@ -115,6 +118,22 @@ def month_bounds(d: dt.date) -> tuple[dt.date, dt.date]:
 
 def month_label(d: dt.date) -> str:
     return d.strftime("%B %Y")
+
+
+def claim_deadline(birthday: dt.date, cfg=None) -> dt.date:
+    """The last day Birthday Compensation of `birthday` can be requested (placed): day N of the month after the birthday
+    month (N = CompensationConfig.expiry_claim_until_day, 8 by default; 0 = the birthday month's last day), never before
+    the month's last day (owner 2026-12-02). The days it is placed on stay inside the birthday month."""
+    from .models import CompensationConfig
+
+    cfg = cfg or CompensationConfig.get()
+    _first, last = month_bounds(birthday)
+    raw = getattr(cfg, "expiry_claim_until_day", 8)
+    day = 8 if raw is None else int(raw)
+    if day <= 0:
+        return last
+    nxt = last + dt.timedelta(days=1)
+    return max(last, nxt.replace(day=min(day, calendar.monthrange(nxt.year, nxt.month)[1])))
 
 
 def birthday_for(emp, year: int) -> dt.date | None:
@@ -445,6 +464,7 @@ class Entitlement:
     options: list = field(default_factory=list)
     can_place: bool = False
     place_message: str | None = None
+    _deadline: dt.date | None = None
 
     @property
     def month_start(self) -> dt.date | None:
@@ -455,8 +475,17 @@ class Entitlement:
         return month_bounds(self.birthday)[1] if self.birthday else None
 
     @property
+    def deadline(self) -> dt.date | None:
+        """The last day it can be requested (claim_deadline: the 8th of the next month by default)."""
+        if not self.birthday:
+            return None
+        if self._deadline is None:
+            self._deadline = claim_deadline(self.birthday)
+        return self._deadline
+
+    @property
     def window_open(self) -> bool:
-        return bool(self.birthday) and self.today <= self.month_end
+        return bool(self.birthday) and self.today <= self.deadline
 
     @property
     def unplaced(self) -> Decimal:
@@ -569,15 +598,18 @@ def _worked_message(ent: Entitlement, for_employee: bool) -> str:
         if ent.held or ent.used:
             return (
                 f"{head}: {days_text(ent.available)} of Birthday Compensation is still to place on a day of {month} "
-                f"(by {short_day(ent.month_end)}); {days_text(ent.held + ent.used)} is placed."
+                f"(request by {short_day(ent.deadline)}); {days_text(ent.held + ent.used)} is placed."
             )
         return (
-            f"{head}: 1.00 day of Birthday Compensation to place on a day (or two halves) of {month}, by "
-            f"{short_day(ent.month_end)}. Unused compensation lapses when the month ends."
+            f"{head}: 1.00 day of Birthday Compensation to place on a day (or two halves) of {month}. Request it by "
+            f"{short_day(ent.deadline)}; what is not requested by then lapses."
         )
     if ent.state == STATE_LAPSED:
         placed = f" {days_text(ent.held + ent.used)} was placed." if (ent.held or ent.used) else ""
-        return f"{head}. {month} is over: {days_text(ent.lapsed)} of Birthday Compensation was not placed and lapsed.{placed}"
+        return (
+            f"{head}. The request deadline ({short_day(ent.deadline)}) has passed: {days_text(ent.lapsed)} of Birthday "
+            f"Compensation was not placed and lapsed.{placed}"
+        )
     return f"{head}: all of the 1.00 day of Birthday Compensation is placed."
 
 
@@ -702,13 +734,15 @@ def empty_summary() -> dict:
     return {"held": ZERO, "used": ZERO, "uses": []}
 
 
-def list_block(birthday: dt.date, today: dt.date, worked: bool, credit_open: bool, summary: dict) -> dict:
+def list_block(birthday: dt.date, today: dt.date, worked: bool, credit_open: bool, summary: dict, cfg=None) -> dict:
     """The `birthdayCompensation` block of one HR Birthdays row (compensation_birthday_views): what the worked birthday
     gives now."""
     held, used = summary["held"], summary["used"]
     open_uses_ = [u for u in summary["uses"] if u.status in ("pending", "approved")]
     first, last = month_bounds(birthday)
-    window_open = today <= last
+    # requested until the claim deadline (2026-12-02: the 8th of the next month by default), placed on the month's days
+    deadline = claim_deadline(birthday, cfg)
+    window_open = today <= deadline
     total = ONE if (worked or open_uses_) and not credit_open else ZERO
     unplaced = max(ZERO, total - held - used)
     if credit_open:
@@ -720,7 +754,7 @@ def list_block(birthday: dt.date, today: dt.date, worked: bool, credit_open: boo
     else:
         state = STATE_PLACED
     if state == STATE_AVAILABLE:
-        label = f"{days_text(unplaced)} to place by {short_day(last)}"
+        label = f"{days_text(unplaced)} to place by {short_day(deadline)}"
     elif state == STATE_LAPSED:
         label = f"{days_text(unplaced)} lapsed"
     elif state == STATE_PLACED:
@@ -738,7 +772,11 @@ def list_block(birthday: dt.date, today: dt.date, worked: bool, credit_open: boo
         "available": number(unplaced if window_open else ZERO),
         "lapsed": number(ZERO if window_open else unplaced),
         "windowFrom": first.isoformat(),
-        "lapsesOn": last.isoformat(),
+        # the last day it can be requested (2026-12-02: the claim deadline, no longer the month's last day); the days
+        # it is placed on stay windowFrom .. windowTo (the birthday month)
+        "lapsesOn": deadline.isoformat(),
+        "claimBy": deadline.isoformat(),
+        "windowTo": last.isoformat(),
         "windowOpen": window_open,
         "uses": [use_brief(u) for u in summary["uses"]],
     }
@@ -796,14 +834,32 @@ def uses_json(rows, *, for_role: str = "hr", cfg=None) -> list[dict]:
 
     rows = list(rows)
     details = compensation_detail.use_details(rows)
-    return [use_json(u, for_role=for_role, cfg=cfg, detail=details.get(u.pk)) for u in rows]
+    hods = _hod_names({u.employee_id for u in rows})
+    return [
+        use_json(u, for_role=for_role, cfg=cfg, detail=details.get(u.pk), hod_name=hods.get(u.employee_id))
+        for u in rows
+    ]
 
 
-def use_json(u, *, for_role: str = "hr", cfg=None, detail=_DETAIL_UNSET) -> dict:
+def _hod_names(employee_ids) -> dict[int, str]:
+    """{employee_id: their Department Head's name} (holiday_work_views.hod_names; people with none are absent)."""
+    from .holiday_work_views import hod_names
+
+    return hod_names(employee_ids) if employee_ids else {}
+
+
+_HOD_UNSET = object()
+
+
+def use_json(u, *, for_role: str = "hr", cfg=None, detail=_DETAIL_UNSET, hod_name=_HOD_UNSET) -> dict:
     """One use as every endpoint returns it (HR, the employee, the Department Head; `for_role` only changes
     `canWithdraw`). Needs employee__department / designation / branch select_related for a list. Since 2026-12-02,
-    additive: compDetail (compensation_detail.py), passed by a list (uses_json), else read here for this one use."""
+    additive: compDetail (compensation_detail.py), passed by a list (uses_json), else read here for this one use; and
+    hodName, the employee's Department Head (who decides the first step; null when there is none), passed by a list."""
     from . import approval_workflow as approval
+
+    if hod_name is _HOD_UNSET:
+        hod_name = _hod_names({u.employee_id}).get(u.employee_id)
 
     emp = u.employee
     pending = u.status == "pending"
@@ -860,6 +916,8 @@ def use_json(u, *, for_role: str = "hr", cfg=None, detail=_DETAIL_UNSET) -> dict
         "withdrawnBy": u.withdrawn_by,
         "withdrawnAt": _iso(u.withdrawn_at),
         "canWithdraw": can_withdraw,
+        # the employee's Department Head, who decides the first step (2026-12-02, additive; null: none assigned)
+        "hodName": hod_name,
         "approval": approval.progress(WORKFLOW, u, cfg),
         # the request's complete details, the same on every screen (2026-12-02); null when they could not be built
         "compDetail": _use_detail(u) if detail is _DETAIL_UNSET else detail,
@@ -910,7 +968,10 @@ def entitlement_json(ent: Entitlement, *, for_role: str = "hr") -> dict:
             "lapsed": number(ent.lapsed),
         },
         "windowOpen": ent.window_open,
-        "lapsesOn": last.isoformat() if last else None,
+        # the last day it can be requested (2026-12-02: the claim deadline, the 8th of the next month by default); the
+        # days it is placed on stay inside `month` (from .. to)
+        "lapsesOn": ent.deadline.isoformat() if ent.deadline else None,
+        "claimBy": ent.deadline.isoformat() if ent.deadline else None,
         "canPlace": ent.can_place,
         "placeMessage": ent.place_message,
         "portions": [{"key": p, "label": PORTION_LABEL[p], "days": number(PORTION_DAYS[p])} for p in PORTIONS],

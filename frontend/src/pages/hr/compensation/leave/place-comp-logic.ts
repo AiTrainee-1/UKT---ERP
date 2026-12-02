@@ -76,6 +76,45 @@ export function capOf(source: Pick<PlacementSource, "left" | "creditFixed" | "ca
 export const creditOf = (source: Pick<PlacementSource, "total" | "creditFixed">, credit: number): number =>
   source.creditFixed ? round2(source.total) : round2(credit);
 
+// ── a system value placed whole (2026-12-02) ─────────────────────────────────
+
+/** A worked Sunday / holiday from 1 Oct 2026: its value is the system's and is placed WHOLE on one day. */
+export const isWholeValue = (source: Pick<PlacementSource, "wholeValue"> | null | undefined): boolean =>
+  source?.wholeValue === true;
+
+/** Can this day take the whole `value` (its amounts list it)? */
+export const takesWhole = (day: Pick<PlacementDay, "amounts">, value: number): boolean =>
+  value > EPS && (day.amounts ?? []).some((a) => Math.abs(a - value) < EPS);
+
+/** Why the day cannot take the whole value: the server's reason, else that it takes less. */
+export function wholeProblem(day: Pick<PlacementDay, "amounts" | "reason" | "label">, value: number): string | null {
+  if (takesWhole(day, value)) return null;
+  const amounts = day.amounts ?? [];
+  if (amounts.length > 0) {
+    return `This day can take at most ${shiftWord(Math.max(...amounts))}: the ${shiftWord(value)} is placed whole on one day.`;
+  }
+  return day.reason ?? `${day.label || "This day"}: it cannot be chosen.`;
+}
+
+/**
+ * The rule of when (owner 2026-12-02), for the dialog's description: compensation earned in a month is used on a day of
+ * that month and requested by the claim deadline (the 8th of the next month); what is not requested by then expires. With
+ * the source's own dates when the server sends them.
+ */
+export function validityText(
+  source: Pick<PlacementSource, "claimBy" | "expiresOn" | "usableFrom" | "usableUntil"> | null | undefined,
+): string {
+  const by = source?.claimBy ?? source?.expiresOn ?? null;
+  if (by) {
+    const days =
+      source?.usableFrom && source?.usableUntil
+        ? `a working day from ${dayText(source.usableFrom)} to ${dayText(source.usableUntil)}`
+        : "a working day of the month it was earned in";
+    return `Choose ${days}. Request it by ${dayText(by)}: what is not requested by then expires.`;
+  }
+  return "Compensation is used on a working day of the month it was earned in, and requested by the 8th of the next month; what is not requested by then expires from the 9th.";
+}
+
 // ── the days ──────────────────────────────────────────────────────────────────
 
 /** The amounts a day can take within `cap` (the server already keeps them within what the source has left). */

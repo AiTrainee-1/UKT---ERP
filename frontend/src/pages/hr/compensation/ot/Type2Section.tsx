@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Link } from "wouter";
-import { CalendarPlus, CheckCheck, History, Hourglass, Loader2, Send, XCircle } from "lucide-react";
+import { CalendarPlus, CheckCheck, History, Hourglass, Loader2, XCircle } from "lucide-react";
 import { EmptyNote, SectionCard } from "@/components/payroll/kit/parts";
 import { FilterSelect } from "@/components/payroll/panels/issues/panel-kit";
 import {
@@ -35,7 +35,6 @@ import { AssignDialog } from "./AssignDialog";
 import { OtAssignDialog } from "./OtAssignDialog";
 import { canPlaceShiftRow, rowAssignBlock, targetOfRow, type OtAssignTarget } from "./ot-assign-logic";
 import { claimByLabel } from "../expiry-text";
-import { ClaimDialog } from "./ClaimDialog";
 import { ClaimCell, LastPunch } from "./parts";
 import {
   HISTORY_STATUSES,
@@ -60,9 +59,10 @@ import { ShiftRules } from "./RulesExplain";
 /**
  * Type 2: shift-based compensation (0.25 / 0.50 / 0.75 / 1 shift) for staff who worked well past their shift end. It is NOT
  * automatic. From the claims date the credit is worked out in quarters of the employee's own working shift (rounded down, at
- * most 1.00); the employee (in the apps) or HR (here, "Claim for employee") claims it, the employee's Department Head
- * approves, and the shifts go to the compensation balance. HR may instead pay a record while Payment is on; a record is
- * either paid or credited, never both, so a claimed record cannot be ticked. Records before the claims date keep the old
+ * most 1.00); the employee (in the apps) picks the day, or HR uses Choose date here (2026-12-02: never without a date), and
+ * the employee's Department Head, then HR, approve it; the day off is then applied on the chosen day. HR may instead pay a
+ * record while Payment is on; a record is either paid or given as a day off, never both, so a claimed record cannot be
+ * ticked. Records before the claims date keep the old
  * way: HR assigns them (Relaxation or Payment) or rejects them. Three nested subtabs show one thing each: the records
  * waiting, what was already decided, and how the credit is worked out. The ticked rows live here, so they stay ticked
  * while HR looks at another one.
@@ -81,7 +81,6 @@ export function Type2Section({
   historyStatus,
   onHistoryStatus,
   claimsFrom,
-  claimPause,
   pauseFor,
 }: {
   /** The nested subtab shown. */
@@ -113,8 +112,8 @@ export function Type2Section({
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [assigning, setAssigning] = useState(false);
   const [rejecting, setRejecting] = useState(false);
-  const [claiming, setClaiming] = useState<OvertimeRow[] | null>(null);
-  // "Choose date" (2026-11-30): the record's whole shift value placed on a day HR picks, applied at once (HR approves)
+  // "Choose date" (2026-11-30): the record's whole shift value placed on a day HR picks, sent to the Department Head, then
+  // HR (owner 2026-12-02: never applied at once)
   const [placing, setPlacing] = useState<OtAssignTarget | null>(null);
   // "Assign compensation": an employee first, then one of their items, then the day
   const [picking, setPicking] = useState(false);
@@ -124,8 +123,6 @@ export function Type2Section({
   // a claimed record (waiting for the HOD, or credited) cannot be paid, assigned or rejected, so it cannot be ticked
   const selectable = useMemo(() => waiting.filter((r) => !type2Lock(r)), [waiting]);
   const chosen = useMemo(() => selectable.filter((r) => selected.has(rowKey(r))), [selectable, selected]);
-  const chosenClaimable = useMemo(() => chosen.filter(canClaim), [chosen]);
-  const anyClaimable = useMemo(() => waiting.some(canClaim), [waiting]);
   const anyClaimFlow = useMemo(() => waiting.some((r) => inClaimFlow(r, claimsFrom)), [waiting, claimsFrom]);
   // Payment only for a record under the claim workflow (it is credited by a claim instead of Relaxation)
   const chosenModes = useMemo(() => assignModesFor(modes, chosen, claimsFrom), [modes, chosen, claimsFrom]);
@@ -147,17 +144,12 @@ export function Type2Section({
       return next;
     });
   const toggleAll = () => setSelected(allOn ? new Set() : new Set(selectable.map(rowKey)));
-  const afterClaim = (keys: string[]) =>
-    setSelected((set) => {
-      const next = new Set(set);
-      for (const key of keys) next.delete(key);
-      return next;
-    });
-
+  // what was decided at once (Payment) and what was sent for approval (Relaxation, 2026-12-02) leave the selection
   const afterAssign = (result: OvertimeAssignResult) =>
     setSelected((set) => {
       const next = new Set(set);
-      for (const r of result.results) next.delete(rowKey(r));
+      for (const r of result.results ?? []) next.delete(rowKey(r));
+      for (const r of result.sentClaims ?? []) next.delete(rowKey(r));
       return next;
     });
 
@@ -190,11 +182,6 @@ export function Type2Section({
     (payOnly
       ? "Assign the selected records as Payment (OT pay in that month's payroll)"
       : "Assign the selected records as Relaxation or Payment");
-  const claimTitle =
-    claimPause?.reason ??
-    (chosen.length > 0 && chosenClaimable.length === 0
-      ? "None of the ticked records can be claimed"
-      : "Send claims for the ticked records to the employees' Department Heads");
   return (
     <>
       {view === "waiting" && (
@@ -204,8 +191,8 @@ export function Type2Section({
           title="Type 2 · Waiting for a claim or HR"
           description={
             claimsFrom
-              ? `For staff who worked past their shift end. From ${dateShort(claimsFrom)}, with the quarters rule on, a day is Type 2 once its overtime reaches a quarter of the employee's own shift and the credit is counted in quarters (less is Type 1's allowance); the employee or HR claims it and the Department Head approves it into the balance, or HR pays it. Earlier days, and days with the quarters rule off, need more than the Type 2 threshold and are assigned by HR as before.`
-              : "For staff who worked past their shift end: a quarter of the employee's own shift with the quarters rule on, more than the Type 2 threshold with it off. The employee or HR claims it and the Department Head approves it into the balance, or HR assigns it (Relaxation or Payment), or rejects it."
+              ? `For staff who worked past their shift end. From ${dateShort(claimsFrom)}, with the quarters rule on, a day is Type 2 once its overtime reaches a quarter of the employee's own shift and the credit is counted in quarters (less is Type 1's allowance); the employee or HR claims it (or HR chooses the date) and the Department Head, then HR, approve it, or HR pays it. Earlier days, and days with the quarters rule off, need more than the Type 2 threshold and are assigned by HR as before (Relaxation is sent to the Department Head, then HR).`
+              : "For staff who worked past their shift end: a quarter of the employee's own shift with the quarters rule on, more than the Type 2 threshold with it off. The employee or HR claims it and the Department Head, then HR, approve it, or HR assigns it (Relaxation, sent to the Department Head, then HR; or Payment), or rejects it."
           }
           actions={
             <Button
@@ -216,7 +203,7 @@ export function Type2Section({
               title={
                 bothPaused
                   ? shiftAssignPause?.reason
-                  : "Pick an employee, then a shift value or an allowance, then the day: it applies at once"
+                  : "Pick an employee, then a shift value or an allowance, then the day: an allowance applies at once, a shift value is sent to the Department Head, then HR"
               }
               onClick={() => setPicking(true)}
               data-testid="ot2-assign-comp"
@@ -232,28 +219,15 @@ export function Type2Section({
             <div className="flex flex-wrap items-center justify-between gap-2 px-5">
               <p className="text-xs text-muted-foreground">
                 {waitingTotal === 1 ? "1 candidate" : `${waitingTotal} candidates`} this month. Tick the ones to decide,
-                then {anyClaimable ? "Claim for employee, " : ""}
-                {payOnly ? "Pay" : "Assign"} or Reject.
-                {anyClaimFlow ? " A claimed record waits for its Department Head." : ""}
+                then {payOnly ? "Pay" : "Assign"} or Reject.
+                {anyClaimFlow
+                  ? " To give a day off for an employee, use Choose date on the row: it is sent to the Department Head, then HR. A claimed record waits for its Department Head, then HR."
+                  : ""}
               </p>
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs text-muted-foreground" data-testid="ot2-selected">
                   {chosen.length} selected
                 </span>
-                {anyClaimable && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={!!claimPause || chosenClaimable.length === 0}
-                    title={claimTitle}
-                    onClick={() => setClaiming(chosenClaimable)}
-                    data-testid="ot2-claim"
-                  >
-                    <Send size={13} className="mr-1.5" />
-                    Claim for employee{chosenClaimable.length > 0 ? ` (${chosenClaimable.length})` : ""}
-                  </Button>
-                )}
                 {mayDecide && (
                   <>
                     <Button
@@ -405,22 +379,10 @@ export function Type2Section({
                             )}
                           </TableCell>
                           <TableCell className={cn("text-right", LAST)} data-testid={`ot2-actions-${id}`}>
-                            {(can || canPlace) && (
+                            {/* a dateless Type 2 claim is no longer raised (2026-12-02): Choose date sends the day for
+                                approval (the Department Head, then HR) */}
+                            {canPlace && (
                               <RowActions>
-                                {can && (
-                                  <RowAction
-                                    label="Claim for employee"
-                                    icon={<Send size={15} aria-hidden />}
-                                    color="violet"
-                                    disabled={!!claimPause}
-                                    aria={
-                                      claimPause?.reason ??
-                                      `Claim for employee: send a claim for this OT of ${row.employeeName} to the Department Head`
-                                    }
-                                    onClick={() => setClaiming([row])}
-                                    testId={`ot2-claim-${id}`}
-                                  />
-                                )}
                                 {canPlace && (
                                   <RowAction
                                     label="Choose date"
@@ -429,7 +391,7 @@ export function Type2Section({
                                     disabled={!!placeBlock}
                                     aria={
                                       placeBlock ??
-                                      `Choose date: give ${row.employeeName} this shift compensation (${creditText(row)}) on a day you pick. It applies at once.`
+                                      `Choose date: give ${row.employeeName} this shift compensation (${creditText(row)}) on a day you pick. It is sent to the Department Head, then HR.`
                                     }
                                     onClick={() => setPlacing(targetOfRow(row))}
                                     testId={`ot2-place-${id}`}
@@ -580,8 +542,9 @@ export function Type2Section({
               2 credit.
             </li>
             <li>
-              <strong>Claimed and approved.</strong> The employee (in the app) or HR (Claim for employee) claims it; the
-              Department Head approves; the shifts are added to the compensation balance, to use on another day.
+              <strong>Placed on a chosen day and approved.</strong> The employee picks the day in the app, or HR uses
+              Choose date here; the Department Head, then HR, approve it; the day off is applied to the attendance on
+              that day. It is used in the month it was earned and requested by the 8th of the next month.
             </li>
             <li>
               <strong>Or paid.</strong> While Payment is on, HR may pay a record instead (shifts × the daily rate in
@@ -607,14 +570,6 @@ export function Type2Section({
 
       <OtAssignDialog target={placing} pause={shiftAssignPause} onClose={() => setPlacing(null)} />
       <AssignCompensationDialog open={picking} onOpenChange={setPicking} defaultType="shift" pauseFor={pauseFor} />
-
-      <ClaimDialog
-        open={claiming !== null}
-        onOpenChange={(open) => !open && setClaiming(null)}
-        kind="ot_shift"
-        rows={claiming ?? []}
-        onClaimed={afterClaim}
-      />
 
       <AlertDialog open={rejecting} onOpenChange={(open) => !reject.isPending && setRejecting(open)}>
         <AlertDialogContent data-testid="reject-dialog">

@@ -22,7 +22,7 @@ import {
 import EmployeeAvatar from "@/components/EmployeeAvatar";
 import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/ui/status-badge";
-import { WaitingChip, ApprovalTrailLine } from "@/components/ApprovalTrail";
+import { WaitingChip } from "@/components/ApprovalTrail";
 import { explainsWaiting } from "@/lib/approval-workflow";
 import { cn } from "@/lib/utils";
 import {
@@ -37,12 +37,12 @@ import {
   roleText,
   statusChip,
   submittedText,
-  waitingDays,
   type HubItem,
   type HubKind,
   type KindKey,
 } from "./logic";
 import { reminderOf, reminderText } from "./reminders";
+import { statusLine, timelineOf, type StatusLineTone } from "./timeline";
 
 type IconType = ComponentType<{ size?: number; className?: string }>;
 
@@ -203,7 +203,6 @@ const CHIP_TEXT = "text-[11px] sm:text-[10px]";
  *  lines under them flow on as few lines as fit, instead of one line each. */
 export function StatusCell({ item, now, inline }: { item: HubItem; now: Date; inline?: boolean }) {
   const chip = statusChip(item);
-  const days = waitingDays(item, now);
   return (
     <div className={inline ? "flex flex-wrap items-center gap-x-2 gap-y-1" : "space-y-1"}>
       <div className="flex flex-wrap items-center gap-1.5">
@@ -214,9 +213,42 @@ export function StatusCell({ item, now, inline }: { item: HubItem; now: Date; in
           <WaitingChip approval={item.approval} className={CHIP_TEXT} />
         )}
       </div>
-      <ApprovalTrailLine approval={item.approval} />
-      {days >= 3 && <p className="text-[11px] font-semibold text-amber-600">Waiting {days} days</p>}
+      <StatusLineView item={item} now={now} className={inline ? "basis-full" : undefined} />
       <ReminderLine item={item} />
+    </div>
+  );
+}
+
+const LINE_LEAD: Record<StatusLineTone, string> = {
+  waiting: "text-amber-700",
+  overdue: "text-amber-700",
+  approved: "text-emerald-700",
+  rejected: "text-rose-700",
+  closed: "text-slate-600",
+};
+
+/** One status line, the same for every kind of request (owner brief 2026-12-02, requests/timeline.ts): "Waiting for the
+ *  Department Head Suresh · 3 days" (the wait amber once it is overdue), "Approved · HOD 2 Dec 10:05 am · HR 2 Dec 11:24
+ *  am", "Rejected by HR · 2 Dec 11:24 am" with the remark; under a waiting one, the steps already done. */
+export function StatusLineView({ item, now, className }: { item: HubItem; now: Date; className?: string }) {
+  const line = statusLine(timelineOf(item, now), now);
+  return (
+    <div className={cn("min-w-0 space-y-0.5", className)} data-testid={`status-line-${item.key}`} data-tone={line.tone}>
+      <p className="break-words text-[11px] leading-snug text-slate-600">
+        <span className={cn("font-semibold", LINE_LEAD[line.tone])}>{line.lead}</span>
+        {line.parts.map((p, i) => (
+          <span key={i} className={cn("whitespace-nowrap", p.warn && "font-semibold text-amber-600")}>
+            {" · "}
+            {p.text}
+          </span>
+        ))}
+      </p>
+      {line.progress && <p className="text-[11px] leading-snug text-slate-400">{line.progress}</p>}
+      {line.remark && (
+        <p className="line-clamp-2 break-words text-[11px] italic leading-snug text-slate-500" title={line.remark}>
+          “{line.remark}”
+        </p>
+      )}
     </div>
   );
 }

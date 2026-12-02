@@ -287,13 +287,18 @@ def _ot_dict(
         "appliesOn": info.get("appliesOn"),
         "shiftMinutes": info.get("shiftMinutes"),
         "claimProblem": info.get("claimProblem"),
+        # 2026-12-02: "choose_date" for a Type 2 record under the chosen-date rules: never "Claim for employee" (a
+        # dateless credit), only Choose date (POST compensation/ot/assign: the Department Head, then HR); null otherwise
+        "claimIn": info.get("claimIn"),
         # OT claims on a chosen date (2026-11-30, ot_claims.py), additive. claimStatus: Type 1 available | pending | used |
         # auto | not_compensated; Type 2 available | pending_hod | pending_hr | placed | credited | paid | assigned |
         # not_compensated; null for a row that is not such an item (a Type 2 record before the cut, a legacy record).
         # useDate: the day it is placed on (Type 1 used / pending; a legacy approved allowance: its next working day);
         # claimId: the open claim; stage: hod | hr while it waits; canAssignDate: HR can assign it on a date now
-        # (POST compensation/ot/assign, applies at once).
+        # (POST compensation/ot/assign). assignMode (2026-12-02): "apply" (Type 1: HR's assignment applies at once) |
+        # "send" (Type 2, and every relaxation: sent to the Department Head, then HR; applied only after both approve).
         "claimStatus": info.get("claimStatus"),
+        "assignMode": "apply" if is_allowance else "send",
         "claimStatusLabel": info.get("claimStatusLabel"),
         "useDate": info.get("useDate"),
         "claimId": info.get("claimId"),
@@ -408,7 +413,16 @@ def _ot_claim_info(records, config, today=None, settings=None) -> dict:
             and r.date <= today
             and expiry_rules.request_open(r.date, today, ot_claims.rule_kind(r.ot_type))
         )
+        # 2026-12-02: a Type 2 record under the chosen-date rules is never claimed as a dateless credit ("Claim for
+        # employee"): it is placed on a chosen day (Choose date -> POST compensation/ot/assign), the Department Head then
+        # HR. claimIn says where; claimProblem carries the sentence (compensation_claims.ot_shift_moved_text)
+        chosen_date = r.ot_type == OvertimeRecord.OT_TYPE_SHIFT and ot_claims.is_v2_shift(r, config)
+        moved = claimable and chosen_date
+        if moved:
+            claimable = False
         problem = ctx.hod_problem(r.employee) if claimable else None  # one look-up per employee (cached)
+        if moved:
+            problem = claims_mod.ot_shift_moved_text(r.date, for_employee=False)
         # the Type 2 value as ot_claims.shift_value (compensation_claims.ot_credit) works it out, from what is read here
         t2_value = None
         if r.ot_type == OvertimeRecord.OT_TYPE_SHIFT:
@@ -449,6 +463,7 @@ def _ot_claim_info(records, config, today=None, settings=None) -> dict:
             "claimRules": claim_rules,
             "claimable": claimable and not problem,
             "claimProblem": problem,
+            "claimIn": "choose_date" if chosen_date else None,
             "claim": claim,
             "creditShifts": credit,
             # Type 2: which rule the credit follows: "quarters" (creditShifts; null there = below a quarter) or "ladder"
@@ -635,14 +650,25 @@ def _assign_one(
     settings=None,
     config=None,
 ) -> dict:
-    """Assign ONE Type 2 record of employee `emp_id`. Returns {"ok": True, "record": rec} or {"ok": False, "reason":
-    sentence} (+ "code": CLAIM_CONFLICT when the record has a pending / approved claim). `settings` (the PayrollSettings
-    the request already loaded) is handed to the day check and the day re-computation so neither reads it again per
-    record. A record on/after CompensationConfig.claims_from may only be PAID (its credit is the employee's claim)."""
+    """Assign ONE Type 2 record of employee `emp_id`. Returns {"ok": True, "record": rec} (pay: decided at once),
+    {"ok": True, "sent": True, "claim": claim} (relaxation: SENT for approval) or {"ok": False, "reason": sentence} (+
+    "code": CLAIM_CONFLICT when the record has a pending / approved claim, or the ClaimError's code). `settings` (the
+    PayrollSettings the request already loaded) is handed to the day check and the day re-computation so neither reads it
+    again per record. A record on/after CompensationConfig.claims_from may only be PAID (its credit is the employee's
+    claim).
+
+    Relaxation (owner 2026-12-02: Type 2 shift compensation needs the Department Head AND HR, whoever submits it) is never
+    applied here any more: a record under the chosen-date rules (ot_claims.is_v2_shift) is sent through
+    ot_claims.create_claim (its whole value on the claim date, the calendar's day rules), an older one through
+    ot_claims.create_relaxation_claim (the shifts HR chose, at most the record's credit, after this function's own date
+    and day rules). Either way a pending ot_shift claim with hr_step: the Department Head first, then HR; only that final
+    approval credits, debits and relaxes the day. The record stays "detected" until then."""
 
     from django.utils import timezone
 
-    from .compensation_apply import RelaxationRefused, apply_relaxation, check_relaxation_day
+    from . import compensation_claims as claims_mod
+    from . import ot_claims
+    from .compensation_apply import RelaxationRefused, check_relaxation_day
 
     try:
         ot_date = date_type.fromisoformat(str(item.get("date")))
@@ -697,6 +723,7 @@ def _assign_one(
                     "on is credited through the employee's claim (the Department Head approves it); HR can only pay it."
                 ),
             }
+        v2_relaxation = mode == OvertimeRecord.TYPE_RELAXATION and ot_claims.is_v2_shift(rec, config)
 
         # under the quarters rule the credit IS the quarters credit (compensation_claims.ot_credit): below a quarter the
         # day is not Type 2, so there is nothing to pay; never the detection's old ladder suggestion (verification
@@ -742,25 +769,67 @@ def _assign_one(
         if mode == OvertimeRecord.TYPE_RELAXATION:
             if claim_date is None:
                 return {"ok": False, "reason": f"{who}: choose the date the relaxation (day off) is granted for."}
-            rules_x = _expiry_rules(config)
-            if rules_x.is_expired(ot_date, ist_today(), "otShift"):
-                return {"ok": False, "code": "expired", "reason": f"{who}: {rules_x.expired_text(ot_date, 'otShift', 'this overtime')}"}
-            try:
-                check_relaxation_day(rec.employee, claim_date, shifts, settings=settings)
-            except RelaxationRefused as exc:
-                return {"ok": False, "reason": f"{who}: {exc}"}
+            if v2_relaxation:
+                # under the chosen-date rules the value is placed WHOLE (ot_claims.shift_value): a different amount is
+                # refused, never silently changed; ot_claims.create_claim checks the day and the window (below, after
+                # this block: it takes the same locks itself)
+                value = ot_claims.shift_value(rec)
+                if Decimal(shifts) != value:
+                    return {
+                        "ok": False,
+                        "code": "whole_value",
+                        "reason": (
+                            f"{who}: the overtime's {value:.2f} shift is placed whole on one day, so "
+                            f"{Decimal(shifts):.2f} cannot be given."
+                        ),
+                    }
+            else:
+                rules_x = _expiry_rules(config)
+                if rules_x.is_expired(ot_date, ist_today(), "otShift"):
+                    return {"ok": False, "code": "expired", "reason": f"{who}: {rules_x.expired_text(ot_date, 'otShift', 'this overtime')}"}
+                try:
+                    check_relaxation_day(rec.employee, claim_date, shifts, settings=settings)
+                except RelaxationRefused as exc:
+                    return {"ok": False, "reason": f"{who}: {exc}"}
+                # never applied at once (owner 2026-12-02): SENT to the Department Head, then HR, under these locks
+                try:
+                    claim = ot_claims.create_relaxation_claim(
+                        employee=rec.employee,
+                        record=rec,
+                        use_date=claim_date,
+                        shifts=Decimal(shifts),
+                        raised_by_name=actor,
+                        request=request,
+                    )
+                except claims_mod.ClaimError as exc:
+                    return {"ok": False, "code": exc.code, "reason": f"{who}: {exc.message}"}
+                return {"ok": True, "sent": True, "claim": claim}
 
-        rec.status = OvertimeRecord.STATUS_ANNOUNCED
-        rec.compensation_type = mode
-        rec.shifts = shifts
-        rec.claim_date = claim_date
-        rec.announced_by = actor
-        rec.announced_at = timezone.now()
-        rec.save()
-        if mode == OvertimeRecord.TYPE_RELAXATION:
-            apply_relaxation(
-                rec.employee, claim_date, shifts, f"the overtime of {ot_date.strftime('%d %b %Y')}", settings=settings
+        if not v2_relaxation:
+            # pay: decided at once (paid in the month's salary, never a day off)
+            rec.status = OvertimeRecord.STATUS_ANNOUNCED
+            rec.compensation_type = mode
+            rec.shifts = shifts
+            rec.claim_date = claim_date
+            rec.announced_by = actor
+            rec.announced_at = timezone.now()
+            rec.save()
+    if v2_relaxation:
+        # never applied at once (owner 2026-12-02): SENT to the Department Head, then HR, exactly as POST ot/assign with a
+        # source does (ot_claims.create_claim takes the employee and record locks itself)
+        try:
+            claim = ot_claims.create_claim(
+                employee=rec.employee,
+                source=f"{ot_claims.SOURCE_OVERTIME}:{rec.pk}",
+                use_date=claim_date,
+                raised_by_role="hr",
+                raised_by_name=actor,
+                request=request,
+                assign=True,
             )
+        except claims_mod.ClaimError as exc:
+            return {"ok": False, "code": exc.code, "reason": f"{who}: {exc.message}"}
+        return {"ok": True, "sent": True, "claim": claim}
     log_action(
         request, "assign", "compensation", record_id=rec.id,
         description=(
@@ -788,17 +857,27 @@ def overtime_assign(request: Request) -> Response:
     Per record: `shifts` (0.25 | 0.50 | 0.75 | 1; default = the suggested shifts), `claimDate` (the date it is granted:
     any date in the SAME MONTH as the overtime, past or future; REQUIRED for relaxation, optional for pay). A request-level
     problem is a 400; a record that cannot be assigned is reported in `skipped` (with the reason) and the rest still
-    are. If nothing could be assigned the answer is a 400 carrying the first reason. Relaxation is applied to the claim
-    date straight away (see compensation_apply.py); pay is picked up by the month's payroll. One assignment per record.
-    At most MAX_ASSIGN_RECORDS records per request (each relaxation re-computes the day it is granted on)."""
+    are. If nothing could be assigned or sent the answer is a 400 carrying the first reason (409 / 403 with its `code`
+    when every record was refused for the same claim_conflict / already_claimed / no_hod / switched_off reason). Pay is
+    decided at once and picked up by the month's payroll. A relaxation is NEVER applied here (owner 2026-12-02: Type 2
+    shift compensation needs the Department Head AND HR): it is SENT as a pending claim placing the shifts on the claim
+    date (_assign_one), applied to the attendance only when the Department Head and then HR approve it. One assignment
+    per record. At most MAX_ASSIGN_RECORDS records per request.
+
+    -> {assigned (records decided at once: pay), results (those records), skipped [{employeeId, date, reason, code?}],
+        sent (relaxations sent), sentClaims [{employeeId, date, claimId, useDate, shifts, message, applied false,
+        sent true, stage "hod", hodName, approvalPath "Department Head, then HR", claim}], message (one sentence when a
+        relaxation was sent, else null)} - sent / sentClaims / message additive (2026-12-02).
+
+    A body with `source` (no `records`) is the chosen-date assignment: ot_claims_views.hr_ot_assign."""
     # deciding detected overtime is a right of its own: Account Management -> Approvals -> "OT shift
     # compensation" (on top of Compensation Edit; an account that never set it keeps "edit = may")
     if refused := hr_access.approval_refusal(request, "compensation_ot"):
         return refused
     data = request.data if isinstance(request.data, dict) else {}
     if data.get("source") not in (None, "") and "records" not in data:
-        # OT claims v2 (2026-11-30): {employeeId, source, useDate, reason?} assigns a Type 1 allowance / a Type 2 shift
-        # value on a chosen date, applied at once (ot_claims_views.hr_ot_assign)
+        # OT claims v2 (2026-11-30): {employeeId, source, useDate, reason?} assigns a Type 1 allowance (applied at once) /
+        # sends a Type 2 shift value (the Department Head, then HR: 2026-12-02) on a chosen date (ot_claims_views.hr_ot_assign)
         from .ot_claims_views import hr_ot_assign
 
         return hr_ot_assign(request, data)
@@ -825,7 +904,7 @@ def overtime_assign(request: Request) -> Response:
     allowed = set(scope_to_branch(Employee.objects, request).values_list("id", flat=True))
     actor = get_hr_display_name(request)
     settings = PayrollSettings.get()
-    assigned, skipped = [], []
+    assigned, skipped, sent = [], [], []
     for item in items:
         emp_id = _int_or_none(item.get("employeeId")) if isinstance(item, dict) else None
         if emp_id is None or emp_id not in allowed:
@@ -838,21 +917,62 @@ def overtime_assign(request: Request) -> Response:
         result = _assign_one(
             request, emp_id, item, mode, data.get("shifts"), data.get("claimDate"), actor, settings, config
         )
-        if result["ok"]:
+        if result["ok"] and result.get("sent"):
+            sent.append((item, result["claim"]))
+        elif result["ok"]:
             assigned.append(result["record"])
         else:
             skipped.append({
                 "employeeId": item.get("employeeId"), "date": item.get("date"), "reason": result["reason"],
                 **({"code": result["code"]} if result.get("code") else {}),
             })
-    if not assigned:
-        # every record has a pending / approved claim: a conflict, not a bad request
-        conflict = all(item.get("code") == CLAIM_CONFLICT for item in skipped)
-        body = {"error": skipped[0]["reason"], "assigned": 0, "skipped": skipped}
-        if conflict:
-            body["code"] = CLAIM_CONFLICT
-        return Response(body, status=409 if conflict else 400)
-    return Response({"assigned": len(assigned), "results": [_ot_dict(r) for r in assigned], "skipped": skipped})
+    if not assigned and not sent:
+        # every record has a pending / approved claim: a conflict, not a bad request (one refusal shared by every record
+        # keeps its own code and status: no Department Head 409, the workflow switched off 403)
+        codes = {item.get("code") for item in skipped}
+        body = {"error": skipped[0]["reason"], "assigned": 0, "sent": 0, "sentClaims": [], "skipped": skipped}
+        code = codes.pop() if len(codes) == 1 else None
+        if code:
+            body["code"] = code
+        status = {CLAIM_CONFLICT: 409, "already_claimed": 409, "no_hod": 409, "switched_off": 403}.get(code, 400)
+        return Response(body, status=status)
+    # 2026-12-02 (additive): a relaxation is SENT (the Department Head, then HR), never applied here; `assigned` counts
+    # what was decided at once (pay) and `results` lists those records; `sent` / `sentClaims` the relaxations sent
+    sent_claims = []
+    if sent:
+        from . import compensation_claims as claims_mod
+        from . import ot_claims
+
+        fresh = {c.pk: c for c in claims_mod.claim_queryset().filter(pk__in=[c.pk for _i, c in sent])}
+        for item, claim in sent:
+            row = fresh.get(claim.pk, claim)
+            sent_claims.append({
+                "employeeId": claim.employee_id,
+                "date": claim.work_date.isoformat(),
+                "claimId": claim.pk,
+                "useDate": claim.use_date.isoformat() if claim.use_date else None,
+                "shifts": float(claim.use_shifts or claim.shifts or 0),
+                "message": ot_claims.created_message(claim, assign=True),
+                **ot_claims.sent_json(claim),
+                "claim": claims_mod.claims_json([row], for_role="hr")[0],
+            })
+    message = None
+    if len(sent_claims) == 1 and not assigned:
+        message = sent_claims[0]["message"]
+    elif sent_claims:
+        message = (
+            f"{len(sent_claims)} relaxation{'s' if len(sent_claims) != 1 else ''} sent to the Department Head for "
+            "approval, then HR: nothing is given until both approve."
+            + (f" {len(assigned)} paid." if assigned else "")
+        )
+    return Response({
+        "assigned": len(assigned),
+        "results": [_ot_dict(r) for r in assigned],
+        "skipped": skipped,
+        "sent": len(sent_claims),
+        "sentClaims": sent_claims,
+        "message": message,
+    })
 
 
 @api_view(["POST"])
@@ -871,7 +991,12 @@ def overtime_announce(request: Request) -> Response:
     Goes through the same gates as the new assign: only the caller's own branch and only staff; a Type 2 record also needs
     Type 2 (and the chosen mode) switched on in Settings > Compensation, exactly as assign does (a record from before the
     overhaul keeps its old meaning and needs none of them). Each record is decided under a row lock and re-checked as still
-    "detected" after it, so a double submit or two HR users can never credit it twice or overwrite an assignment."""
+    "detected" after it, so a double submit or two HR users can never credit it twice or overwrite an assignment.
+
+    Owner 2026-12-02: a Type 2 record is never given as RELAXATION here (that credit needed neither the Department Head
+    nor HR): it is skipped and listed in the additive `skipped` [{employeeId, date, code "approval_required", reason}]; a
+    relaxation is sent with POST compensation/ot/assign (the Department Head, then HR). Pay and the legacy records are
+    unchanged."""
     from django.utils import timezone
 
     # deciding detected overtime is a right of its own: Account Management -> Approvals -> "OT shift
@@ -893,6 +1018,7 @@ def overtime_announce(request: Request) -> Response:
     allowed = set(scope_to_branch(Employee.objects.filter(employment_type="staff"), request).values_list("id", flat=True))
     actor = get_hr_display_name(request)
     announced = []
+    skipped = []
     for item in items:
         emp_id = _int_or_none(item.get("employeeId")) if isinstance(item, dict) else None
         ot_date = parse_date(item.get("date")) if isinstance(item, dict) else None
@@ -914,6 +1040,19 @@ def overtime_announce(request: Request) -> Response:
                 continue  # the employee claimed it: one OT day is paid or credited, never both
             if comp_type == OvertimeRecord.TYPE_RELAXATION and config.claims_apply_on(rec.date):
                 continue  # under the claim rules its credit is the employee's claim, never a direct HR credit
+            if rec.ot_type == OvertimeRecord.OT_TYPE_SHIFT and comp_type == OvertimeRecord.TYPE_RELAXATION:
+                # owner 2026-12-02: Type 2 shift compensation needs the Department Head AND HR: never a direct credit
+                skipped.append({
+                    "employeeId": emp_id,
+                    "date": ot_date.isoformat(),
+                    "code": "approval_required",
+                    "reason": (
+                        f"{rec.employee.employee_code} on {ot_date.strftime('%d %b %Y')}: OT shift compensation (Type 2) "
+                        "is given as a day off only after the Department Head and HR approve it: send it with Assign "
+                        "-> Relaxation (a date), or pay it."
+                    ),
+                })
+                continue
             if rec.ot_type == OvertimeRecord.OT_TYPE_SHIFT:
                 quarter_credit = _quarter_credit(rec, config)
                 shifts = quarter_credit if quarter_credit is not None else rec.suggested_shifts
@@ -953,7 +1092,7 @@ def overtime_announce(request: Request) -> Response:
         from . import compensation_notices
 
         compensation_notices.overtime_decided(rec, comp_type)
-    return Response({"announced": len(announced), "results": [_ot_dict(r) for r in announced]})
+    return Response({"announced": len(announced), "results": [_ot_dict(r) for r in announced], "skipped": skipped})
 
 
 @api_view(["POST"])

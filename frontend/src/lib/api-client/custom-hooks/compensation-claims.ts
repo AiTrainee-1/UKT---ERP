@@ -148,8 +148,10 @@ export type ClaimsSummary = {
 };
 
 export type ClaimsListParams = {
+  /** One kind, or several joined by commas ("holiday_work,use_balance"); nothing = every kind. */
   kind?: string;
-  /** pending | approved | rejected (nothing = every status) */
+  /** pending | approved | rejected | applied (pending or rejected: submitted and not given, 2026-12-02) (nothing = every
+   *  status) */
   status?: string;
   month?: number;
   year?: number;
@@ -265,11 +267,23 @@ export function summaryOf(value: unknown): ClaimsSummary {
 export const getCompensationClaimsQueryKey = (params: ClaimsListParams) =>
   ["/api/compensation/claims", params] as const;
 
-/** One page of the claims of every kind, with the counts by status and by kind. */
-export const useCompensationClaims = (params: ClaimsListParams, options: { enabled?: boolean } = {}) =>
+/**
+ * How often a list HR keeps open is read again (owner 2026-12-02: a claim made in the mobile app or the Employee Web App,
+ * or decided by the Department Head, shows up without a reload). Only while the tab is visible (TanStack Query pauses the
+ * interval in a hidden tab) and on top of the refetch when the window gets the focus back.
+ */
+export const LIVE_REFRESH_MS = 30_000;
+
+/** The query options of a list that keeps itself up to date (see LIVE_REFRESH_MS). */
+export const liveOptions = (live: boolean | undefined) =>
+  live ? { refetchInterval: LIVE_REFRESH_MS, refetchOnWindowFocus: true as const } : {};
+
+/** One page of the claims of every kind, with the counts by status and by kind. `live`: read again every 30 s. */
+export const useCompensationClaims = (params: ClaimsListParams, options: { enabled?: boolean; live?: boolean } = {}) =>
   useQuery<ClaimsListResponse>({
     queryKey: getCompensationClaimsQueryKey(params),
     enabled: options.enabled ?? true,
+    ...liveOptions(options.live),
     queryFn: async () => {
       const raw = obj(await customFetch<unknown>(query("/api/compensation/claims", { ...params })));
       const items = listOf(raw).map(normalizeClaim);
@@ -344,8 +358,10 @@ export type BalanceListRow = {
   used: number;
   /** Asked to use and still waiting for the Department Head. */
   pending: number;
-  /** What can still be asked for: earned - used - pending. */
+  /** What can still be asked for: earned - used - expired - pending. */
   available: number;
+  /** What expired unused (the nightly expiry's debits, 2026-12-02): never part of `used`. 0 on an older backend. */
+  expired: number;
   lastActivity: string | null;
 };
 
@@ -363,6 +379,8 @@ export type BalanceListSummary = {
   used: number;
   pending: number;
   available: number;
+  /** Every employee's expired shifts, when the server adds them up (null: it does not, the page then counts its rows). */
+  expired: number | null;
 };
 
 export type BalanceListResponse = {
@@ -382,6 +400,7 @@ export function normalizeBalanceRow(value: unknown): BalanceListRow {
     used: num(raw.used),
     pending: num(raw.pending),
     available,
+    expired: num(raw.expired),
     lastActivity: str(raw.lastActivity),
   };
 }
@@ -394,6 +413,7 @@ export function balanceSummaryOf(s: Raw): BalanceListSummary {
     used: num(s.used),
     pending: num(s.pending),
     available: num(s.available ?? s.balance),
+    expired: s.expired == null ? null : num(s.expired),
   };
 }
 
@@ -506,9 +526,10 @@ export function ledgerSummaryOf(s: Raw): LedgerSummary {
   };
 }
 
-export const useCompensationLedger = (params: LedgerParams) =>
+export const useCompensationLedger = (params: LedgerParams, options: { enabled?: boolean } = {}) =>
   useQuery<LedgerResponse>({
     queryKey: ["/api/compensation/ledger", params],
+    enabled: options.enabled ?? true,
     queryFn: async () => {
       const raw = obj(await customFetch<unknown>(query("/api/compensation/ledger", { ...params })));
       const items = listOf(raw).map(normalizeLedgerRow);
@@ -558,9 +579,10 @@ export type HolidayWorkMonthResponse = {
 
 export type HolidayWorkMonthParams = { month: number; year: number; departmentId?: number; branchId?: number };
 
-export const useHolidayWorkMonth = (params: HolidayWorkMonthParams) =>
+export const useHolidayWorkMonth = (params: HolidayWorkMonthParams, options: { live?: boolean } = {}) =>
   useQuery<HolidayWorkMonthResponse>({
     queryKey: ["/api/compensation/holiday-work/month", params],
+    ...liveOptions(options.live),
     queryFn: async () => {
       const raw = obj(await customFetch<unknown>(query("/api/compensation/holiday-work/month", { ...params })));
       const days = (Array.isArray(raw.days) ? raw.days : []).map((value): HolidayWorkMonthDay => {

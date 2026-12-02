@@ -670,7 +670,10 @@ def _holiday_work(ctx: Ctx):
     for entry in scoped(
         CompensationLedger.objects.filter(
             entry_type=CompensationLedger.ENTRY_DEBIT, date__gte=ctx.start, date__lte=ctx.end
-        ).select_related(*SELECT),
+        )
+        # an `expired` debit is no redemption: nothing was taken (comp_expiry; 2026-12-02 fix)
+        .exclude(source=CompensationLedger.SOURCE_EXPIRED)
+        .select_related(*SELECT),
         ctx,
     ).order_by("date", "employee__first_name", "id"):
         row = blank_row("holiday_work", entry.employee, entry.date)

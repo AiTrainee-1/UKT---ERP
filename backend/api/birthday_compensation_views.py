@@ -17,7 +17,9 @@ that never set it keeps "edit = approve")):
     GET    /api/compensation/birthday-compensation?employeeId=&year=   one employee's entitlement + eligible dates
                                                                        ("Choose date for employee")
     GET    /api/compensation/birthday-compensation/uses?status=&month=&year=&employeeId=&departmentId=&branchId=&q=
-           &raisedBy=&page=&pageSize=                                  the uses, newest first, with a summary
+           &raisedBy=&page=&pageSize=                                  the uses, newest first, with a summary;
+                                                                       status=applied (2026-12-02): every use not
+                                                                       approved (waiting, rejected, withdrawn)
     POST   /api/compensation/birthday-compensation/uses                {employeeId, useDate, portion, reason?} -> 201
     GET    /api/compensation/birthday-compensation/uses/<id>           one use
     DELETE /api/compensation/birthday-compensation/uses/<id>           withdraw a pending use HR raised -> 200
@@ -51,7 +53,8 @@ from .models import BirthdayCompensationUse, Employee
 PERMISSION_KEY = "compensation.leave.birthdays"
 DEFAULT_PAGE_SIZE = 50
 MAX_PAGE_SIZE = 200
-LIST_STATUSES = ("all", "pending", "waiting_hod", "waiting_hr", "approved", "rejected", "withdrawn")
+# "applied" (2026-12-02): every use that is not approved (waiting, rejected, withdrawn), the HRMS "Applied" tab
+LIST_STATUSES = ("all", "applied", "pending", "waiting_hod", "waiting_hr", "approved", "rejected", "withdrawn")
 
 
 def _bad(message: str, status: int = 400, code: str = "invalid") -> Response:
@@ -72,6 +75,17 @@ def _body(data, *names):
             if key in data and data[key] not in (None, ""):
                 return data[key]
     return None
+
+
+def _default_year(emp, today: dt.date) -> int:
+    """This year, except while LAST year's birthday (a December one) can still be requested: until its claim deadline in
+    January (2026-12-02: the 8th of the next month by default), when this year's is not open yet."""
+    last = rules.birthday_for(emp, today.year - 1)
+    if last is not None and today <= rules.claim_deadline(last):
+        this = rules.birthday_for(emp, today.year)
+        if this is None or this > today:
+            return today.year - 1
+    return today.year
 
 
 def _year(q, today: dt.date) -> tuple[int | None, Response | None]:
@@ -132,6 +146,8 @@ def employee_birthday_compensation(request: Request) -> Response:
         return error
     if emp.employment_type != "staff":
         return _not_staff(year)
+    if not request.query_params.get("year"):
+        year = _default_year(emp, today)
     birthday = rules.birthday_for(emp, year)
     ent = rules.entitlement(emp, birthday, today, for_employee=True, refresh=birthday is not None and birthday <= today)
     body = rules.entitlement_json(ent, for_role="employee")
@@ -314,6 +330,8 @@ def _list(request: Request) -> Response:
         rows = [u for u in rows if u.status == "pending" and rules.status_key(u) == "pending"]
     elif status == "waiting_hr":
         rows = [u for u in rows if rules.status_key(u) == "pending_hr"]
+    elif status == "applied":
+        rows = [u for u in rows if u.status != "approved"]
     elif status != "all":
         rows = [u for u in rows if u.status == status]
     page = parse_int(q.get("page")) or 1

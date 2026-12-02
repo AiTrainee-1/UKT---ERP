@@ -6,6 +6,7 @@ import type {
   BirthdayCompUse,
   BirthdayCompUseBrief,
 } from "@/lib/api-client/custom-hooks";
+import { dayText, momentText } from "@/components/compensation-detail/comp-detail";
 import type { KitTone } from "@/pages/hr/outpass-visitors/kit";
 import { dayMonth } from "../logic";
 
@@ -173,12 +174,133 @@ export const requestsLink = (id: number): string => `/hr/requests?kind=birthday_
 export const showsPlacement = (block: BirthdayCompBlock | null | undefined): block is BirthdayCompBlock =>
   !!block && (block.state === "available" || block.state === "placed" || block.state === "lapsed");
 
-/** "0.50 of 1.00 day placed", with what is left or what lapsed: the line under a row's outcome. */
+/**
+ * "0.50 of 1.00 day placed", with what is left (and its request deadline, the 8th of the next month since 2026-12-02: the
+ * days themselves stay in the birthday month) or what lapsed after it: the line under a row's outcome.
+ */
 export function placementSummary(block: BirthdayCompBlock): string {
   const placed = round2(block.held + block.used);
   const head = `${daysNumber(placed)} of ${daysWord(block.total)} placed`;
-  if (block.state === "lapsed") return `${head} · ${daysWord(block.lapsed)} lapsed on ${dayMonth(block.lapsesOn)}`;
-  if (block.state === "available")
-    return `${head} · ${daysWord(block.available)} to place by ${dayMonth(block.lapsesOn)}`;
+  const deadline = block.claimBy ?? block.lapsesOn;
+  if (block.state === "lapsed") return `${head} · ${daysWord(block.lapsed)} lapsed after ${dayMonth(deadline)}`;
+  if (block.state === "available") return `${head} · ${daysWord(block.available)} to place by ${dayMonth(deadline)}`;
   return head;
+}
+
+// ── the Applied / Redeemed tabs (owner 2026-12-02) ───────────────────────────────
+
+/** The part of compDetail these tabs read (a use without one keeps its own keys). */
+type UseDetail = {
+  submittedBy?: { name?: string | null; role?: string | null } | null;
+  submittedAt?: string | null;
+  remarks?: string | null;
+  trail?: { role?: string | null; name?: string | null; action?: string | null; at?: string | null }[];
+};
+
+const detailOf = (u: { compDetail?: unknown }): UseDetail =>
+  u.compDetail && typeof u.compDetail === "object" ? (u.compDetail as UseDetail) : {};
+
+/** "Wed 18 Nov 2026 · First half": the day a use asks for (or used) and its part. */
+export const dayPartText = (u: Pick<BirthdayCompUse, "useDate" | "portion" | "portionLabel">): string =>
+  `${dayText(u.useDate)} · ${u.portionLabel || PORTION_TEXT[u.portion] || u.portion}`;
+
+/** Who placed a use: "Employee (app)" or "HR", with the name, and when ("14 Oct 2026, 11:30 am"; "" when unknown). */
+export function submittedOf(u: Pick<BirthdayCompUse, "raisedByRole" | "requestedBy" | "createdAt" | "compDetail">): {
+  who: string;
+  name: string | null;
+  when: string;
+} {
+  const d = detailOf(u);
+  const role = d.submittedBy?.role ?? u.raisedByRole;
+  const name = d.submittedBy?.name ?? u.requestedBy ?? null;
+  return {
+    who: role === "employee" ? "Employee (app)" : "HR",
+    name,
+    when: momentText(d.submittedAt ?? u.createdAt, { seconds: false }),
+  };
+}
+
+export type UseStatusView = { key: BirthdayCompStatusKey; text: string; tone: KitTone; line: string | null };
+
+/**
+ * Where a use stands, in the Applied tab's words: waiting for the Department Head (naming them), waiting for HR (with who
+ * approved first), rejected (with the remark and who), withdrawn (who and when), or approved.
+ */
+export function statusViewOf(
+  u: Pick<
+    BirthdayCompUse,
+    | "status"
+    | "statusKey"
+    | "hodName"
+    | "hodReviewedBy"
+    | "hodReviewedAt"
+    | "hrReviewedBy"
+    | "reviewedBy"
+    | "reviewComment"
+    | "hodReviewComment"
+    | "hrReviewComment"
+    | "withdrawnBy"
+    | "withdrawnAt"
+    | "compDetail"
+  >,
+): UseStatusView {
+  const key = keyOf(u);
+  const at = (value: string | null | undefined) => {
+    const when = momentText(value, { seconds: false });
+    return when ? `, ${when}` : "";
+  };
+  if (key === "pending")
+    return {
+      key,
+      text: "Waiting for the Department Head",
+      tone: USE_TONE.pending,
+      line: u.hodName ? `Department Head: ${u.hodName}` : "No Department Head assigned",
+    };
+  if (key === "pending_hr")
+    return {
+      key,
+      text: "Waiting for HR",
+      tone: USE_TONE.pending_hr,
+      line: `Approved by ${u.hodReviewedBy ?? "the Department Head"}${at(u.hodReviewedAt)}`,
+    };
+  if (key === "rejected") {
+    const remark = detailOf(u).remarks ?? u.reviewComment ?? u.hrReviewComment ?? u.hodReviewComment ?? null;
+    const by = u.reviewedBy ?? u.hrReviewedBy ?? u.hodReviewedBy ?? null;
+    return {
+      key,
+      text: "Rejected",
+      tone: USE_TONE.rejected,
+      line: [by ? `By ${by}` : null, remark ? `“${remark}”` : null].filter(Boolean).join(": ") || null,
+    };
+  }
+  if (key === "withdrawn")
+    return {
+      key,
+      text: "Withdrawn",
+      tone: USE_TONE.withdrawn,
+      line:
+        u.withdrawnBy || u.withdrawnAt ? `By ${u.withdrawnBy ?? "the one who placed it"}${at(u.withdrawnAt)}` : null,
+    };
+  return { key, text: "Approved", tone: USE_TONE.approved, line: null };
+}
+
+/**
+ * Who approved a use and when, each step a line: "Department Head: Suresh Raj, 6 Oct 2026, 10:30 am" and "HR: Meena, ...".
+ * From the use's own stamps, else from the details' trail.
+ */
+export function approverLines(
+  u: Pick<BirthdayCompUse, "hodReviewedBy" | "hodReviewedAt" | "hrReviewedBy" | "hrReviewedAt" | "compDetail">,
+): string[] {
+  const line = (role: string, name: string | null | undefined, when: string | null | undefined) => {
+    const moment = momentText(when, { seconds: false });
+    return `${role}: ${name ?? "—"}${moment ? `, ${moment}` : ""}`;
+  };
+  const lines: string[] = [];
+  const trail = (detailOf(u).trail ?? []).filter((e) => e.action === "approved" || e.action === "assigned");
+  const fromTrail = (role: string) => trail.find((e) => e.role === role);
+  const hod = u.hodReviewedBy ? { name: u.hodReviewedBy, at: u.hodReviewedAt } : fromTrail("hod");
+  const hr = u.hrReviewedBy ? { name: u.hrReviewedBy, at: u.hrReviewedAt } : fromTrail("hr");
+  if (hod) lines.push(line("Department Head", hod.name, hod.at));
+  if (hr) lines.push(line("HR", hr.name, hr.at));
+  return lines;
 }

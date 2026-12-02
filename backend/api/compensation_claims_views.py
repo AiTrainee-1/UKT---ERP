@@ -26,7 +26,8 @@ the OT / Compensation master switch is off, like every compensation change):
            &page=&pageSize=                                     {items, total, page, pageSize, month, year, summary
                                                                 {byStatus, byKind, pendingShifts, approvedShifts,
                                                                 creditedShifts, pendingCreditShifts, pendingUseShifts},
-                                                                enabled}
+                                                                enabled}. status=applied (2026-12-02): pending OR
+                                                                rejected (submitted and not given: the HRMS Applied tab)
     POST   /api/compensation/claims                             {kind, date, reason, items: [{employeeId, shifts?,
                                                                 overtimeRecordId?}]} on behalf, all-or-nothing ->
                                                                 201 {created, claims, warnings}
@@ -54,7 +55,7 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 
 from . import compensation_claims as claims
-from . import request_window
+from . import off_day_work, request_window
 from .audit_utils import log_action
 from .auth import get_hr_display_name, require_auth, require_hr
 from .branch_scope import scope_to_branch
@@ -72,6 +73,7 @@ from .compensation_shared import (
 )
 from .compensation_views import require_compensation_features_for_changes
 from .models import (
+    CompensationConfig,
     CompensationLeaveCredit,
     CompensationLedger,
     Employee,
@@ -84,6 +86,8 @@ DEFAULT_PAGE_SIZE = 50
 MAX_PAGE_SIZE = 200
 MAX_ITEMS = 200
 STATUSES = ("all", "pending", "waiting", "approved", "rejected")
+# HR's list also takes "applied" (2026-12-02): pending or rejected, the HRMS "Applied" tab (submitted and not given)
+HR_STATUSES = (*STATUSES, "applied")
 
 
 def _employee_or_refusal(request: Request):
@@ -383,8 +387,8 @@ def _enabled_block(request=None) -> dict:
 def _list_claims(request: Request) -> Response:
     q = request.query_params
     status = (q.get("status") or "all").lower()
-    if status not in STATUSES:
-        return _bad("status must be all, pending, approved or rejected.")
+    if status not in HR_STATUSES:
+        return _bad("status must be all, pending, approved, rejected or applied.")
     kinds = [k for k in (q.get("kind") or "").split(",") if k and k != "all"]
     if any(k not in claims.ALL_KINDS for k in kinds):
         return _bad("kind must be holiday_work, ot_allowance, ot_shift, birthday or use_balance.")
@@ -420,7 +424,9 @@ def _list_claims(request: Request) -> Response:
         base = base.filter(claims.employee_search_q(text) | Q(reason__icontains=text))
     status_filter = HolidayWorkClaim.STATUS_PENDING if status == "waiting" else status
     qs = base.filter(kind__in=kinds) if kinds else base
-    if status != "all":
+    if status == "applied":
+        qs = qs.filter(status__in=(HolidayWorkClaim.STATUS_PENDING, HolidayWorkClaim.STATUS_REJECTED))
+    elif status != "all":
         qs = qs.filter(status=status_filter)
 
     # the summary ignores the status and kind filters: the tiles ARE those filters
@@ -808,10 +814,11 @@ def compensation_balance_overview(request: Request) -> Response:
         scope.select_related("department", "designation", "branch").order_by("first_name", "last_name", "employee_code")
     )
     figures = claims.balance_figures([e.id for e in employees])
-    totals = {key: Decimal("0") for key in ("earned", "used", "pending", "available")}
+    # "expired" (2026-12-02, additive): what the claim-window job took off unused, never part of "used"
+    totals = {key: Decimal("0") for key in ("earned", "used", "pending", "available", "expired")}
     for f in figures.values():
         for key in totals:
-            totals[key] += f[key]
+            totals[key] += f.get(key, Decimal("0"))
     page, size = paging
     shown = employees[(page - 1) * size : page * size]
     activity = claims.last_activity([e.id for e in shown])
@@ -972,6 +979,7 @@ def holiday_work_month(request: Request) -> Response:
             row["employee_id"]
         )
     days = []
+    off_day_cfg = CompensationConfig.get()
     cursor = first
     while cursor <= last:
         kind = day_kind(cursor, holidays)
@@ -987,7 +995,11 @@ def holiday_work_month(request: Request) -> Response:
                 cursor += timedelta(days=1)
                 continue
             problem = date_problem(cursor, today)
-            eligible = 0 if problem else len(worked - taken["pending"] - taken["approved"])
+            open_ids = worked - taken["pending"] - taken["approved"]
+            if not problem and open_ids and off_day_work.applies_on(cursor, off_day_cfg):
+                # a day under the system-value rules (2026-12-02): only who worked at least a quarter shift can be claimed
+                open_ids = open_ids & set(off_day_work.values_for(cursor, open_ids))
+            eligible = 0 if problem else len(open_ids)
             days.append(
                 {
                     "date": cursor.isoformat(),

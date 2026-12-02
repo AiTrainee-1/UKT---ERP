@@ -26,6 +26,7 @@ import {
   type2ClaimState,
   type2Lock,
 } from "./ot-logic";
+import { canPlaceShiftRow } from "./ot-assign-logic";
 
 // The claim workflow on OT Detection (2026-11-19) as pure functions: which records are under it (from the claims date),
 // where a Type 1 allowance and a Type 2 record stand, the tiles and groups with claims, what can be ticked, paid or
@@ -81,9 +82,12 @@ describe("the claims date", () => {
     expect(inClaimFlow({ date: "2026-10-04" }, null)).toBe(false);
   });
 
-  it("links a claim to the Claims list, opened on it", () => {
+  it("links a claim to Applied (Redeemed once approved), every kind, opened on it", () => {
     expect(claimHref({ id: 77 }, 12)).toBe(
-      "/hr/compensation/compensation-leave/holiday-work/claims?hmonth=all&hemp=12&hclaim=77",
+      "/hr/compensation/compensation-leave/holiday-work/claims?hmonth=all&hkind=all&hemp=12&hclaim=77",
+    );
+    expect(claimHref({ id: 77, status: "approved" }, 12)).toBe(
+      "/hr/compensation/compensation-leave/holiday-work/redeemed?hmonth=all&hkind=all&hemp=12&hclaim=77",
     );
   });
 });
@@ -190,6 +194,38 @@ describe("Type 2: claims, credits and pay", () => {
     expect(type2ClaimState(t2(), FROM)).toMatchObject({ status: "claimable", text: "Claimable" });
     expect(type2ClaimState(t2({ claim: claim() }), FROM).status).toBe("claim_pending");
     expect(type2ClaimState(t2({ claimable: false }), FROM)).toMatchObject({ text: "Not claimable" });
+  });
+
+  it("names a record placed on a chosen date by where it stands, never Not claimable (2026-12-02)", () => {
+    const chosen = (over: Partial<OvertimeRow> = {}) =>
+      t2({ claimable: false, claimIn: "choose_date", claimProblem: "Use Choose date: HR picks the day.", ...over });
+    expect(type2ClaimState(chosen(), FROM)).toMatchObject({
+      status: "available",
+      text: "Available to Choose date",
+      title: "Use Choose date: HR picks the day.",
+    });
+    expect(type2ClaimState(chosen({ claim: claim() }), FROM)).toMatchObject({
+      status: "waiting_hod",
+      text: "Waiting for the Department Head",
+    });
+    expect(type2ClaimState(chosen({ claim: { ...claim(), stage: "hr" } }), FROM)).toMatchObject({
+      status: "waiting_hr",
+      text: "Waiting for HR",
+    });
+    expect(
+      type2ClaimState(chosen({ claimStatus: "pending_hr", claimStatusLabel: "Approved by Suresh" }), FROM),
+    ).toMatchObject({ status: "waiting_hr", title: "Approved by Suresh" });
+    expect(
+      type2ClaimState(chosen({ claim: { ...claim(), status: "approved", useDate: "2026-10-20" } }), FROM),
+    ).toMatchObject({ status: "applied", text: "Applied on 20 Oct" });
+    expect(type2ClaimState(chosen({ claim: { ...claim(), status: "rejected" } }), FROM).text).toBe(
+      "Rejected · available to Choose date",
+    );
+    expect(type2ClaimState(chosen({ claimStatus: "expired", expiresOn: "2026-11-08" }), FROM).status).toBe("expired");
+    // Choose date is offered while nothing is open on it
+    expect(canPlaceShiftRow(chosen(), false)).toBe(true);
+    expect(canPlaceShiftRow(chosen({ claim: claim() }), false)).toBe(false);
+    expect(canPlaceShiftRow(chosen({ canAssignDate: false }), false)).toBe(false);
   });
 
   it("shows the quarters-rule credit, how it was worked out, and the ladder's suggestion for an older record", () => {
@@ -327,6 +363,12 @@ describe("the Claim dialog", () => {
       problems: [{ employeeId: 12, error: "Already claimed." }],
     });
     expect(claimFailure(err(403, null)).message).toBe("Your login is not allowed to claim for employees.");
+    // a dateless OT shift claim from a list read before the change (2026-12-02): pointed to Choose date
+    expect(claimFailure(err(400, { error: "Use OT shift claims.", code: "use_ot_shift_claims" }))).toEqual({
+      message:
+        "An OT shift (Type 2) is no longer claimed without a date: use Choose date on the record to give the day off on a date you pick. It goes to the Department Head, then HR.",
+      problems: [],
+    });
     expect(claimFailure(new Error("network")).message).toMatch(/could not be sent/);
   });
 

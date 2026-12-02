@@ -62,9 +62,12 @@ def granted_for_day(emp, d: date_type) -> Decimal:
         compensation_type=OvertimeRecord.TYPE_RELAXATION,
         claim_date=d,
     ).aggregate(total=Sum("shifts"))["total"]
-    debits = CompensationLedger.objects.filter(
-        employee=emp, entry_type=CompensationLedger.ENTRY_DEBIT, date=d
-    ).aggregate(total=Sum("shifts"))["total"]
+    # an `expired` debit removes an unused remainder from the balance: no day is taken with it (2026-12-02 fix)
+    debits = (
+        CompensationLedger.objects.filter(employee=emp, entry_type=CompensationLedger.ENTRY_DEBIT, date=d)
+        .exclude(source=CompensationLedger.SOURCE_EXPIRED)
+        .aggregate(total=Sum("shifts"))["total"]
+    )
     return Decimal(ot or 0) + Decimal(debits or 0)
 
 

@@ -26,12 +26,15 @@ import { keepOpenNested, useCanOpen, useClaimRight } from "../visible";
 import {
   countOf,
   dateLong,
+  errorCode,
   errorMessage,
+  hasProblemCode,
   matchesText,
   monthYear,
   monthYearFromUrl,
   parseIso,
   problemsOf,
+  shiftsText,
   todayIst,
 } from "../logic";
 import {
@@ -41,6 +44,7 @@ import {
   Notice,
   PersonCell,
   ShiftsPicker,
+  StatusChip,
   SwitchOffNotice,
   TABLE_HEAD,
   useSingleFlight,
@@ -60,12 +64,40 @@ import {
   stripKindsText,
 } from "./claims-logic";
 import { idOf, useLeaveUrl, type LeaveUrl, type SetLeaveUrl } from "./leave-url";
-import { CLAIM_REASON_MAX, checkClaim, claimPayload, punchSummary, type ClaimSelection } from "./leave-logic";
+import {
+  BELOW_QUARTER,
+  CLAIM_REASON_MAX,
+  SYSTEM_VALUE_REFUSED,
+  canTick,
+  checkClaim,
+  claimPayload,
+  isSystemDay,
+  punchSummary,
+  systemValueNote,
+  systemValueOf,
+  type ClaimSelection,
+} from "./leave-logic";
 import { holidayWorkSource } from "./place-comp-logic";
 import { claimByLabel } from "../expiry-text";
 import { PlaceCompDialog, type PlaceCompTarget } from "./PlaceCompDialog";
 
 const PAUSED_MASTER = "Paused: the OT / Compensation features are switched off in Settings → Payroll";
+
+/** The label of a section of Sunday & holiday work (routes.ts: Available, Applied, Redeemed, Balance, Credits). */
+const nestedLabel = (value: string): string =>
+  LEAVE_NESTED["holiday-work"].find((n) => n.value === value)?.label ?? value;
+
+/** "Department Head, then HR" in the page's words (the server may say HOD). */
+const approvalPathText = (path: string | null | undefined): string =>
+  (path || "Department Head, then HR").replace(/\bHOD\b/g, "Department Head");
+
+/** The day of the strip whose figure comes from who worked it (see useRaiseData), or null. */
+type DayEligible = { date: string; eligible: number } | null;
+
+/** What the month still has to claim: each day's figure, the day picked counted from who worked it. */
+export function availableTotal(days: readonly HolidayWorkMonthDay[], dayEligible: DayEligible): number {
+  return days.reduce((n, d) => n + (dayEligible && d.date === dayEligible.date ? dayEligible.eligible : d.eligible), 0);
+}
 
 /** The claim being filled in: kept above the nested subtabs so it survives a look at the Claims or the balance. */
 function useRaiseDraft() {
@@ -89,27 +121,66 @@ function pausedReasonOf(featuresOff: boolean, enabled: HolidayWorkEnabled | null
   return "Paused: the compensation claims approval is switched off in User Management";
 }
 
+/** The month strip and the day picked on Available, with who worked that day: read above the tabs, so the tab counts what
+ *  is still to claim whichever section is open. Both keep themselves up to date (a claim made in the apps meanwhile). */
+function useRaiseData(lu: LeaveUrl, today: string, on: boolean) {
+  const { month, year } = stripMonthOf(lu, today);
+  const monthQuery = useHolidayWorkMonth(
+    { month, year, departmentId: idOf(lu.rdept), branchId: idOf(lu.rbranch) },
+    { live: on },
+  );
+  // the day: the one picked, else (in its month) the previous Sunday, which the server confirms as its defaultDate
+  const prevSunday = previousSunday(today);
+  const serverDefault = monthQuery.data?.defaultDate ?? null;
+  const fallback = inMonth(prevSunday, month, year) ? prevSunday : "";
+  const date = lu.hdate || (serverDefault && inMonth(serverDefault, month, year) ? serverDefault : fallback);
+  const eligible = useHolidayWorkEligible(on ? date : "", { live: true });
+  const data = eligible.data && eligible.data.date === date ? eligible.data : undefined;
+  const system = isSystemDay(data);
+  const deptId = idOf(lu.rdept);
+  const branchId = idOf(lu.rbranch);
+  // who worked the day in the strip's own scope (department / branch), and of them who can still be claimed for
+  const inScope = (data?.employees ?? []).filter(
+    (p) => (deptId === undefined || p.departmentId === deptId) && (branchId === undefined || p.branchId === branchId),
+  );
+  const dayEligible =
+    data && data.claimable ? { date, eligible: inScope.filter((p) => canTick(p, system)).length } : null;
+  return { month, year, monthQuery, prevSunday, date, eligible, dayEligible };
+}
+type RaiseData = ReturnType<typeof useRaiseData>;
+
 /**
- * Compensation Leave B: the one compensation claim workflow. The system finds what can be claimed (a Sunday or holiday
- * worked, an OT allowance or shift credit, a birthday worked); the employee claims it in the mobile app or the Employee
- * Web App, or HR raises it here on their behalf; the employee's Department Head approves it; the shifts go into the
- * compensation balance; and they are used later as a day off (asked for like a claim, or redeemed by HR). Four nested
- * subtabs that read the same data, so they always agree: Raise (the month's Sundays and holidays week by week, then who
- * worked the day you pick), Claims (every kind), Balance (earned / used / waiting / available per employee) and Credits
- * (every credit and debit, with the earlier Alternative-Day credits).
+ * Compensation Leave B: Sunday / holiday work and the balance it feeds, in ONE row of sections (owner 2026-12-02):
+ * Available (what can still be claimed: the month's Sundays, holidays and off Saturdays week by week, then who worked the
+ * day you pick and has not claimed it; HR raises it at the system value or chooses the date here), Applied (every request
+ * sent, by the employee in the apps or by HR, that is not given yet: who sent it and where it waits, or why it was
+ * rejected), Redeemed (approved: the day off it gave, who approved it and when), Balance (earned / used / expired / waiting
+ * / available per employee) and Credits (every credit and debit, with the earlier Alternative-Day credits). The lists read
+ * themselves again every 30 s and when the window gets the focus back, so a request made in the apps or decided by the
+ * Department Head shows up without a reload.
  */
 export function HolidayWorkPart({ featuresOff, nested }: { featuresOff: boolean; nested: string }) {
   const today = useMemo(() => todayIst(), []);
   const [lu, setLu] = useLeaveUrl();
   const canOpen = useCanOpen();
-  // the claims of the Claims section (its filters are in the address): asked for above the tabs, so the tab counts them and
-  // the notices know the switches whichever section is open
-  const claims = useCompensationClaims(claimsParamsOf(lu, today), {
-    enabled: canOpen(subPath("leave", "holiday-work", "", "claims")) || nested === "claims",
+  const open = (value: string) => canOpen(subPath("leave", "holiday-work", "", value)) || nested === value;
+  // the requests of Applied and Redeemed (their filters are in the address): asked for above the tabs, so each tab counts
+  // them and the notices know the switches whichever section is open
+  const applied = useCompensationClaims(claimsParamsOf(lu, today, "applied"), {
+    enabled: open("claims"),
+    live: true,
   });
+  const redeemed = useCompensationClaims(claimsParamsOf(lu, today, "redeemed"), {
+    enabled: open("redeemed"),
+    live: true,
+  });
+  const raiseData = useRaiseData(lu, today, open("raise"));
   const draft = useRaiseDraft();
-  const enabled = claims.data?.enabled ?? null;
+  const enabled = applied.data?.enabled ?? redeemed.data?.enabled ?? null;
   const master = enabled?.master ?? !featuresOff;
+  const toClaim = raiseData.monthQuery.data
+    ? availableTotal(raiseData.monthQuery.data.days, raiseData.dayEligible)
+    : undefined;
 
   return (
     <div className="space-y-4" data-testid="holiday-part">
@@ -131,7 +202,7 @@ export function HolidayWorkPart({ featuresOff, nested }: { featuresOff: boolean;
             <Link href="/hr/user-management?tab=approvals" className="font-semibold underline">
               User Management → Approval Workflow Control
             </Link>
-            . Claims already waiting can still be decided by the Department Head.
+            . Claims already waiting can still be decided by the Department Head and HR.
           </p>
         </Notice>
       )}
@@ -142,21 +213,29 @@ export function HolidayWorkPart({ featuresOff, nested }: { featuresOff: boolean;
         testId="holiday-nested"
         label="Sections of Sunday and holiday work"
         items={keepOpenNested(canOpen, "leave", "holiday-work", [
-          { value: "raise", label: LEAVE_NESTED["holiday-work"][0].label },
-          { value: "claims", label: LEAVE_NESTED["holiday-work"][1].label, count: claims.data?.total },
-          { value: "balance", label: LEAVE_NESTED["holiday-work"][2].label },
-          { value: "credits", label: LEAVE_NESTED["holiday-work"][3].label },
+          { value: "raise", label: nestedLabel("raise"), count: toClaim },
+          { value: "claims", label: nestedLabel("claims"), count: applied.data?.total },
+          { value: "redeemed", label: nestedLabel("redeemed"), count: redeemed.data?.total },
+          { value: "balance", label: nestedLabel("balance") },
+          { value: "credits", label: nestedLabel("credits") },
         ])}
       >
         {nested === "raise" && (
           <>
             <Notice accent="blue" testId="holiday-how">
               <p>
-                <strong>How it works:</strong> employees can now claim a Sunday or holiday they worked themselves, in
-                the mobile app or the Employee Web App, and HR can raise it here on their behalf. Every claim goes to
-                the employee&apos;s Department Head, who approves it in <strong>Approvals</strong>; HR cannot approve
-                it. Once approved, the shifts are added to the employee&apos;s compensation balance (see Balance), to be
-                used later as a day off. A rejected claim credits nothing.
+                <strong>How it works:</strong> the system values each Sunday, declared holiday or off Saturday worked
+                from the day&apos;s punches: the shifts the attendance gives the day, in quarters, at most 1.00 shift
+                (less than a quarter shift gives nothing). Only that value can be claimed. Employees claim it in the
+                mobile app or the Employee Web App (Claims → OT shift (Type 2)), and HR can raise it here on their
+                behalf. Every claim goes to the employee&apos;s Department Head first, then HR (in{" "}
+                <strong>Requests</strong> or under Applied); nothing is credited until both approve, and a rejected
+                claim credits nothing. Sent requests are listed under <strong>Applied</strong> with where they wait, and
+                approved ones under <strong>Redeemed</strong>.
+              </p>
+              <p data-testid="holiday-how-window">
+                <strong>When:</strong> it is used on a day of the month it was earned in, and must be requested by the
+                8th of the next month; anything not requested by then expires from the 9th.
               </p>
             </Notice>
             <RaiseClaim
@@ -166,16 +245,29 @@ export function HolidayWorkPart({ featuresOff, nested }: { featuresOff: boolean;
               lu={lu}
               setLu={setLu}
               draft={draft}
+              raiseData={raiseData}
             />
           </>
         )}
         {nested === "claims" && (
           <ClaimsPart
-            query={claims}
+            view="applied"
+            query={applied}
             canWithdraw={!featuresOff && master}
             pausedReason={PAUSED_MASTER}
             today={today}
             warnings={draft.warnings}
+            onDismissWarnings={() => draft.setWarnings([])}
+          />
+        )}
+        {nested === "redeemed" && (
+          <ClaimsPart
+            view="redeemed"
+            query={redeemed}
+            canWithdraw={!featuresOff && master}
+            pausedReason={PAUSED_MASTER}
+            today={today}
+            warnings={[]}
             onDismissWarnings={() => draft.setWarnings([])}
           />
         )}
@@ -201,6 +293,7 @@ function RaiseClaim({
   lu,
   setLu,
   draft,
+  raiseData,
 }: {
   featuresOff: boolean;
   claimsEnabled: HolidayWorkEnabled | null;
@@ -208,30 +301,21 @@ function RaiseClaim({
   lu: LeaveUrl;
   setLu: SetLeaveUrl;
   draft: RaiseDraft;
+  raiseData: RaiseData;
 }) {
   const { toast } = useToast();
   const [, navigate] = useLocation();
   const search = useSearch();
   const raise = useRaiseHolidayWork();
-  const { month, year } = stripMonthOf(lu, today);
-  const monthQuery = useHolidayWorkMonth({
-    month,
-    year,
-    departmentId: idOf(lu.rdept),
-    branchId: idOf(lu.rbranch),
-  });
-  // the day: the one picked, else (in its month) the previous Sunday, which the server confirms as its defaultDate
-  const prevSunday = previousSunday(today);
-  const serverDefault = monthQuery.data?.defaultDate ?? null;
-  const fallback = inMonth(prevSunday, month, year) ? prevSunday : "";
-  const date = lu.hdate || (serverDefault && inMonth(serverDefault, month, year) ? serverDefault : fallback);
-  const eligible = useHolidayWorkEligible(date);
+  const { month, year, monthQuery, prevSunday, date, eligible, dayEligible } = raiseData;
   const enabled = eligible.data?.enabled ?? claimsEnabled ?? monthQuery.data?.enabled ?? null;
   const canRaise = !featuresOff && (enabled?.canRaise ?? false);
   const pausedReason = pausedReasonOf(featuresOff, enabled);
 
   const { selection, setSelection, reason, setReason, bulk, setBulk, setWarnings } = draft;
   const [error, setError] = useState<string | null>(null);
+  // the refusal was the approval workflow being off (403 switched_off): the error says where to switch it on
+  const [switchedOff, setSwitchedOff] = useState(false);
   const [problems, setProblems] = useState<Record<number, string>>({});
   const [touched, setTouched] = useState(false);
   // "Choose date": the day off worked placed at once on a date HR picks (the calendar), instead of a claim to the balance
@@ -240,25 +324,37 @@ function RaiseClaim({
   const placePaused = featuresOff || enabled?.master === false ? PAUSED_MASTER : rightProblem;
 
   const data = eligible.data;
+  // a day from 1 Oct 2026 (owner 2026-12-02): each employee's value is the system's, raised without choosing one, and the
+  // claim goes to the Department Head, then HR
+  const system = isSystemDay(data);
   const deptId = idOf(lu.rdept);
   const branchId = idOf(lu.rbranch);
   const everyone = data?.employees ?? [];
-  const people = everyone.filter(
-    (p) =>
-      (deptId === undefined || p.departmentId === deptId) &&
-      (branchId === undefined || p.branchId === branchId) &&
-      matchesText(lu.rq, p.employeeName, p.employeeCode, p.department),
+  const inScope = everyone.filter(
+    (p) => (deptId === undefined || p.departmentId === deptId) && (branchId === undefined || p.branchId === branchId),
   );
-  const eligibleIds = people.filter((p) => p.eligible).map((p) => p.employeeId);
+  const matching = inScope.filter((p) => matchesText(lu.rq, p.employeeName, p.employeeCode, p.department));
+  // Available lists only who can still be claimed for (owner 2026-12-02); who worked but cannot (claimed already, less
+  // than a quarter shift ...) is folded away below the table with the reason
+  const people = matching.filter((p) => canTick(p, system));
+  const unavailable = matching.filter((p) => !canTick(p, system));
+  const eligibleIds = people.map((p) => p.employeeId);
   const check = checkClaim(selection, reason, canRaise);
   const ticked = Object.keys(selection).length;
-  const filtered = people.length !== everyone.length;
+  const filtered = matching.length !== everyone.length;
+  /** The value a ticked employee is claimed for: the system's on a system-value day, else the bulk choice. */
+  const startValue = (id: number): ShiftsValue | null => {
+    if (!system) return bulk;
+    const p = everyone.find((x) => x.employeeId === id);
+    return p ? systemValueOf(p) : null;
+  };
 
   const reset = () => {
     setSelection({});
     setBulk(null);
     setProblems({});
     setError(null);
+    setSwitchedOff(false);
   };
   const chooseDate = (next: string) => {
     setLu({ hdate: next });
@@ -269,7 +365,7 @@ function RaiseClaim({
     setSelection((s) => {
       const next = { ...s };
       if (id in next) delete next[id];
-      else next[id] = bulk;
+      else next[id] = startValue(id);
       return next;
     });
   const allTicked = eligibleIds.length > 0 && eligibleIds.every((id) => id in selection);
@@ -280,7 +376,7 @@ function RaiseClaim({
         for (const id of eligibleIds) delete next[id];
         return next;
       }
-      return { ...s, ...Object.fromEntries(eligibleIds.map((id) => [id, s[id] ?? bulk])) };
+      return { ...s, ...Object.fromEntries(eligibleIds.map((id) => [id, s[id] ?? startValue(id)])) };
     });
   const applyBulk = (shifts: ShiftsValue) => {
     setBulk(shifts);
@@ -301,13 +397,22 @@ function RaiseClaim({
       setTouched(true);
       if (!check.ok || raise.isPending) return;
       setError(null);
+      setSwitchedOff(false);
       setProblems({});
       try {
-        const res = await raise.mutateAsync(claimPayload(date, selection, reason));
-        toast({
-          title: `Raised ${countOf(res.created, "claim")} for the Department Head`,
-          description: "They appear under Claims and in the Department Head's Approvals.",
-        });
+        const res = await raise.mutateAsync(claimPayload(date, selection, reason, system));
+        toast(
+          system
+            ? {
+                title: `Sent ${countOf(res.created, "claim")} to the Department Head, then HR`,
+                description:
+                  "Each at the employee's system value. They appear under Claims and in the Department Head's Approvals; HR decides after the Department Head.",
+              }
+            : {
+                title: `Raised ${countOf(res.created, "claim")} for the Department Head`,
+                description: "They appear under Claims and in the Department Head's Approvals.",
+              },
+        );
         setWarnings(res.warnings);
         setSelection({});
         setReason("");
@@ -325,8 +430,19 @@ function RaiseClaim({
           navigate(`${subPath("leave", "holiday-work", "", "claims")}${qs ? `?${qs}` : ""}`);
         }
       } catch (err) {
-        setError(errorMessage(err, "The claims could not be raised. Check the connection and try again."));
         setProblems(Object.fromEntries(problemsOf(err).map((p) => [p.employeeId, p.error])));
+        if (hasProblemCode(err, "system_value")) {
+          // a value other than the system's was sent (the day became a system-value day): read who worked again
+          setError(SYSTEM_VALUE_REFUSED);
+          setSelection({});
+          setBulk(null);
+          void eligible.refetch();
+        } else if (errorCode(err) === "switched_off") {
+          setError(`${errorMessage(err, "Sunday / holiday work can't be claimed right now.")} Nothing was raised.`);
+          setSwitchedOff(true);
+        } else {
+          setError(errorMessage(err, "The claims could not be raised. Check the connection and try again."));
+        }
       }
     });
 
@@ -335,7 +451,7 @@ function RaiseClaim({
       testId="claim-form"
       icon={Sun}
       title="Raise a claim for Sunday / holiday work"
-      description="The Sundays, declared holidays and off Saturdays of the month, week by week, with how many worked. Pick a day, then the staff who worked; the claims go to each employee's Department Head and nothing is credited until they approve. Or use Choose date on a row to give the day off on a date you pick (the Department Head, then HR). An off Saturday lists only the staff whose own day off it is."
+      description="The Sundays, declared holidays and off Saturdays of the month, week by week, with how many worked. Pick a day, then the staff who worked: each is claimed at the system value of the day (from the punches), and the claims go to the employee's Department Head, then HR; nothing is credited until both approve. Or use Choose date on a row to give the whole value as a day off on a date you pick (also the Department Head, then HR). An off Saturday lists only the staff whose own day off it is."
     >
       <div className="space-y-4">
         <FilterBar label="Raise filters" testId="raise-filters" sticky={false}>
@@ -367,6 +483,7 @@ function RaiseClaim({
             reset();
           }}
           onPick={chooseDate}
+          dayEligible={dayEligible}
           onLastSunday={() => {
             setLu({ rmonth: "", ryear: "", hdate: prevSunday });
             reset();
@@ -414,23 +531,38 @@ function RaiseClaim({
                   · {claimByLabel(data)}
                 </span>
               )}
-              {filtered && <span className="text-muted-foreground"> · {people.length} shown with the filters</span>}
+              {filtered && <span className="text-muted-foreground"> · {matching.length} shown with the filters</span>}
             </p>
-            <div className="flex flex-wrap items-center gap-2" {...{ [VIEW_SAFE_ATTR]: "" }}>
-              <span className="text-xs font-semibold text-slate-700">Same shifts for every ticked employee:</span>
-              <ShiftsPicker
-                value={bulk}
-                label="Same shifts for every ticked employee"
-                onChange={applyBulk}
-                testId="claim-bulk"
-              />
-            </div>
-            {people.length === 0 ? (
+            {system ? (
+              <p className="text-xs text-slate-600" data-testid="claim-system-note">
+                Each employee is claimed at the <strong>system value</strong> of the day: the shifts the attendance
+                gives it from the punches, in quarters, at most 1.00 shift. It cannot be changed here. Less than a
+                quarter shift gives nothing. Approval: {approvalPathText(data.approvalPath)}.
+              </p>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2" {...{ [VIEW_SAFE_ATTR]: "" }}>
+                <span className="text-xs font-semibold text-slate-700">Same shifts for every ticked employee:</span>
+                <ShiftsPicker
+                  value={bulk}
+                  label="Same shifts for every ticked employee"
+                  onChange={applyBulk}
+                  testId="claim-bulk"
+                />
+              </div>
+            )}
+            {matching.length === 0 ? (
               <EmptyNote
                 icon={SearchX}
                 title="Nobody who worked matches the filters"
                 hint="Clear the department, branch or search above."
                 testId="claim-filtered-out"
+              />
+            ) : people.length === 0 ? (
+              <EmptyNote
+                icon={CalendarCheck}
+                title={`Nothing left to claim for ${dateLong(date)}`}
+                hint="Everybody who worked it has a request already (see Applied and Redeemed), or cannot be claimed for: the reasons are below."
+                testId="claim-none-available"
               />
             ) : (
               <div className="overflow-x-auto rounded-xl border border-slate-100">
@@ -448,7 +580,7 @@ function RaiseClaim({
                       </th>
                       <th className="px-3 py-2.5">Employee</th>
                       <th className="px-3 py-2.5">Punches that day</th>
-                      <th className="px-3 py-2.5">Shifts to claim</th>
+                      <th className="px-3 py-2.5">{system ? "System value" : "Shifts to claim"}</th>
                       <th className="px-3 py-2.5 text-right">
                         <span className="sr-only">Actions</span>
                       </th>
@@ -458,6 +590,8 @@ function RaiseClaim({
                     {people.map((p) => {
                       const on = p.employeeId in selection;
                       const problem = problems[p.employeeId];
+                      const tickable = canTick(p, system);
+                      const value = system ? systemValueOf(p) : null;
                       return (
                         <tr
                           key={p.employeeId}
@@ -467,7 +601,7 @@ function RaiseClaim({
                           <td className={CELL}>
                             <Checkbox
                               checked={on}
-                              disabled={!p.eligible}
+                              disabled={!tickable}
                               onCheckedChange={() => toggle(p.employeeId)}
                               aria-label={`Tick ${p.employeeName}`}
                               data-testid={`claim-select-${p.employeeCode}`}
@@ -480,7 +614,19 @@ function RaiseClaim({
                             <span data-testid={`claim-punches-${p.employeeCode}`}>{punchSummary(p)}</span>
                           </td>
                           <td className={CELL}>
-                            {p.eligible ? (
+                            {system && tickable && value !== null ? (
+                              <div className="space-y-1" data-testid={`claim-value-${p.employeeCode}`}>
+                                <StatusChip tone={on ? "accent" : "neutral"}>{shiftsText(value)}</StatusChip>
+                                <p className="text-[11px] leading-snug text-slate-500">{systemValueNote(p)}</p>
+                              </div>
+                            ) : system ? (
+                              <p
+                                className="text-xs leading-snug text-muted-foreground"
+                                data-testid={`claim-reason-${p.employeeCode}`}
+                              >
+                                {p.reason ?? (p.eligible ? BELOW_QUARTER : "Cannot be claimed for.")}
+                              </p>
+                            ) : p.eligible ? (
                               <div className="space-y-1">
                                 <ShiftsPicker
                                   value={selection[p.employeeId] ?? null}
@@ -514,7 +660,7 @@ function RaiseClaim({
                             )}
                           </td>
                           <td className={`${CELL} text-right`}>
-                            {p.eligible && (
+                            {tickable && (
                               <Button
                                 type="button"
                                 size="sm"
@@ -524,7 +670,9 @@ function RaiseClaim({
                                 aria-label={`Choose a day off for ${p.employeeName} for this day worked`}
                                 title={
                                   placePaused ??
-                                  `Choose date: give ${p.employeeName} a day off for this day worked on a date you pick, and send it to the Department Head, then HR`
+                                  (system && value !== null
+                                    ? `Choose date: give ${p.employeeName} the whole ${shiftsText(value)} as a day off on a date you pick, and send it to the Department Head, then HR`
+                                    : `Choose date: give ${p.employeeName} a day off for this day worked on a date you pick, and send it to the Department Head, then HR`)
                                 }
                                 onClick={() =>
                                   setPlacing({
@@ -548,11 +696,43 @@ function RaiseClaim({
               </div>
             )}
 
+            {unavailable.length > 0 && (
+              <details
+                className="rounded-xl border border-slate-100 bg-slate-50/60 px-3 py-2 text-sm"
+                data-testid="claim-unavailable"
+                {...{ [VIEW_SAFE_ATTR]: "" }}
+              >
+                <summary className="min-h-11 cursor-pointer py-2 text-xs font-semibold text-slate-700 sm:min-h-0">
+                  Worked, but not available to claim ({unavailable.length})
+                </summary>
+                <ul className="mt-1 space-y-1.5 pb-1">
+                  {unavailable.map((p) => (
+                    <li
+                      key={p.employeeId}
+                      className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5"
+                      data-testid={`claim-unavailable-${p.employeeCode}`}
+                    >
+                      <span className="font-medium text-slate-900">{p.employeeName}</span>
+                      <span className="font-mono text-[11px] text-slate-500">{p.employeeCode}</span>
+                      <span className="text-[11px] text-slate-500">{punchSummary(p)}</span>
+                      <span
+                        className="w-full text-xs leading-snug text-muted-foreground"
+                        data-testid={`claim-reason-${p.employeeCode}`}
+                      >
+                        {p.reason ?? (system && p.eligible ? BELOW_QUARTER : "Cannot be claimed for.")}
+                        {p.claim ? " It is listed under Applied or Redeemed." : ""}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
+
             <Field
               label="Reason"
               htmlFor="claim-reason"
               problem={touched ? check.reasonProblem : null}
-              hint={`${reason.trim().length} / ${CLAIM_REASON_MAX}. What was the work? The Department Head reads it before deciding.`}
+              hint={`${reason.trim().length} / ${CLAIM_REASON_MAX}. What was the work? ${system ? "The Department Head and HR read it" : "The Department Head reads it"} before deciding.`}
             >
               <Textarea
                 id="claim-reason"
@@ -565,7 +745,19 @@ function RaiseClaim({
               />
             </Field>
 
-            {error && <ErrorNotice testId="claim-error">{error}</ErrorNotice>}
+            {error && (
+              <ErrorNotice testId="claim-error">
+                {error}
+                {switchedOff && (
+                  <>
+                    {" "}
+                    <Link href="/hr/user-management?tab=approvals" className="font-semibold underline">
+                      Open Approval Workflow Control
+                    </Link>
+                  </>
+                )}
+              </ErrorNotice>
+            )}
             <div className="flex flex-wrap items-center gap-3">
               <Button
                 type="button"
@@ -575,7 +767,9 @@ function RaiseClaim({
                 data-testid="claim-submit"
               >
                 {raise.isPending && <Loader2 size={14} className="mr-2 animate-spin" />}
-                Submit {ticked > 0 ? countOf(ticked, "claim") : "claim"} for HOD approval
+                {system
+                  ? `Send ${ticked > 0 ? countOf(ticked, "claim") : "claim"} to the Department Head, then HR`
+                  : `Submit ${ticked > 0 ? countOf(ticked, "claim") : "claim"} for HOD approval`}
               </Button>
               {!canRaise && !featuresOff && enabled?.raiseProblem && (
                 <p className="text-xs font-medium text-amber-700" data-testid="claim-raise-problem">
@@ -618,6 +812,7 @@ function MonthStrip({
   onThisMonth,
   onPick,
   onLastSunday,
+  dayEligible = null,
 }: {
   month: number;
   year: number;
@@ -628,11 +823,16 @@ function MonthStrip({
   onThisMonth: () => void;
   onPick: (date: string) => void;
   onLastSunday: () => void;
+  /** The day picked, counted from who worked it (the system's values leave out less than a quarter shift). */
+  dayEligible?: DayEligible;
 }) {
-  const days = query.data?.days ?? [];
+  // the day picked takes its figure from who worked it, so the strip, the tab and the list below agree
+  const days = (query.data?.days ?? []).map((d) =>
+    dayEligible && d.date === dayEligible.date ? { ...d, eligible: dayEligible.eligible } : d,
+  );
   const weeks = groupWeeks(days);
   const worked = days.reduce((n, d) => n + d.worked, 0);
-  const toClaim = days.reduce((n, d) => n + d.eligible, 0);
+  const toClaim = availableTotal(days, null);
   const waiting = days.reduce((n, d) => n + d.claimed.pending, 0);
   const now = parseIso(today);
   const isThisMonth = !!now && now.month === month && now.year === year;
@@ -701,7 +901,7 @@ function MonthStrip({
         {query.data && (
           <p className="w-full text-xs text-slate-600 sm:ml-auto sm:w-auto" data-testid="hw-strip-summary">
             {stripKindsText(days)} · {worked} worked · {toClaim} still to claim
-            {waiting > 0 ? ` · ${waiting} waiting for HOD` : ""}
+            {waiting > 0 ? ` · ${waiting} waiting for approval` : ""}
           </p>
         )}
       </div>

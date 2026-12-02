@@ -67,9 +67,8 @@ class DetectionWritePathTests(ot.OtBase):
 
         def snapshot_then_hr_assigns(*args, **kwargs):
             snap = real(*args, **kwargs)  # the pass has read the row as "detected" ...
-            self.assertEqual(
-                self.assign([self.item(shifts=0.5, claimDate=str(THU))]).status_code, 200
-            )  # ... and HR decides
+            # ... and HR decides (Pay: decided at once; a relaxation is only SENT for approval since 2026-12-02)
+            self.assertEqual(self.assign([self.item(shifts=0.5, claimDate=str(THU))], mode="pay").status_code, 200)
             return snap
 
         with mock.patch("api.overtime._snapshot", side_effect=snapshot_then_hr_assigns):
@@ -77,7 +76,7 @@ class DetectionWritePathTests(ot.OtBase):
         rec.refresh_from_db()
         self.assertEqual(
             (rec.status, rec.compensation_type, str(rec.shifts), rec.claim_date),
-            ("announced", "relaxation", "0.50", THU),
+            ("announced", "pay", "0.50", THU),
         )
         self.assertEqual(rec.ot_minutes, 240)  # the decided row is exactly as HR left it
 
@@ -105,7 +104,8 @@ class DetectionWritePathTests(ot.OtBase):
 
         def snapshot_then_hr_assigns(*args, **kwargs):
             snap = real(*args, **kwargs)
-            self.assertEqual(self.assign([self.item(shifts=0.5, claimDate=str(THU))]).status_code, 200)
+            # Pay: decided at once (a relaxation is only SENT for approval since 2026-12-02)
+            self.assertEqual(self.assign([self.item(shifts=0.5, claimDate=str(THU))], mode="pay").status_code, 200)
             return snap
 
         with mock.patch("api.overtime._snapshot", side_effect=snapshot_then_hr_assigns):
@@ -167,11 +167,11 @@ class ScheduledAndLazyDetectionTests(ot.OtBase):
         ps = PayrollSettings.get()
         ps.compensation_feature_enabled = False
         ps.save()
-        self.assertEqual(overtime.run_detection_job(today=TUE), {"skipped": True})
+        self.assertTrue(overtime.run_detection_job(today=TUE)["skipped"])
         ps.compensation_feature_enabled = True
         ps.save()
         base.set_config(allowance_enabled=False, shift_enabled=False)
-        self.assertEqual(overtime.run_detection_job(today=TUE), {"skipped": True})
+        self.assertTrue(overtime.run_detection_job(today=TUE)["skipped"])
         self.assertFalse(AttendanceDayRecord.objects.exists())
         self.assertEqual(OvertimeRecord.objects.count(), 0)
 

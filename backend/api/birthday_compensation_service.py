@@ -16,7 +16,7 @@ Refusals are UseError(code, message, status) answered {error, code}:
     not_eligible 400       inactive, no date of birth, the date is not in the birthday month, the birthday gives nothing
                            to place (not worked / paid birthday leave / a day off / the old rule / not worked out yet)
     not_yet 400            the birthday is still to come (or today with no punch yet)
-    lapsed 400             the birthday month is over
+    lapsed 400             the request deadline has passed (2026-12-02: the 8th of the next month by default)
     credit_claimed 409     the birthday was already claimed as a 1.00 credit (the 2026-11-19 flow)
     nothing_left 409       all of the 1.00 is placed (waiting / approved), or the portion is more than what is left
     date_not_allowed 400   the date / portion is not eligible (the sentence says why: a Sunday, present that day, ...)
