@@ -634,6 +634,23 @@ def run_detection_job(today: date_type | None = None) -> dict:
     }
 
 
+def resync_after_settings_change(today: date_type | None = None) -> tuple[date_type, SyncResult] | None:
+    """Settings -> Compensation was saved with new OT rules (the Type 1 table, its switch or start date, Type 2's switch,
+    threshold or ladder, the quarters rule, the claims date): bring the OT rows of the scheduled pass's own window (this
+    month, and the previous one while its last days can still change) in step with them NOW, not on the next 15-minute
+    pass (owner 2026-12-02: a saved Type 1 table had no effect until then, and on the dev server, which restarts on every
+    code change, that pass may never get to run). Exactly the pass's sync: undecided rows only; a row HR decided or one
+    with an approved claim is never changed. (first day checked, result), or None when the master switch or both OT
+    features are off."""
+    gates = _gates()
+    if gates is None:
+        return None
+    settings, config = gates
+    today = today or ist_today()
+    first = (today - timedelta(days=JOB_MONTH_GRACE_DAYS)).replace(day=1)
+    return first, sync_overtime(first, today, settings=settings, config=config)
+
+
 def _off_day_job(today=None) -> dict:
     """The worked Sundays / holidays / off Saturdays of the last 90 days kept in step as Type 2 items (owner 2026-12-02,
     off_day_work.run_job: its own switches, the master switch and Sunday / holiday work). Never breaks the OT pass."""

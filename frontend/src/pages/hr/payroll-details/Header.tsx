@@ -40,6 +40,7 @@ import { Gate } from "@/lib/tab-access";
 import { cn } from "@/lib/utils";
 import { coverageLines } from "../production-payroll/coverage";
 import type { Accent } from "./accent";
+import { CasualLeaveCard } from "./CasualLeaveCard";
 import type { DetailsWorkflow } from "./use-workflow";
 
 const titleCase = (text: string): string => (text ? text.charAt(0).toUpperCase() + text.slice(1) : text);
@@ -121,72 +122,24 @@ export function DetailsHeader({
       data-testid="pd-header"
     >
       <span className={cn("absolute inset-x-0 top-0 h-1", accent.bar)} aria-hidden="true" data-testid="pd-header-bar" />
-      <div className="flex flex-wrap items-center justify-between gap-3 print:hidden">
-        <Button variant="outline" size="sm" className="h-9 gap-2" onClick={onBack} data-testid="pd-back">
-          <ArrowLeft size={14} /> {backLabel}
-        </Button>
-        <div className="flex flex-wrap items-center justify-end gap-x-5 gap-y-2" data-testid="pd-top-right">
-          <div className="flex flex-wrap items-center gap-2 print:hidden" data-testid="pd-actions">
-            {employee.phone && <PhoneButton phone={employee.phone} name={employee.name} />}
-            {pending && mayMarkCleared && (
-              <span title={locked ? lockedText : undefined}>
-                <Button
-                  size="sm"
-                  className="h-9 gap-2 bg-emerald-600 bg-none text-white hover:bg-emerald-700"
-                  disabled={switching || markingPaid || locked}
-                  onClick={onMarkPaid}
-                  title="Update this payroll's status to Cleared"
-                  data-testid="pd-mark-paid"
-                >
-                  <BusyIcon busy={markingPaid} icon={CheckCircle2} /> Mark as Cleared
-                </Button>
-              </span>
-            )}
-            {wf && !wf.parked && !wf.releasedFrom && (
-              <span title={wf.holdBlocked || undefined}>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className={cn(
-                    "h-9 gap-2 font-semibold",
-                    wf.onHold
-                      ? "border-sky-200 text-sky-700 hover:bg-sky-50"
-                      : "border-amber-300 text-amber-800 hover:bg-amber-50",
-                  )}
-                  disabled={switching || wf.busy || !!wf.holdBlocked}
-                  onClick={() => void wf.toggleHold()}
-                  title={
-                    wf.onHold
-                      ? "Take the hold off: back in the payroll and the bank file"
-                      : "Hold this salary: out of the bank file, HOLD on the Salary Statement"
-                  }
-                  data-testid="pd-hold"
-                  data-on-hold={wf.onHold ? "true" : "false"}
-                >
-                  <BusyIcon busy={wf.busy} icon={wf.onHold ? PlayCircle : PauseCircle} />
-                  {wf.onHold ? "Unhold" : "Hold"}
-                </Button>
-              </span>
-            )}
-            <Gate k="salary_slip">
-              <PayslipMenu details={details} disabled={switching} />
-            </Gate>
-            <ExportMenu items={exportItems} disabled={switching} />
-            <Button asChild variant="outline" size="sm" className="h-9 gap-2">
-              <Link href={settingsPathFor(kind)} data-testid="pd-settings-link">
-                <SettingsIcon size={14} /> Settings
-              </Link>
-            </Button>
-          </div>
-          <div className="flex items-center gap-2" role="group" aria-label="Move between payrolls">
+      {/* Top row (owner 2026-12-02): the navigation on the left (Back, where this payroll stands, Previous / Next as
+          arrows) and every action on the right. The actions take the width that is left and only the buttons that
+          really do not fit move down, inside it: the row never drops as a whole and leaves the top empty. */}
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-start print:hidden" data-testid="pd-top-right">
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
+          <Button variant="outline" size="sm" className="h-9 shrink-0 gap-2" onClick={onBack} data-testid="pd-back">
+            <ArrowLeft size={14} /> {backLabel}
+          </Button>
+          <div className="flex shrink-0 items-center gap-1.5" role="group" aria-label="Move between payrolls">
             <span className="text-xs font-medium tabular-nums text-muted-foreground" data-testid="pd-position">
               {neighbours.position} of {neighbours.total}
             </span>
             <Button
               variant="outline"
               size="sm"
-              className="h-9 gap-1.5 px-2.5 sm:px-3"
+              className="h-9 w-9 px-0"
               aria-label="Previous payroll"
+              title="Previous payroll"
               ref={prevButton}
               disabled={neighbours.previousId === null || switching}
               onClick={() => {
@@ -196,13 +149,14 @@ export function DetailsHeader({
               }}
               data-testid="pd-prev"
             >
-              <ChevronLeft size={14} /> <span className="hidden sm:inline">Previous</span>
+              <ChevronLeft size={15} />
             </Button>
             <Button
               variant="outline"
               size="sm"
-              className="h-9 gap-1.5 px-2.5 sm:px-3"
+              className="h-9 w-9 px-0"
               aria-label="Next payroll"
+              title="Next payroll"
               ref={nextButton}
               disabled={neighbours.nextId === null || switching}
               onClick={() => {
@@ -212,14 +166,70 @@ export function DetailsHeader({
               }}
               data-testid="pd-next"
             >
-              <span className="hidden sm:inline">Next</span> <ChevronRight size={14} />
+              <ChevronRight size={15} />
             </Button>
           </div>
         </div>
+        <div
+          className="flex min-w-0 flex-1 flex-wrap items-center gap-2 lg:justify-end print:hidden"
+          data-testid="pd-actions"
+        >
+          {employee.phone && <PhoneButton phone={employee.phone} name={employee.name} />}
+          {pending && mayMarkCleared && (
+            <span title={locked ? lockedText : undefined}>
+              <Button
+                size="sm"
+                className="h-9 gap-2 bg-emerald-600 bg-none text-white hover:bg-emerald-700"
+                disabled={switching || markingPaid || locked}
+                onClick={onMarkPaid}
+                title="Update this payroll's status to Cleared"
+                data-testid="pd-mark-paid"
+              >
+                <BusyIcon busy={markingPaid} icon={CheckCircle2} /> Mark as Cleared
+              </Button>
+            </span>
+          )}
+          {wf && !wf.parked && !wf.releasedFrom && (
+            <span title={wf.holdBlocked || undefined}>
+              <Button
+                size="sm"
+                variant="outline"
+                className={cn(
+                  "h-9 gap-2 font-semibold",
+                  wf.onHold
+                    ? "border-sky-200 text-sky-700 hover:bg-sky-50"
+                    : "border-amber-300 text-amber-800 hover:bg-amber-50",
+                )}
+                disabled={switching || wf.busy || !!wf.holdBlocked}
+                onClick={() => void wf.toggleHold()}
+                title={
+                  wf.onHold
+                    ? "Take the hold off: back in the payroll and the bank file"
+                    : "Hold this salary: out of the bank file, HOLD on the Salary Statement"
+                }
+                data-testid="pd-hold"
+                data-on-hold={wf.onHold ? "true" : "false"}
+              >
+                <BusyIcon busy={wf.busy} icon={wf.onHold ? PlayCircle : PauseCircle} />
+                {wf.onHold ? "Unhold" : "Hold"}
+              </Button>
+            </span>
+          )}
+          <Gate k="salary_slip">
+            <PayslipMenu details={details} disabled={switching} />
+          </Gate>
+          <ExportMenu items={exportItems} disabled={switching} />
+          <Button asChild variant="outline" size="sm" className="h-9 gap-2">
+            <Link href={settingsPathFor(kind)} data-testid="pd-settings-link">
+              <SettingsIcon size={14} /> Settings
+            </Link>
+          </Button>
+        </div>
       </div>
 
-      <div className="mt-4 flex flex-wrap items-start justify-between gap-x-6 gap-y-4">
-        <div className="flex min-w-0 items-start gap-3 sm:gap-4">
+      {/* the employee on the left, (staff) the small Casual Leave card on the right edge */}
+      <div className="mt-5 flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
+        <div className="flex min-w-0 flex-1 items-start gap-3 sm:gap-4">
           <Avatar name={employee.name} size={56} className="text-base" />
           <div className="min-w-0">
             <h2 className="flex flex-wrap items-baseline gap-x-2 text-xl font-black text-gray-900 sm:text-2xl">
@@ -332,6 +342,9 @@ export function DetailsHeader({
             )}
           </div>
         </div>
+        {kind === "staff" && details.casualLeave && (
+          <CasualLeaveCard cl={details.casualLeave} monthName={period.label.split(" ")[0] || "this month"} />
+        )}
       </div>
     </header>
   );
@@ -353,7 +366,7 @@ function PhoneButton({ phone, name }: { phone: string; name: string }) {
       <Button
         type="button"
         variant="outline"
-        className="h-10 gap-2 rounded-xl border-sky-200 bg-sky-50 px-4 text-sm font-bold text-sky-800 hover:bg-sky-100"
+        className="h-9 gap-2 rounded-xl border-sky-200 bg-sky-50 px-3.5 text-sm font-bold text-sky-800 hover:bg-sky-100"
         onClick={() => void copy()}
         title={`${name}'s phone number: click to copy it`}
         data-testid="pd-phone"

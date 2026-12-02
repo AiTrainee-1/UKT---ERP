@@ -32,6 +32,7 @@ from .models import Payroll
 from .pf_esi import d2
 from .payroll_calendar import calendar_extras
 from .payroll_day_marks import attach_marks
+from .payroll_details_extras import casual_leave_block, loans_block, overtime_block
 from .payroll_insights import (
     KIND_LEGACY,
     KIND_PRODUCTION,
@@ -604,6 +605,11 @@ def _details_response(request: Request, pk: int, wanted: str) -> Response:
             "offDays": off_days,
             "calendarSync": sync,
             "advances": _advances_of(bd),
+            # staff (owner 2026-12-02, read-only): Casual Leave of the month, and the Salary Advance / Term Loan cards
+            "casualLeave": casual_leave_block(emp, payroll.year, payroll.month) if staff else None,
+            "loans": loans_block(emp, payroll.year, payroll.month, bd) if staff else None,
+            # staff (2026-12-02): the month's overtime and its claims, for the Overtime card of Pay & deductions
+            "overtime": overtime_block(emp, payroll.year, payroll.month, payroll.ot_amount) if staff else None,
             "notes": "\n".join(notes) or None,
             "history": _history(payroll, kind) if kind != KIND_LEGACY else [],
             "neighbours": _neighbours(request, payroll, kind)

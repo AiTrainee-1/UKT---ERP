@@ -1153,6 +1153,14 @@ class PayAndProfileIssueTests(TestCase):
         earned = sum(line["amount"] for line in d["earnings"] if line["kind"] == "earning")
         taken = sum(line["amount"] for line in d["deductions"] if line["kind"] == "deduction")
         self.assertEqual((earned - taken, d["money"]["net"]), (22560.0, 22560.0))
+        # the Salary Advance card (2026-12-02): the 2,000 instalment of the month, deducted by this payroll; no Term Loan
+        salary_advance = d["loans"]["salaryAdvance"]
+        self.assertEqual(
+            (salary_advance["label"], salary_advance["amount"], salary_advance["monthDue"], salary_advance["deducted"]),
+            ("Salary Advance", 5000.0, 2000.0, 2000.0),
+        )
+        self.assertEqual(salary_advance["state"], "deducted")
+        self.assertIsNone(d["loans"]["termLoan"])
         keys = set(_rule_items(d))
         self.assertTrue({line["ruleKey"] for line in [*d["earnings"], *d["deductions"]] if line["ruleKey"]} <= keys)
 
@@ -1313,6 +1321,10 @@ DETAILS_KEYS = {
     "context",
     # production (2026-11-06): which days the payroll pays after a pay-cycle change; null for staff
     "coverage",
+    # staff (2026-12-02): Casual Leave of the month and the Salary Advance / Term Loan cards; null for production
+    "casualLeave",
+    "loans",
+    "overtime",
 }
 
 

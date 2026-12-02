@@ -524,6 +524,56 @@ class WriteTests(SettingsBase):
         self.assertIn("windows_enabled", log.record_description)
 
 
+class SavedRulesApplyAtOnceTests(SettingsBase):
+    """Owner 2026-12-02: a saved Type 1 table had no effect: the OT days already detected kept the old allowance until the
+    15-minute pass ran (which, on the dev server that restarts on every code change, may never happen). A save that changes
+    the OT rules now re-checks the open months' OT days at once."""
+
+    DAY = date(2026, 10, 12)  # a Monday in the window the save re-checks (1 Oct - 14 Oct, TODAY)
+
+    def setUp(self):
+        super().setUp()
+        self.on(allowance_enabled=True, allowance_effective_from=date(2026, 10, 1))
+        self.worked(self.DAY, time(18, 40))  # 70 minutes after the 17:30 shift end: the 1 hour row, 30 minutes
+        self.rec(self.DAY)
+        from .overtime import sync_overtime
+
+        sync_overtime(date(2026, 10, 1), TODAY)
+
+    def row(self):
+        from .models import OvertimeRecord
+
+        return OvertimeRecord.objects.filter(employee=self.emp, date=self.DAY).first()
+
+    def test_raising_the_first_row_drops_a_day_below_it_at_once(self):
+        self.assertEqual((self.row().ot_type, self.row().allowance_minutes), ("allowance", 30))
+        rows = self.body()["allowanceRules"]
+        rows[0] = {**rows[0], "minExtraMinutes": 75, "label": "1 hour 15 minutes"}
+        r = self.put({"allowanceRules": rows})
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertIsNone(self.row())
+        self.assertIn(
+            "The overtime days from 1 Oct 2026 to today were checked again with the saved rules: 1 removed because they "
+            "no longer qualify.",
+            " ".join(r.json()["warnings"]),
+        )
+
+    def test_a_new_allowance_value_reaches_the_stored_day(self):
+        rows = self.body()["allowanceRules"]
+        rows[0] = {**rows[0], "allowanceMinutes": 45}
+        r = self.put({"allowanceRules": rows})
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(self.row().allowance_minutes, 45)
+        self.assertTrue(any("1 changed" in w for w in r.json()["warnings"]))
+
+    def test_a_save_that_does_not_touch_the_ot_rules_checks_nothing(self):
+        with mock.patch("api.overtime.sync_overtime") as sync:
+            r = self.put({"windows": {"enabled": True}})
+        self.assertEqual(r.status_code, 200, r.content)
+        sync.assert_not_called()
+        self.assertEqual(r.json()["warnings"], [])
+
+
 class LadderReachWarningTests(SettingsBase):
     """The Type 2 ladder is keyed on the day's LAST punch, but the attendance engine attaches a punch stamped on the NEXT
     calendar date to the working day only up to a cut-off (the shift end plus the Forgotten Last-Out Grace, never closer to

@@ -458,8 +458,9 @@ export function staffDetails(over: Partial<PayrollDetails> = {}): PayrollDetails
         kind: "deduction",
         ruleKey: "pf_rules",
       },
+      // the keys payroll_insights.money_lines really sends (late_penalty, permission_penalty, advances)
       {
-        key: "late",
+        key: "late_penalty",
         label: "Late deduction",
         note: "4 occurrences, 2 free, 2 billable: 0.5 shift",
         amount: 567.31,
@@ -467,7 +468,7 @@ export function staffDetails(over: Partial<PayrollDetails> = {}): PayrollDetails
         ruleKey: "late_slabs",
       },
       {
-        key: "advance",
+        key: "advances",
         label: "Advance recovery",
         note: "Advance #12, instalment 3 of 10",
         amount: 1000,

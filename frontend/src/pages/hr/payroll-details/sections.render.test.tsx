@@ -684,49 +684,179 @@ describe("the calendar's kinds of day, Sync and the salary split-up", () => {
 });
 
 describe("pay and deductions", () => {
-  it("advance recovery lists each recovery; the late deduction explains itself with its facts", async () => {
+  // the staff section was rebuilt (owner 2026-12-02): one salary statement, line by line, the split-up and the overtime
+  it("is one salary statement: fixed salary, loss of pay, earned; every deduction with how it was worked out; the net", async () => {
     await openStaff();
-    const advance = text(q("pd-advance-12"));
-    expect(advance).toContain("Advance #12");
-    expect(advance).toContain("Repayment #88 · Instalment 3 of 10");
-    expect(advance).toContain("₹1,000.00");
-    expect(text(q("pd-advances"))).not.toContain("Total recovered"); // one recovery needs no total
-    const late = text(q("pd-late-deduction"));
-    expect(late).toContain("3 late-in + 1 early-out = 4 occurrences; 2 free, 2 billable: 0.5 shift deducted.");
-    expect(late).toContain("late in3");
-    expect(late).toContain("free allowance2");
-    expect(late).toContain("billable2");
-    expect(late).toContain("shifts deducted0.5");
-    expect(text(q("pd-adjustment"))).toContain("HR made no adjustment to this payroll.");
-    expect(text(q("pd-overtime"))).toContain("No overtime pay on this payroll.");
+    expect(text(q("pd-pay-earnings"))).toBe("₹26,663.46");
+    expect(text(q("pd-pay-deductions"))).toBe("₹3,167.23");
+    expect(text(q("pd-pay-net"))).toBe("₹23,496.23");
+    expect(text(q("pd-pay-line-fixed"))).toContain("₹29,500.00");
+    expect(text(q("pd-pay-line-lop"))).toBe("Loss of pay2.5 of 26 days not paid × ₹1,134.62− ₹2,836.54");
+    expect(text(q("pd-pay-line-earned"))).toBe("Salary earned for October23.5 of 26 days paid₹26,663.46");
+    expect(text(q("pd-pay-line-late"))).toBe("Late attendance4 occurrences, 2 free, 2 billable: 0.5 shift− ₹567.31");
+    expect(text(q("pd-pay-line-permission"))).toBe("PermissionsNo permission deduction₹0.00");
+    expect(text(q("pd-pay-line-salary_advance"))).toBe("Salary AdvanceNo salary advance this month₹0.00");
+    expect(text(q("pd-pay-line-term_loan"))).toBe("Term LoanNo term loan this month₹0.00");
+    // an advance whose kind the server did not name is still listed on its own
+    expect(text(q("pd-pay-line-advance"))).toContain("− ₹1,000.00");
+    expect(text(q("pd-pay-line-pf"))).toContain("− ₹1,599.92");
+    expect(q("pd-pay-line-statutory")).toBeNull();
+    expect(text(q("pd-pay-deductions-group-total"))).toBe("₹3,167.23");
+    expect(text(q("pd-pay-net-line"))).toContain("₹23,496.23");
+    // no HR note: no note card
+    expect(q("pd-adjustment")).toBeNull();
   });
 
-  it("shows HR's note, the bonus, overtime, and a total when several advances were recovered", async () => {
+  it("shows HR's note, overtime pay and the Excess as earnings, and the salary advance and term loan by name", async () => {
     const base = staffDetails();
+    const card = (type: "general" | "term", label: string, deducted: number) => ({
+      type,
+      label,
+      amount: deducted * 5,
+      monthDue: deducted,
+      deducted,
+      paidOtherwise: 0,
+      outstanding: 0,
+      state: "deducted" as const,
+      advances: [],
+    });
     world.staff.set(
       101,
       staffDetails({
         notes: "Festival bonus approved by the MD",
         money: { ...base.money, bonus: 500, otAmount: 250 },
-        advances: [
-          { advanceId: 12, repaymentId: 88, amount: 1000, notes: null },
-          { advanceId: 19, repaymentId: 91, amount: 250.5, notes: "Last instalment" },
-        ],
+        loans: { salaryAdvance: card("general", "Salary Advance", 600), termLoan: card("term", "Term Loan", 400) },
       }),
     );
     await openStaff();
     expect(text(q("pd-adjustment-note"))).toBe("Festival bonus approved by the MD");
-    expect(text(q("pd-adjustment"))).toContain("+ ₹500.00");
-    expect(text(q("pd-overtime"))).toContain("+ ₹250.00");
-    expect(text(q("pd-advances"))).toContain("Total recovered");
-    expect(text(q("pd-advances"))).toContain("₹1,250.50");
-    expect(text(q("pd-advance-19"))).toContain("Last instalment");
+    expect(text(q("pd-pay-line-ot"))).toContain("+ ₹250.00");
+    expect(text(q("pd-pay-line-excess"))).toContain("+ ₹500.00");
+    expect(text(q("pd-pay-earnings-group-total"))).toBe("₹27,413.46");
+    expect(text(q("pd-pay-line-salary_advance"))).toBe(
+      "Salary Advance₹3,000.00 taken · ₹600.00 due this month− ₹600.00",
+    );
+    expect(text(q("pd-pay-line-term_loan"))).toContain("− ₹400.00");
+    // the 1,000 recovered is all named: nothing left as an unnamed advance
+    expect(q("pd-pay-line-advance")).toBeNull();
   });
 
-  it("a clean payroll has no advance and no late deduction panel", async () => {
-    await openLoaded("/hr/payroll/details/102", null);
-    expect(text(q("pd-advances"))).toContain("No advance was recovered in this payroll.");
-    expect(q("pd-late-deduction")).toBeNull();
+  it("says when PF / ESI / TDS were not deducted", async () => {
+    world.staff.set(101, staffDetails({ deductions: [] }));
+    await openStaff();
+    expect(text(q("pd-pay-line-statutory"))).toBe("PF / ESI / TDS: not deducted for this employee");
+    expect(text(q("pd-pay-line-late"))).toContain("₹0.00");
+  });
+
+  it("the overtime card: totals at once, the days and the claims behind Show details", async () => {
+    const claim = {
+      id: 501,
+      kind: "ot_shift",
+      kindLabel: "OT shift credit",
+      otDate: "2026-10-05",
+      what: "OT shift compensation claim (0.50 shift on 20 Oct 2026)",
+      minutes: null,
+      shifts: 0.5,
+      useDate: "2026-10-20",
+      status: "pending" as const,
+      statusLabel: "Waiting for HR",
+      stage: "hr",
+      raisedByRole: "employee",
+      requestedBy: "Meena",
+      createdAt: "2026-10-06T10:00:00+05:30",
+      reviewedBy: null,
+      reviewedAt: null,
+      reviewComment: null,
+      steps: [
+        { label: "Department Head", state: "approved", by: "Ramesh", at: "2026-10-07T09:00:00+05:30", comment: null },
+        { label: "HR", state: "pending", by: null, at: null, comment: null },
+      ],
+    };
+    const record = (id: number, date: string, state: "pending" | "unclaimed", withClaim: boolean) => ({
+      id,
+      date,
+      otMinutes: 150,
+      otText: "2 h 30 min",
+      shiftEnd: "17:30",
+      lastPunch: "20:00",
+      lastPunchNextDay: false,
+      type: "type2" as const,
+      allowanceMinutes: null,
+      shifts: 0.5,
+      valueText: "0.50 shift",
+      decision: null,
+      state,
+      claimBy: "2026-11-08",
+      claim: withClaim ? claim : null,
+    });
+    world.staff.set(
+      101,
+      staffDetails({
+        overtime: {
+          days: 2,
+          totalMinutes: 300,
+          totalText: "5 h",
+          type1: { days: 0, allowanceMinutes: 0 },
+          type2: { days: 2, shifts: 1 },
+          claimed: 1,
+          pending: 1,
+          approved: 0,
+          rejected: 0,
+          unclaimed: 1,
+          expired: 0,
+          decidedByHr: 0,
+          paidInSalary: 0,
+          records: [record(1, "2026-10-05", "pending", true), record(2, "2026-10-12", "unclaimed", false)],
+          claims: [claim],
+        },
+      }),
+    );
+    await openStaff();
+    expect(text(q("pd-overtime"))).toContain("5 h over 2 days in October 2026");
+    expect(text(q("pd-overtime-stats"))).toContain("Claimed1");
+    expect(text(q("pd-overtime-stats"))).toContain("claim by 8 Nov 2026");
+    // the details stay closed until asked for
+    expect(q("pd-overtime-details")).toBeNull();
+    click(must("pd-overtime-toggle"));
+    await settle(5);
+    expect(text(q("pd-overtime-toggle"))).toBe("Hide details");
+    expect(text(q("pd-ot-2026-10-05"))).toContain("Waiting for HR");
+    expect(text(q("pd-ot-2026-10-12"))).toContain("Not claimed");
+    const history = text(q("pd-ot-claim-501"));
+    expect(history).toContain("Raised by the employee (Meena)");
+    expect(history).toContain("Department Headapproved by Ramesh");
+    expect(history).toContain("HRwaiting");
+    click(must("pd-overtime-toggle"));
+    await settle(5);
+    expect(q("pd-overtime-details")).toBeNull();
+  });
+
+  it("a month without overtime says so, with nothing to open", async () => {
+    world.staff.set(
+      101,
+      staffDetails({
+        overtime: {
+          days: 0,
+          totalMinutes: 0,
+          totalText: "0 min",
+          type1: { days: 0, allowanceMinutes: 0 },
+          type2: { days: 0, shifts: 0 },
+          claimed: 0,
+          pending: 0,
+          approved: 0,
+          rejected: 0,
+          unclaimed: 0,
+          expired: 0,
+          decidedByHr: 0,
+          paidInSalary: 0,
+          records: [],
+          claims: [],
+        },
+      }),
+    );
+    await openStaff();
+    expect(text(q("pd-overtime-empty"))).toContain("No overtime was detected");
+    expect(q("pd-overtime-toggle")).toBeNull();
   });
 
   it("a production payroll shows the note HR typed", async () => {

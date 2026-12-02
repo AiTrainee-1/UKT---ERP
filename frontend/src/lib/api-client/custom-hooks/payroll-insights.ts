@@ -351,6 +351,140 @@ export type PayrollSalaryBreakup = {
   components: { key: string; label: string; full: number; earned: number; portion: "first" | "second" }[];
 };
 
+/** One Casual Leave day held in the payroll's month (approved, or waiting for approval). */
+export type PayrollCasualLeaveDay = {
+  date: string;
+  portion: "full" | "first_half" | "second_half";
+  portionLabel: string;
+  days: number;
+  status: "approved" | "pending";
+  /** On a new-rule birthday: a paid birthday leave that uses no Casual Leave balance. */
+  birthday: boolean;
+};
+
+/** Staff (2026-12-02): Casual Leave of the payroll's month: eligibility under the policy and the days taken. */
+export type PayrollCasualLeave = {
+  eligible: boolean;
+  reasonCode: "not_staff" | "no_join_date" | "under_service" | null;
+  /** Why not eligible ("Eligible from 15 Feb 2027 (3/6 months of service)"); null when eligible. */
+  reason: string | null;
+  eligibleFrom: string | null;
+  /** "1 day a month, after 6 months of service" */
+  policy: string;
+  /** What may still be asked for with a date in the month; null when not eligible or no balance is kept. */
+  remaining: number | null;
+  usedDays: number;
+  pendingDays: number;
+  days: PayrollCasualLeaveDay[];
+};
+
+/** Where a loan card's month stands against THIS payroll. */
+export type PayrollLoanState = "deducted" | "partly" | "not_deducted" | "nothing_due" | "paid_otherwise";
+
+export type PayrollLoanItem = {
+  id: number;
+  amount: number;
+  takenOn: string | null;
+  status: string;
+  /** Term Loan: the monthly instalment and how many months. */
+  emi: number | null;
+  months: number | null;
+  /** "Nov 2026": the month repayment starts. */
+  startsIn: string | null;
+  totalRepaid: number;
+  outstanding: number;
+  /** Due in the payroll's month (from the salary or paid another way). */
+  monthDue: number;
+  /** What this payroll deducted for it. */
+  deducted: number;
+  paidOtherwise: number;
+  otherMethod: string | null;
+  /** The next instalment after the month ("Jan 2027"). */
+  nextDue: string | null;
+  state: PayrollLoanState;
+};
+
+export type PayrollLoanCard = {
+  type: "general" | "term";
+  label: string;
+  amount: number;
+  monthDue: number;
+  deducted: number;
+  paidOtherwise: number;
+  outstanding: number;
+  state: PayrollLoanState;
+  advances: PayrollLoanItem[];
+};
+
+/** One compensation claim of an overtime day, with its approval steps (the HOD, then HR when the claim needs both). */
+export type PayrollOtClaim = {
+  id: number;
+  kind: string;
+  kindLabel: string | null;
+  otDate: string | null;
+  /** "OT shift compensation claim (0.50 shift on 20 Nov 2026)" */
+  what: string | null;
+  minutes: number | null;
+  shifts: number | null;
+  useDate: string | null;
+  status: "pending" | "approved" | "rejected";
+  statusLabel: string | null;
+  stage: string | null;
+  raisedByRole: string | null;
+  requestedBy: string | null;
+  createdAt: string | null;
+  reviewedBy: string | null;
+  reviewedAt: string | null;
+  reviewComment: string | null;
+  steps: { label: string; state: string | null; by: string | null; at: string | null; comment: string | null }[];
+};
+
+/** Where one overtime day stands: claimed (pending / approved), rejected (may be claimed again), unclaimed, past its
+ *  claim deadline, decided by HR (Pay / relaxation) or worth nothing to claim. */
+export type PayrollOtState = "pending" | "approved" | "rejected" | "unclaimed" | "expired" | "decided" | "none";
+
+export type PayrollOtRecord = {
+  id: number;
+  date: string;
+  otMinutes: number;
+  /** "1 h 15 min" */
+  otText: string;
+  shiftEnd: string | null;
+  lastPunch: string | null;
+  lastPunchNextDay: boolean;
+  /** type1 = next-day late-in allowance, type2 = shift compensation, legacy = an older record */
+  type: "type1" | "type2" | "legacy";
+  allowanceMinutes: number | null;
+  shifts: number | null;
+  /** "30 min late-in allowance" / "0.50 shift" */
+  valueText: string;
+  /** HR's own decision on the day ("Paid in salary", "Given as relaxation"), if any */
+  decision: string | null;
+  state: PayrollOtState;
+  /** the last day it may be claimed */
+  claimBy: string | null;
+  claim: PayrollOtClaim | null;
+};
+
+/** Staff (2026-12-02): the month's overtime, its claims and what the payroll paid for it. */
+export type PayrollOvertime = {
+  days: number;
+  totalMinutes: number;
+  totalText: string;
+  type1: { days: number; allowanceMinutes: number };
+  type2: { days: number; shifts: number };
+  claimed: number;
+  pending: number;
+  approved: number;
+  rejected: number;
+  unclaimed: number;
+  expired: number;
+  decidedByHr: number;
+  paidInSalary: number;
+  records: PayrollOtRecord[];
+  claims: PayrollOtClaim[];
+};
+
 export type PayrollDetails = {
   payrollId: number;
   kind: PayrollKind | "legacy_session";
@@ -423,6 +557,12 @@ export type PayrollDetails = {
   issueCounts: { total: number; bySeverity: Record<IssueSeverity, number>; byCode: Record<string, number> };
   days: PayrollDay[];
   advances: { advanceId: number; repaymentId: number; amount: number; notes: string | null }[];
+  /** Staff (2026-12-02): Casual Leave of the month; null for production. Absent from an older server. */
+  casualLeave?: PayrollCasualLeave | null;
+  /** Staff (2026-12-02): the Salary Advance / Term Loan cards (a type with nothing for the month is null). */
+  loans?: { salaryAdvance: PayrollLoanCard | null; termLoan: PayrollLoanCard | null } | null;
+  /** Staff (2026-12-02): the month's overtime days, claims and approvals; null for production. */
+  overtime?: PayrollOvertime | null;
   /** Notes HR typed when adjusting (Payroll.notes). */
   notes: string | null;
   /** The same employee's earlier payrolls of the same kind, newest first (up to 6). */

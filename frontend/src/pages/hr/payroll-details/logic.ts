@@ -8,6 +8,7 @@ import {
   type PayrollDetails,
   type PayrollIssue,
   type PayrollKind,
+  type PayrollLoanCard,
   type RuleGroup,
   type RuleItem,
 } from "@/lib/api-client/custom-hooks";
@@ -797,6 +798,282 @@ export function grossLine(work: ReturnType<typeof workTile>): string {
   return holidays > 0
     ? `earned for ${work.paid} of ${work.outOf} days (${work.value} worked + ${holidays} paid ${holidays === 1 ? "holiday" : "holidays"})`
     : `earned for ${work.paid} of ${work.outOf} days`;
+}
+
+// ── The staff cards of 2026-12-02: Days worked, Deductions, Salary Advance / Term Loan ──
+
+const round2 = (n: number): number => Math.round(n * 100) / 100;
+
+/**
+ * The staff "Days worked" card (owner 2026-12-02): the company's working days of the month (the 26/27-day count, holidays
+ * included), the days actually worked (shifts earned, without paid leave), the holidays inside the company count, and the
+ * paid leave and loss-of-pay days when there are any. An older payroll (no `workingDays`) divided by its working days and
+ * paid no holiday: its company count is the read-time `companyDays`, so its holidays still show.
+ */
+export type DaysBreakdown = {
+  company: number | null;
+  worked: number | null;
+  holidays: number;
+  paidLeave: number;
+  lop: number;
+};
+
+export function daysBreakdown(details: Pick<PayrollDetails, "summary">): DaysBreakdown {
+  const s = details.summary ?? {};
+  const n = (key: string) => summaryNumber(s, key);
+  const holidaysPaid = n("workingDays") !== null;
+  const divisor = n("totalWorkingDays");
+  const working = holidaysPaid ? n("workingDays") : divisor;
+  const companyDays = n("companyDays");
+  const company = companyDays !== null && companyDays > 0 ? companyDays : divisor;
+  const holidays =
+    company !== null && working !== null ? Math.max(0, round2(company - working)) : (n("holidayDays") ?? 0);
+  const paidLeave = n("paidLeaveDays") ?? 0;
+  const all = holidaysPaid ? (n("workedDays") ?? n("presentDays")) : (n("effectivePaidDays") ?? n("presentDays"));
+  return {
+    company,
+    worked: all === null ? null : Math.max(0, round2(all - paidLeave)),
+    holidays,
+    paidLeave,
+    lop: round2((n("absentDays") ?? 0) + (n("unpaidLeaveDays") ?? 0)),
+  };
+}
+
+/** The staff Deductions card (owner 2026-12-02): only what late attendance and permissions took off the salary. */
+export function latePermissionDeductions(details: Pick<PayrollDetails, "deductions">): {
+  late: number;
+  permission: number;
+  total: number;
+} {
+  const amount = (key: string) =>
+    (details.deductions ?? []).filter((l) => l.key === key).reduce((sum, l) => sum + (l.amount || 0), 0);
+  const late = round2(amount("late_penalty"));
+  const permission = round2(amount("permission_penalty"));
+  return { late, permission, total: round2(late + permission) };
+}
+
+export type DeductionPart = {
+  key: "late_permission" | "salary_advance" | "term_loan" | "advance" | "statutory" | "hr";
+  label: string;
+  amount: number;
+};
+
+const LATE_PERMISSION_KEYS = new Set(["late_penalty", "permission_penalty"]);
+const OWN_KEYS = new Set([...LATE_PERMISSION_KEYS, "advances", "hr_deduction"]);
+
+/**
+ * The staff payroll's deductions by kind, for the gross-to-net line (owner 2026-12-02: the salary advance and the term
+ * loan are never shown lumped in with the other deductions): late & permission, salary advance, term loan (what THIS
+ * payroll deducted for each), any advance recovery whose kind is unknown, PF / ESI / TDS, and HR's own change. Only the
+ * kinds with an amount. Null when the parts do not add up to the payroll's own deductions (then the plain total is shown).
+ */
+export function deductionParts(
+  details: Pick<PayrollDetails, "deductions" | "money" | "loans">,
+): DeductionPart[] | null {
+  const lines = (details.deductions ?? []).filter((l) => l.kind === "deduction");
+  const sum = (pick: (key: string) => boolean) =>
+    round2(lines.filter((l) => pick(l.key)).reduce((s, l) => s + (l.amount || 0), 0));
+  const advances = sum((k) => k === "advances");
+  const salaryAdvance = Math.min(advances, details.loans?.salaryAdvance?.deducted ?? 0);
+  const termLoan = Math.min(round2(advances - salaryAdvance), details.loans?.termLoan?.deducted ?? 0);
+  const parts: DeductionPart[] = [
+    { key: "late_permission", label: "late & permission", amount: sum((k) => LATE_PERMISSION_KEYS.has(k)) },
+    { key: "salary_advance", label: "salary advance", amount: salaryAdvance },
+    { key: "term_loan", label: "term loan", amount: termLoan },
+    { key: "advance", label: "advance recovery", amount: round2(advances - salaryAdvance - termLoan) },
+    { key: "statutory", label: "PF / ESI / TDS", amount: sum((k) => !OWN_KEYS.has(k)) },
+    { key: "hr", label: "HR adjustment", amount: sum((k) => k === "hr_deduction") },
+  ].filter((p) => Math.abs(p.amount) >= 0.005) as DeductionPart[];
+  const total = parts.reduce((s, p) => s + p.amount, 0);
+  return Math.abs(total - (details.money?.deductions ?? 0)) < 0.5 ? parts : null;
+}
+
+// ── The staff salary statement (owner 2026-12-02: Pay & deductions, line by line) ──
+
+export type StatementLine = {
+  key: string;
+  label: string;
+  /** How the line was worked out, in words. */
+  note: string | null;
+  /** Always positive; `sign` says which way it goes. */
+  amount: number;
+  sign: "+" | "-" | "=";
+  /** A subtotal (salary earned) drawn stronger. */
+  strong?: boolean;
+};
+
+export type PayStatement = {
+  monthly: number | null;
+  earnings: StatementLine[];
+  earningsTotal: number;
+  deductions: StatementLine[];
+  deductionsTotal: number;
+  /** PF, ESI or TDS was deducted (else the statement says they do not apply). */
+  statutoryApplies: boolean;
+  /** What the saved net differs from earnings - deductions by: the round-up to the next rupee, or another difference. */
+  rounding: { amount: number; label: string } | null;
+  net: number;
+};
+
+/**
+ * The whole staff salary of the month as one statement, from the payroll's own stored figures (nothing is recomputed):
+ * the fixed monthly salary, the loss of pay (the days of the company month not paid, at the daily rate), the salary
+ * earned, overtime pay and HR's Excess as earnings; late attendance, permissions, the Salary Advance and the Term Loan
+ * (what THIS payroll deducted for each), PF / ESI / TDS when deducted, HR's own change and a Detection as deductions; the
+ * totals and the net payable.
+ */
+export function payStatement(details: PayrollDetails): PayStatement {
+  const { money } = details;
+  const lines = (details.deductions ?? []).filter((l) => l.kind === "deduction");
+  const line = (key: string) => lines.find((l) => l.key === key) ?? null;
+  const sum = (keys: string[]) =>
+    round2(lines.filter((l) => keys.includes(l.key)).reduce((s, l) => s + (l.amount || 0), 0));
+  const work = workTile(details, "staff");
+  const monthly = money.monthlySalary;
+  const earned = round2(money.gross ?? 0);
+  const ot = round2(money.otAmount ?? 0);
+  const bonus = round2(money.bonus ?? 0);
+  const rate = money.dailyRate;
+  const divisor = work.outOf !== null ? Number(work.outOf) : null;
+  const paid = Number(work.paid ?? work.value);
+  const unpaid = divisor !== null && Number.isFinite(paid) ? round2(Math.max(0, divisor - paid)) : null;
+
+  const earnings: StatementLine[] = [];
+  if (monthly) {
+    earnings.push({
+      key: "fixed",
+      label: "Fixed monthly salary",
+      note: "The full salary for the month",
+      amount: monthly,
+      sign: "=",
+    });
+    const lop = round2(monthly - earned);
+    earnings.push({
+      key: "lop",
+      label: "Loss of pay",
+      note:
+        unpaid !== null && divisor !== null
+          ? `${trimNumber(unpaid)} of ${trimNumber(divisor)} days not paid${rate ? ` × ${inr2(rate)}` : ""}`
+          : "Days of the month not paid",
+      amount: Math.max(0, lop),
+      sign: "-",
+    });
+  }
+  const monthName = details.period.label.split(" ")[0] || "the month";
+  earnings.push({
+    key: "earned",
+    label: `Salary earned for ${monthName}`,
+    note: divisor !== null && Number.isFinite(paid) ? `${trimNumber(paid)} of ${trimNumber(divisor)} days paid` : null,
+    amount: earned,
+    sign: "=",
+    strong: true,
+  });
+  if (ot > 0) {
+    const note = (details.earnings ?? []).find((l) => l.key === "ot_pay")?.note ?? "Overtime HR assigned as Pay";
+    earnings.push({ key: "ot", label: "Overtime pay", note, amount: ot, sign: "+" });
+  }
+  if (bonus > 0) {
+    earnings.push({
+      key: "excess",
+      label: "Excess added by HR",
+      note: "Staff Payroll → Excess",
+      amount: bonus,
+      sign: "+",
+    });
+  }
+
+  const loanNote = (card: PayrollLoanCard | null | undefined, kind: string): string => {
+    if (!card) return `No ${kind} this month`;
+    const due = card.monthDue > 0 ? `${inr2(card.monthDue)} due this month` : "Nothing due this month";
+    return `${inr2(card.amount)} taken · ${due}`;
+  };
+  const salaryAdvance = round2(details.loans?.salaryAdvance?.deducted ?? 0);
+  const termLoan = round2(details.loans?.termLoan?.deducted ?? 0);
+  const advances = sum(["advances"]);
+  const otherAdvance = round2(advances - salaryAdvance - termLoan);
+  const deductions: StatementLine[] = [
+    {
+      key: "late",
+      label: "Late attendance",
+      note: line("late_penalty")?.note ?? "No late deduction",
+      amount: sum(["late_penalty"]),
+      sign: "-",
+    },
+    {
+      key: "permission",
+      label: "Permissions",
+      note: line("permission_penalty")?.note ?? "No permission deduction",
+      amount: sum(["permission_penalty"]),
+      sign: "-",
+    },
+    {
+      key: "salary_advance",
+      label: "Salary Advance",
+      note: loanNote(details.loans?.salaryAdvance, "salary advance"),
+      amount: salaryAdvance,
+      sign: "-",
+    },
+    {
+      key: "term_loan",
+      label: "Term Loan",
+      note: loanNote(details.loans?.termLoan, "term loan"),
+      amount: termLoan,
+      sign: "-",
+    },
+  ];
+  if (otherAdvance >= 0.005) {
+    deductions.push({
+      key: "advance",
+      label: "Advance recovery",
+      note: line("advances")?.note ?? null,
+      amount: otherAdvance,
+      sign: "-",
+    });
+  }
+  const statutory = lines.filter((l) => ["pf", "esi", "tds"].includes(l.key) && (l.amount || 0) > 0);
+  for (const l of statutory) {
+    deductions.push({ key: l.key, label: l.label, note: l.note ?? null, amount: round2(l.amount), sign: "-" });
+  }
+  const hr = sum(["hr_deduction"]);
+  if (Math.abs(hr) >= 0.005) {
+    deductions.push({
+      key: "hr",
+      label: hr > 0 ? "HR deduction adjustment" : "HR deduction reduced",
+      note: line("hr_deduction")?.note ?? null,
+      amount: Math.abs(hr),
+      sign: hr > 0 ? "-" : "+",
+    });
+  }
+  if (bonus < 0) {
+    deductions.push({
+      key: "detection",
+      label: "Detection by HR",
+      note: "Staff Payroll → Excess",
+      amount: -bonus,
+      sign: "-",
+    });
+  }
+
+  const earningsTotal = round2(earned + ot + Math.max(0, bonus));
+  const deductionsTotal = round2((money.deductions ?? 0) + Math.max(0, -bonus));
+  const net = round2(money.net ?? 0);
+  const gap = round2(net - (earningsTotal - deductionsTotal));
+  return {
+    monthly: monthly ?? null,
+    earnings,
+    earningsTotal,
+    deductions,
+    deductionsTotal,
+    statutoryApplies: statutory.length > 0,
+    rounding:
+      Math.abs(gap) < 0.005
+        ? null
+        : {
+            amount: gap,
+            label: gap > 0 && gap < 1 ? "Rounded up to the next rupee" : "Difference in the saved net salary",
+          },
+    net,
+  };
 }
 
 /** The Gross -> Deductions -> Net bar: how much of the gross went on deductions, and what the figures add up to. */

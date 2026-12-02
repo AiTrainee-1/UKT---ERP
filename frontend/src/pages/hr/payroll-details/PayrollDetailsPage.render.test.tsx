@@ -247,17 +247,26 @@ describe("the dashboard", () => {
     expect(text(q("pd-kpi-salary-value"))).toBe("₹29,500");
     expect(text(q("pd-kpi-salary"))).toContain("Monthly salary");
     expect(text(q("pd-kpi-gross"))).toContain("₹26,663");
-    expect(text(q("pd-kpi-gross"))).toContain("earned for 23.5 of 26 working days");
+    // every tile's details as label / value lines (owner 2026-12-02); the old sentence stays as the hover text
+    expect(text(q("pd-kpi-gross-parts"))).toBe("Days paid23.5 of 26");
+    expect(q("pd-kpi-gross-parts")!.getAttribute("title")).toBe("earned for 23.5 of 26 working days");
     expect(text(q("pd-kpi-perday"))).toContain("Per day salary");
     expect(text(q("pd-kpi-perday"))).toContain("₹1,134.62");
-    expect(text(q("pd-kpi-perday"))).toContain("₹29,500 over 26 working days");
-    expect(text(q("pd-kpi-deductions"))).toContain("₹3,167");
-    expect(text(q("pd-kpi-deductions"))).toContain("11.9% of gross");
+    expect(text(q("pd-kpi-perday-parts"))).toBe("Monthly salary₹29,500Divided by26 days");
+    // Deductions (owner 2026-12-02): only late attendance and permissions; the advance and PF are not in it
+    expect(text(q("pd-kpi-deductions-value"))).toBe("₹567");
+    expect(text(q("pd-kpi-deductions-late"))).toBe("Late attendance₹567");
+    expect(text(q("pd-kpi-deductions-permission"))).toBe("Permissions₹0");
     expect(text(q("pd-net-bridge"))).toContain("₹23,496");
     expect(text(q("pd-status"))).toBe("Pending");
+    // Days worked (owner 2026-12-02): the company's working days, the days actually worked (paid leave apart), the holidays
     expect(text(q("pd-kpi-days"))).toContain("Days worked");
-    expect(text(q("pd-kpi-days-value"))).toBe("23.5 / 26");
-    expect(text(q("pd-kpi-days"))).toContain("21 present · 2 paid leave · 1 half · 2 LOP");
+    expect(text(q("pd-kpi-days-value"))).toBe("21.5 / 26");
+    expect(text(q("pd-kpi-company-days"))).toBe("Working days26");
+    expect(text(q("pd-kpi-worked-days"))).toBe("Actually worked21.5");
+    expect(text(q("pd-kpi-holidays"))).toBe("Holidays (included)0");
+    expect(text(q("pd-kpi-paid-leave"))).toBe("Paid leave2");
+    expect(text(q("pd-kpi-lop"))).toBe("Loss of pay2");
     // the rules are not part of this page: no tile for them
     expect(q("pd-kpi-rules")).toBeNull();
   });
@@ -267,8 +276,11 @@ describe("the dashboard", () => {
     const bridge = text(q("pd-net-bridge"));
     expect(bridge).toContain("From gross to net");
     expect(bridge).toContain("₹26,663.46");
-    expect(bridge).toContain("₹3,167.23");
     expect(bridge).toContain("₹23,496.23");
+    // the deductions by kind (owner 2026-12-02): an advance is never lumped in with the rest
+    expect(text(q("pd-net-bridge-text"))).toBe(
+      "Gross ₹26,663.46 - late & permission ₹567.31 - advance recovery ₹1,000.00 - PF / ESI / TDS ₹1,599.92 = net ₹23,496.23",
+    );
     expect(q("pd-net-bridge-bar")!.getAttribute("aria-label")).toBe(
       "Gross ₹26,663.46, deductions ₹3,167.23, net payable ₹23,496.23",
     );
@@ -827,5 +839,166 @@ describe("PF, ESI and TDS", () => {
     await settle(20);
     expect(world.requests().some((r) => r.includes("/304/breakdown"))).toBe(false);
     expect(q("pd-section-statutory")).toBeNull();
+  });
+});
+
+describe("Casual Leave and the Salary Advance / Term Loan cards (owner 2026-12-02)", () => {
+  const CL = {
+    eligible: true,
+    reasonCode: null,
+    reason: null,
+    eligibleFrom: "2024-12-03",
+    policy: "1 day a month, after 6 months of service",
+    remaining: 1,
+    usedDays: 1,
+    pendingDays: 0.5,
+    days: [
+      { date: "2026-10-12", portion: "full", portionLabel: "Full day", days: 1, status: "approved", birthday: false },
+      {
+        date: "2026-10-20",
+        portion: "first_half",
+        portionLabel: "Half day (first half)",
+        days: 0.5,
+        status: "pending",
+        birthday: false,
+      },
+    ],
+  } as const;
+  const ADVANCE = {
+    type: "general",
+    label: "Salary Advance",
+    amount: 5000,
+    monthDue: 1000,
+    deducted: 1000,
+    paidOtherwise: 0,
+    outstanding: 4000,
+    state: "deducted",
+    advances: [
+      {
+        id: 12,
+        amount: 5000,
+        takenOn: "2026-09-21",
+        status: "approved",
+        emi: null,
+        months: null,
+        startsIn: "Oct 2026",
+        totalRepaid: 1000,
+        outstanding: 4000,
+        monthDue: 1000,
+        deducted: 1000,
+        paidOtherwise: 0,
+        otherMethod: null,
+        nextDue: null,
+        state: "deducted",
+      },
+    ],
+  } as const;
+
+  const open = async (over: Parameters<typeof staffDetails>[0]) => {
+    world.staff.set(101, staffDetails(over));
+    await openStaff();
+  };
+
+  it("shows whether the employee may take Casual Leave and the dates taken in the month", async () => {
+    await open({ casualLeave: { ...CL, days: [...CL.days] } });
+    const card = must("pd-cl-card");
+    expect(card.dataset.eligible).toBe("true");
+    expect(text(q("pd-cl-eligibility"))).toBe("Eligible");
+    expect(text(q("pd-cl-used"))).toBe("Used in October: 1 day");
+    expect(text(q("pd-cl-dates"))).toContain("12 OctFull day");
+    expect(text(q("pd-cl-dates"))).toContain("20 OctHalf day (first half) · waiting");
+    expect(text(q("pd-cl-left"))).toBe("1 day left to take");
+    // it sits in the row of the employee's name, after the name block
+    expect(must("pd-employee-name").closest("header")!.contains(card)).toBe(true);
+  });
+
+  it("says why an employee is not eligible yet", async () => {
+    await open({
+      casualLeave: {
+        ...CL,
+        eligible: false,
+        reasonCode: "under_service",
+        reason: "Eligible from 15 Feb 2027 (3/6 months of service)",
+        remaining: null,
+        usedDays: 0,
+        pendingDays: 0,
+        days: [],
+      },
+    });
+    expect(text(q("pd-cl-eligibility"))).toBe("Not eligible");
+    expect(text(q("pd-cl-reason"))).toBe("Eligible from 15 Feb 2027 (3/6 months of service)");
+    expect(text(q("pd-cl-used"))).toBe("Not used in October");
+    expect(q("pd-cl-left")).toBeNull();
+  });
+
+  it("gives the salary advance its own card, names it in the gross-to-net line, and hides a loan never taken", async () => {
+    await open({ loans: { salaryAdvance: { ...ADVANCE, advances: [...ADVANCE.advances] }, termLoan: null } });
+    // a plain amount tile (owner 2026-12-02): the amount, this month's amount and what was deducted, nothing more
+    expect(text(q("pd-loan-salary-advance"))).toBe("Salary Advance₹5,000StatusDeductedThis month₹1,000Deducted₹1,000");
+    expect(text(q("pd-loan-salary-advance-status"))).toBe("Deducted");
+    expect(text(q("pd-loan-salary-advance-value"))).toBe("₹5,000");
+    expect(q("pd-loan-term-loan")).toBeNull();
+    expect(text(q("pd-bridge-part-salary_advance"))).toBe("- salary advance ₹1,000.00");
+    expect(q("pd-bridge-part-advance")).toBeNull();
+    // the Deductions card is still only late + permission
+    expect(text(q("pd-kpi-deductions-value"))).toBe("₹567");
+  });
+
+  it("shows a term loan instalment the payroll did not deduct", async () => {
+    await open({
+      loans: {
+        salaryAdvance: null,
+        termLoan: {
+          ...ADVANCE,
+          type: "term",
+          label: "Term Loan",
+          amount: 30000,
+          monthDue: 5000,
+          deducted: 0,
+          outstanding: 30000,
+          state: "not_deducted",
+          advances: [
+            {
+              ...ADVANCE.advances[0],
+              id: 13,
+              amount: 30000,
+              emi: 5000,
+              months: 6,
+              deducted: 0,
+              monthDue: 5000,
+              state: "not_deducted",
+            },
+          ],
+        },
+      },
+    });
+    expect(q("pd-loan-salary-advance")).toBeNull();
+    expect(text(q("pd-loan-term-loan-value"))).toBe("₹30,000");
+    expect(text(q("pd-loan-term-loan-status"))).toBe("Pending");
+    expect(text(q("pd-loan-term-loan-due"))).toBe("This month₹5,000");
+    expect(text(q("pd-loan-term-loan-deducted"))).toBe("Deducted₹0");
+  });
+
+  it("shows no loan card at all for an employee with neither: five tiles", async () => {
+    await openStaff();
+    expect(q("pd-loan-salary-advance")).toBeNull();
+    expect(q("pd-loan-term-loan")).toBeNull();
+    expect(must("pd-kpis").dataset.tiles).toBe("5");
+  });
+
+  it("puts the loan tiles in the dashboard row after Days worked: six tiles with one, seven with both", async () => {
+    const term = { ...ADVANCE, type: "term" as const, label: "Term Loan", advances: [...ADVANCE.advances] };
+    await open({ loans: { salaryAdvance: { ...ADVANCE, advances: [...ADVANCE.advances] }, termLoan: term } });
+    expect([...must("pd-kpis").children].map((c) => (c as HTMLElement).dataset.testid)).toEqual([
+      "pd-kpi-salary",
+      "pd-kpi-gross",
+      "pd-kpi-perday",
+      "pd-kpi-deductions",
+      "pd-kpi-days",
+      "pd-loan-salary-advance",
+      "pd-loan-term-loan",
+    ]);
+    expect(must("pd-kpis").dataset.tiles).toBe("7");
+    expect(must("pd-kpis").className).toContain("2xl:grid-cols-7");
   });
 });

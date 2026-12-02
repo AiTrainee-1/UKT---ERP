@@ -85,6 +85,7 @@ _unearnable_shift_row_warning). That entry names the Settings -> Attendance sett
 templates, not each employee's own times, so the absence of this warning is not a guarantee that every row is reachable.
 """
 
+import logging
 import math
 from dataclasses import dataclass
 from datetime import date as date_type
@@ -102,6 +103,8 @@ from .branch_scope import get_branch_scope
 from .clock import FACTORY_TZ, ist_today
 from .models import CompensationConfig, CompensationRule, PayrollSettings, ShiftTemplate
 from .shift_engine import _cross_midnight_claim_cutoff
+
+logger = logging.getLogger(__name__)
 
 COMPANY_WIDE_MESSAGE = (
     "Compensation rules apply to the whole company, so a branch login can read them but not change them. "
@@ -1039,7 +1042,49 @@ def compensation_settings(request: Request) -> Response:
         old_values=old_values or None,
         new_values=new_values or None,
     )
+    if OT_RULE_FIELDS & set(new_values):
+        note = _resync_overtime_now()
+        if note:
+            warnings.append(note)
     return Response({**settings_body(), "warnings": warnings})
+
+
+# What decides which overtime days are Type 1 / Type 2 and with what value: a save that changes one of them re-checks the
+# open months' OT days at once (overtime.resync_after_settings_change).
+OT_RULE_FIELDS = {
+    "allowanceRules",
+    "shiftRules",
+    "allowance_enabled",
+    "allowance_effective_from",
+    "shift_enabled",
+    "shift_min_extra_minutes",
+    "ot_quarter_rule",
+    "claims_from",
+}
+
+
+def _resync_overtime_now() -> str | None:
+    """Re-check the overtime days of the open months with the rules just saved; the sentence for the save's warnings when
+    anything changed. Never fails the save (it is already committed): the 15-minute pass catches up on a failure."""
+    from .overtime import resync_after_settings_change
+
+    try:
+        done = resync_after_settings_change(ist_today())
+    except Exception:
+        logger.exception("Re-checking the overtime days after a Compensation settings save failed")
+        return None
+    if done is None or not done[1].changed:
+        return None
+    first, result = done
+    parts = [
+        f"{result.created} newly found" if result.created else "",
+        f"{result.updated} changed" if result.updated else "",
+        f"{result.deleted} removed because they no longer qualify" if result.deleted else "",
+    ]
+    return (
+        f"The overtime days from {first.day} {first.strftime('%b %Y')} to today were checked again with the saved rules: "
+        f"{', '.join(p for p in parts if p)}. Days HR already decided, and claims already approved, keep what they have."
+    )
 
 
 @api_view(["GET"])

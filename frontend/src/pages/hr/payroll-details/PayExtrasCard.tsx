@@ -113,6 +113,11 @@ export function PayExtrasCard({ details, accent }: { details: PayrollDetails; ac
   // a payroll with no breakdown shows its notes (they say why) in the notice at the top of the page instead
   const notes = isDegraded(details) ? null : details.notes;
   const advanceTotal = advances.reduce((sum, a) => sum + a.amount, 0);
+  // which kind each recovered advance is (owner 2026-12-02: a Salary Advance and a Term Loan are named, never lumped)
+  const kindOf = new Map<number, string>();
+  for (const card of [details.loans?.salaryAdvance, details.loans?.termLoan]) {
+    for (const a of card?.advances ?? []) kindOf.set(a.id, card!.label);
+  }
   const late = details.issues.find((i) => i.code === "late_penalty");
   const lateFacts = Object.entries(late?.facts ?? {});
 
@@ -140,7 +145,9 @@ export function PayExtrasCard({ details, accent }: { details: PayrollDetails; ac
                     data-testid={`pd-advance-${a.advanceId}`}
                   >
                     <div className="min-w-0">
-                      <p className="text-sm font-semibold text-slate-800">Advance #{a.advanceId}</p>
+                      <p className="text-sm font-semibold text-slate-800">
+                        {kindOf.get(a.advanceId) ?? "Advance"} #{a.advanceId}
+                      </p>
                       <p className="text-xs text-muted-foreground">
                         Repayment #{a.repaymentId}
                         {a.notes ? ` · ${a.notes}` : ""}

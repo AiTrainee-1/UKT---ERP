@@ -687,3 +687,78 @@ describe("a partly filled answer", () => {
     expect(normalizeDetails(staff).money).toEqual(staff.money);
   });
 });
+
+describe("the staff cards of 2026-12-02", () => {
+  it("Days worked: company days (holidays in them), the days really worked, paid leave and loss of pay apart", async () => {
+    const { daysBreakdown } = await import("./logic");
+    // a payroll from 2026-11-04 on: 25 working days + 2 holidays = 27, 22.5 worked of which 1 paid leave, 2.5 absent
+    const summary = {
+      totalWorkingDays: 27,
+      workingDays: 25,
+      holidayDays: 2,
+      companyDays: 27,
+      workedDays: 22.5,
+      effectivePaidDays: 24.5,
+      presentDays: 22,
+      paidLeaveDays: 1,
+      absentDays: 2.5,
+      unpaidLeaveDays: 0,
+    };
+    expect(daysBreakdown({ summary })).toEqual({ company: 27, worked: 21.5, holidays: 2, paidLeave: 1, lop: 2.5 });
+    // an older payroll divided by its working days: the read-time company count still shows the month's holidays
+    expect(
+      daysBreakdown({ summary: { totalWorkingDays: 25, companyDays: 27, effectivePaidDays: 20, presentDays: 20 } }),
+    ).toEqual({ company: 27, worked: 20, holidays: 2, paidLeave: 0, lop: 0 });
+    expect(daysBreakdown({ summary: {} })).toEqual({ company: null, worked: null, holidays: 0, paidLeave: 0, lop: 0 });
+  });
+
+  it("Deductions: only late and permission; the parts of the gross-to-net line add up or are not used", async () => {
+    const { deductionParts, latePermissionDeductions } = await import("./logic");
+    const line = (key: string, amount: number) => ({ key, label: key, amount, kind: "deduction" as const });
+    const deductions = [
+      line("pf", 1800),
+      line("late_penalty", 500),
+      line("permission_penalty", 250),
+      line("advances", 7000),
+    ];
+    expect(latePermissionDeductions({ deductions })).toEqual({ late: 500, permission: 250, total: 750 });
+    const loans = {
+      salaryAdvance: { deducted: 5000 } as never,
+      termLoan: { deducted: 2000 } as never,
+    };
+    const money = { deductions: 9550 } as never;
+    expect(deductionParts({ deductions, money, loans })!.map((p) => [p.key, p.amount])).toEqual([
+      ["late_permission", 750],
+      ["salary_advance", 5000],
+      ["term_loan", 2000],
+      ["statutory", 1800],
+    ]);
+    // an advance whose kind the server did not say stays "advance recovery"
+    expect(deductionParts({ deductions, money, loans: null })!.map((p) => p.key)).toEqual([
+      "late_permission",
+      "advance",
+      "statutory",
+    ]);
+    // HR changed the total by hand on an older payroll (no line for it): the plain total is shown instead
+    expect(deductionParts({ deductions, money: { deductions: 9000 } as never, loans })).toBeNull();
+  });
+});
+
+describe("the dashboard row: 5, 6 or 7 tiles (owner 2026-12-02)", () => {
+  it("one row of the tiles on a wide screen, and only full rows below it", async () => {
+    const { stripLayout } = await import("./Kpis");
+    expect(stripLayout(5, true)).toEqual({
+      grid: "grid-cols-2 xl:grid-cols-5",
+      salary: "col-span-2 xl:col-span-1",
+      days: "",
+    });
+    expect(stripLayout(6, true).grid).toBe("grid-cols-2 sm:grid-cols-3 xl:grid-cols-6");
+    const seven = stripLayout(7, true);
+    expect(seven.grid).toBe("grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-7");
+    // 2 columns: salary alone + 3 full rows; 3 columns: salary alone + 2 full rows; 4 columns: 4 + (Days x2, 2 loans)
+    expect(seven.salary).toBe("col-span-2 sm:col-span-3 xl:col-span-1");
+    expect(seven.days).toBe("xl:col-span-2 2xl:col-span-1");
+    // production (no monthly salary tile) keeps the plain grid
+    expect(stripLayout(4, false).grid).toBe("grid-cols-2 sm:grid-cols-3 xl:grid-cols-4");
+  });
+});

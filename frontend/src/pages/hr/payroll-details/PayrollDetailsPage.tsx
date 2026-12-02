@@ -27,6 +27,7 @@ import {
 } from "./logic";
 import { DegradedNotice, ErrorState, NotFoundState, PageSkeleton, StaleBar, SwitchingChip } from "./PageStates";
 import { PayExtrasCard } from "./PayExtrasCard";
+import { PaySection } from "./PaySection";
 import { PRINT_CSS } from "./print";
 import { scrollPageToTop, useSectionSpy } from "./scroll";
 import { SectionNav } from "./SectionNav";
@@ -235,7 +236,7 @@ function DetailsBody({
       {degraded && <DegradedNotice legacy={details.kind === "legacy_session"} notes={details.notes} />}
 
       <KpiStrip details={details} kind={kind} accent={accent} />
-      <NetBridge details={details} />
+      <NetBridge details={details} kind={kind} />
 
       <SectionNav
         active={active}
@@ -245,7 +246,7 @@ function DetailsBody({
       />
 
       <AttendanceCard details={details} kind={kind} accent={accent} selectedDay={selectedDay} onSelectDay={selectDay} />
-      <PayExtrasCard details={details} accent={accent} />
+      {kind === "staff" ? <PaySection details={details} /> : <PayExtrasCard details={details} accent={accent} />}
       {statutory && <StatutoryCard view={statutory} accent={accent} />}
     </div>
   );
