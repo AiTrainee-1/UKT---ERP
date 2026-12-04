@@ -17,7 +17,7 @@ import {
 import { cn } from "@/lib/utils";
 import { ACCENT } from "../salary-slip-center/parts";
 import { errorText } from "./logic";
-import { CategoryChip, RowBadges, StatusChip, entryTrail } from "./parts";
+import { CategoryChip, MovedFromPill, RowBadges, StatusChip, entryTrail } from "./parts";
 
 /** The statement values worth showing, in the statement's own order and words (payroll_statement_views.py columns). */
 const STATEMENT_FIELDS: Record<MissedKind, { key: string; label: string; money?: boolean }[]> = {
@@ -128,7 +128,8 @@ function EntryBody({
   onGenerate: (row: MissedRow) => void;
   onAttendance: (row: MissedRow) => void;
 }) {
-  const query = useMissedPayrollEntry(row.entry?.id ?? null);
+  // someone only moved here (staff) has nothing worked out yet: no figures to load
+  const query = useMissedPayrollEntry(row.entry && row.entry.status !== "moved" ? row.entry.id : null);
   const detail = query.data;
   const again = canGenerate && row.canGenerate && row.entry?.status === "generated";
   return (
@@ -149,10 +150,14 @@ function EntryBody({
                 {row.unit && <> · {row.unit}</>}
               </SheetDescription>
               <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                <CategoryChip
-                  category={row.entry?.category ?? row.category}
-                  label={categoryLabels[row.entry?.category ?? row.category] ?? row.categoryLabel}
-                />
+                {kind === "staff" ? (
+                  <MovedFromPill row={row} />
+                ) : (
+                  <CategoryChip
+                    category={row.entry?.category ?? row.category}
+                    label={categoryLabels[row.entry?.category ?? row.category] ?? row.categoryLabel}
+                  />
+                )}
                 {row.entry && <StatusChip status={row.entry.status} />}
                 <span className="text-xs text-gray-500">Missed payroll, {period}</span>
               </div>
@@ -160,7 +165,7 @@ function EntryBody({
           </div>
           {row.entry && (
             <p className="whitespace-pre-line text-[11px] leading-relaxed text-gray-500" data-testid="mp-figures-trail">
-              {entryTrail(row)}
+              {entryTrail(row, kind)}
             </p>
           )}
         </SheetHeader>
@@ -253,7 +258,7 @@ function Figures({ detail, kind }: { detail: MissedEntryDetail; kind: MissedKind
 
       {fields.length > 0 && (
         <section className="rounded-xl border p-3" aria-label="Salary statement row" data-testid="mp-figures-statement">
-          <h3 className="text-xs font-bold uppercase tracking-wide text-gray-500">On the salary statement</h3>
+          <h3 className="text-sm font-semibold text-slate-700">On the salary statement</h3>
           <dl className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1.5 text-xs sm:grid-cols-3">
             {fields.map((f) => {
               const raw = detail.statement[f.key];
@@ -288,7 +293,7 @@ function Figures({ detail, kind }: { detail: MissedEntryDetail; kind: MissedKind
 function MoneyList({ title, lines, testId }: { title: string; lines: MoneyLine[]; testId: string }) {
   return (
     <section className="rounded-xl border p-3" aria-label={title} data-testid={testId}>
-      <h3 className="text-xs font-bold uppercase tracking-wide text-gray-500">{title}</h3>
+      <h3 className="text-sm font-semibold text-slate-700">{title}</h3>
       {lines.length === 0 ? (
         <p className="mt-2 text-xs text-gray-500">None.</p>
       ) : (
@@ -329,7 +334,7 @@ function DaysList({ days }: { days: MissedEntryDay[] }) {
         type="button"
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
-        className="flex w-full items-center justify-between px-3 py-2.5 text-left text-xs font-bold uppercase tracking-wide text-gray-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="flex w-full items-center justify-between px-3 py-2.5 text-left text-sm font-semibold text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         The days counted ({days.length})
         <ChevronDown size={14} className={cn("transition-transform", open && "rotate-180")} />
@@ -337,7 +342,7 @@ function DaysList({ days }: { days: MissedEntryDay[] }) {
       {open && (
         <div className="max-h-80 overflow-auto border-t">
           <table className="w-full text-xs">
-            <thead className="sticky top-0 bg-gray-50 text-left text-[11px] uppercase text-gray-500">
+            <thead className="sticky top-0 bg-gray-50 text-left text-xs font-medium text-muted-foreground">
               <tr>
                 <th scope="col" className="px-3 py-1.5">
                   Day

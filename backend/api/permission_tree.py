@@ -949,7 +949,22 @@ STAFF_PAYROLL = N(
     "Staff Payroll",
     "page",
     "The staff payroll (this is also its Payroll tab).",
-    N("payroll.records", "Payroll - Records", "view", "The month's payroll rows."),
+    N("payroll.records", "Payroll - This Month", "view", "The month's regular payroll (the old Records)."),
+    # Staff Payroll pages (2026-12-03): Hold and New Joiners are sub-tabs of their own
+    N(
+        "payroll.hold",
+        "Payroll - Hold",
+        "view",
+        "Salaries on hold (a hold lasts until Unhold).",
+        api=["payroll/pages/hold"],
+    ),
+    N(
+        "payroll.new_joiners",
+        "Payroll - New Joiners",
+        "view",
+        "New staff employees waiting to be added to the payroll.",
+        api=["payroll/pages/new-joiners"],
+    ),
     N(
         "payroll.issues",
         "Payroll - Issues",
@@ -961,16 +976,23 @@ STAFF_PAYROLL = N(
         "payroll.skipped",
         "Payroll - Skipped",
         "view",
-        "Employees not in the payroll: not generated, on hold, new joiners.",
-        api=["payroll/month-skipped"],
+        "Employees left out of the month's payroll for other reasons (not on hold, not new joiners).",
+        api=["payroll/month-skipped", "payroll/pages/skipped"],
     ),
-    N("payroll.rules", "Payroll - Rules", "view", "The rules the month was worked out with.", api=["payroll/rules"]),
+    N(
+        "payroll.rules",
+        "Payroll - Rules",
+        "view",
+        "Every payroll rule with links to Settings, and Automatic Payroll Generation.",
+        # Automatic Payroll Generation (2026-12-03): its settings, run history and Run now
+        api=["payroll/rules", "payroll/auto-generation"],
+    ),
     N(
         "payroll.not_included",
         "Payroll - Not included",
         "view",
-        "Every employee who is not in the month's payroll, and why.",
-        api=["payroll/not-included"],
+        "Inactive staff employees, and their payroll of the month.",
+        api=["payroll/not-included", "payroll/pages/not-included"],
     ),
     N(
         "payroll.generate",
@@ -1045,9 +1067,20 @@ PRODUCTION_PAYROLL = N(
         "Payroll tab (every cycle)",
         "tab",
         "The period's payroll.",
-        N("production_payroll.payroll.records", "Records", "view", "The period's payroll rows."),
+        N(
+            "production_payroll.payroll.records",
+            "This Period",
+            "view",
+            "The period's regular payroll (the old Records): not held, not a new joiner, not a Missed Payroll row.",
+        ),
         N("production_payroll.payroll.issues", "Issues", "view", "Problems found in the period."),
-        N("production_payroll.payroll.skipped", "Skipped", "view", "Who is not in the period's payroll."),
+        N(
+            "production_payroll.payroll.skipped",
+            "Skipped",
+            "view",
+            "Workers of the cycle with no payroll of the period, and why.",
+            api=["payroll/production/period-pages/skipped"],
+        ),
         N("production_payroll.payroll.rules", "Rules", "view", "The rules the period was worked out with."),
         N(
             "production_payroll.payroll.moved_out",
@@ -1060,9 +1093,18 @@ PRODUCTION_PAYROLL = N(
             "production_payroll.payroll.not_included",
             "Not included",
             "view",
-            "Every employee who is not in the period's payroll, and why.",
-            api=["payroll/production/not-included"],
+            "Inactive workers of the cycle, and their payroll or work in the period.",
+            api=["payroll/production/not-included", "payroll/production/period-pages/not-included"],
         ),
+        # Production Payroll pages (2026-12-03): the sub-pages' counts
+        api=["payroll/production/period-pages/counts"],
+    ),
+    N(
+        "production_payroll.hold",
+        "Hold",
+        "view",
+        "Workers whose salary is on hold (a hold lasts until Unhold; Edit: Hold / Unhold while the period is open).",
+        api=["payroll/production/period-pages/hold", "payroll/production/hold-workers"],
     ),
     N(
         "production_payroll.new_joiners",
@@ -1070,7 +1112,19 @@ PRODUCTION_PAYROLL = N(
         "view",
         "Workers who joined during the period or moved here from another cycle: kept out of the payroll until added "
         "(Edit: Add to payroll).",
-        api=["payroll/production/new-joiners"],
+        api=[
+            "payroll/production/new-joiners",
+            "payroll/production/period-pages/new-joiners",
+            "payroll/production/add-workers",
+        ],
+    ),
+    N(
+        "production_payroll.confirm",
+        "Confirm",
+        "feature",
+        "Confirm a pay period (every worker in This Period marked Cleared, the period frozen) and undo it (a "
+        "whole-company login with the Mark a salary as cleared switch).",
+        api=["payroll/production/period-confirm", "payroll/production/period-unconfirm"],
     ),
     N(
         "production_payroll.finalize",
@@ -1083,8 +1137,17 @@ PRODUCTION_PAYROLL = N(
         "production_payroll.mark_paid",
         "Mark as Paid",
         "feature",
-        "Record the day a finalized pay period was paid (a whole-company login only).",
+        "Record the day a finalized pay period was paid (a whole-company login only); it makes the period's payment "
+        "batch.",
         api=["payroll/production/period-paid"],
+    ),
+    N(
+        "production_payroll.batches",
+        "Payment batches",
+        "view",
+        "Who each Mark as Paid paid, its Salary Statement, payroll statement and bank file (every bank-file download is "
+        "logged).",
+        api=["payroll/production/batches", "payroll/production/batch"],
     ),
     N(
         "production_payroll.exports",

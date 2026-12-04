@@ -25,6 +25,7 @@ from .models import (
     ProductionPeriodClose,
     Role,
     SalarySlip,
+    StaffPayrollStanding,
 )
 from .payroll_views import _generate_production_payroll, _generate_staff_payroll
 from .permission_registry import resolve_module
@@ -221,6 +222,8 @@ class NotIncludedAndPayslipsTests(_Base):
         self.paid = _staff(code="NI_PAID", salary="15000.00")
         self.held = _staff(code="NI_HELD", salary="15000.00")
         self.new = _staff(code="NI_NEW", salary="15000.00", join_date=WORKING_DAYS[3].isoformat())
+        # not added to the regular payroll yet: a new joiner (Staff Payroll -> New Joiners, 2026-12-03)
+        StaffPayrollStanding.objects.create(employee=self.new, added_at=None)
         self.gone = _staff(code="NI_GONE")
         Employee.objects.filter(pk=self.gone.pk).update(status="inactive")
         self.nosal = _staff(code="NI_NOSAL")

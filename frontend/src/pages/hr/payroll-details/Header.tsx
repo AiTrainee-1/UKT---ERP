@@ -204,8 +204,8 @@ export function DetailsHeader({
                 onClick={() => void wf.toggleHold()}
                 title={
                   wf.onHold
-                    ? "Take the hold off: back in the payroll and the bank file"
-                    : "Hold this salary: out of the bank file, HOLD on the Salary Statement"
+                    ? "Take the hold off: back on This Month and in the bank file, from this month on"
+                    : "Hold this salary until you press Unhold: off This Month, the statement and the bank file"
                 }
                 data-testid="pd-hold"
                 data-on-hold={wf.onHold ? "true" : "false"}
@@ -257,7 +257,11 @@ export function DetailsHeader({
                 <PayStatusChip status={details.status} />
               </span>
               {wf?.onHold && (
-                <Chip tone="warning" className="font-bold" title="Not in the bank file until released">
+                <Chip
+                  tone="warning"
+                  className="font-bold"
+                  title="Held until Unhold: not on This Month or in the bank file"
+                >
                   <span data-testid="pd-on-hold">On hold</span>
                 </Chip>
               )}
@@ -267,7 +271,7 @@ export function DetailsHeader({
                   title={
                     prod
                       ? "Waiting in New Joiners on the cycle page: add them to the payroll there"
-                      : "Add them to the payroll on Payroll > Skipped Employees"
+                      : "Add them to the payroll on Payroll > New Joiners"
                   }
                 >
                   <span data-testid="pd-new-joiner">

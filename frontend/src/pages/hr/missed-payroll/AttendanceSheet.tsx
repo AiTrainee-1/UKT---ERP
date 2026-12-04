@@ -120,7 +120,7 @@ function AttendanceBody({
             </span>
           </p>
           <p className="pl-5 font-semibold" data-testid="mp-attendance-regenerate">
-            {regenerateNote(status)}
+            {regenerateNote(status, kind)}
           </p>
         </div>
       </SheetHeader>

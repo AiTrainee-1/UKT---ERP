@@ -344,10 +344,10 @@ class SixMovesTests(_MoveCase):
         self.gen("monthly", D(2026, 1, 5), D(2026, 2, 1), m)
         self.gen("weekly", D(2026, 2, 9), D(2026, 2, 15), other)
         # Weekly's pointer moves on to 16-22 Feb once that week is finalized (Payroll Done, 2026-11-16)
-        done = self.post(
-            "/api/payroll/production/period-finalize",
-            {"cycle": "weekly", "periodStart": "2026-02-09", "periodEnd": "2026-02-15"},
-        )
+        period = {"cycle": "weekly", "periodStart": "2026-02-09", "periodEnd": "2026-02-15"}
+        # Payroll Done needs Confirm first (2026-12-03)
+        self.assertEqual(self.post("/api/payroll/production/period-confirm", period).status_code, 201)
+        done = self.post("/api/payroll/production/period-finalize", period)
         self.assertEqual(done.status_code, 201, done.content)
         self.move(m, "weekly")
 

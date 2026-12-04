@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { FILTER_URL_DEFAULTS } from "@/components/payroll/panels/filters";
-import { PRODUCTION_NOT_INCLUDED_URL_DEFAULTS } from "@/components/payroll/not-included/logic";
 import { PAYSLIP_URL_DEFAULTS } from "@/components/payroll/period-payslips/logic";
 import type { CyclePeriodRow, PeriodEmployee, ProductionPayrollItem } from "@/lib/api-client/custom-hooks";
 import {
   PRODUCTION_TABS,
   PRODUCTION_URL_DEFAULTS,
   PRODUCTION_VIEWS,
+  PRODUCTION_VIEW_KEY,
   ROSTER_URL_DEFAULTS,
   cycleBlurb,
   defaultPeriod,
@@ -23,6 +23,7 @@ import {
   rosterState,
   rosterStateCounts,
   rosterStateFromUrl,
+  resolveProductionView,
   samePeriod,
   skippedFromRoster,
   unassignedNotice,
@@ -137,6 +138,9 @@ describe("choosing a period", () => {
       "2 Feb - 8 Feb 2026 · 12 of 14 generated · next due",
     );
     expect(periodOptionLabel(row(), 14)).toBe("2 Feb - 8 Feb 2026 · not generated");
+    expect(periodOptionLabel(row({ generated: 14, state: "confirmed" }), 14)).toBe(
+      "2 Feb - 8 Feb 2026 · Confirmed · 14 of 14 generated",
+    );
     expect(periodOptionLabel(row({ periodEnded: false, generated: 3 }), 0)).toBe(
       "2 Feb - 8 Feb 2026 · 3 generated · not ended yet",
     );
@@ -245,12 +249,7 @@ describe("wording", () => {
 
 describe("the page's state in its address", () => {
   it("has a default for every key, and no two parts of the page share one", () => {
-    const parts = [
-      FILTER_URL_DEFAULTS,
-      ROSTER_URL_DEFAULTS,
-      PRODUCTION_NOT_INCLUDED_URL_DEFAULTS,
-      PAYSLIP_URL_DEFAULTS,
-    ];
+    const parts = [FILTER_URL_DEFAULTS, ROSTER_URL_DEFAULTS, PAYSLIP_URL_DEFAULTS];
     const keys = parts.flatMap((p) => Object.keys(p));
     expect(new Set(keys).size).toBe(keys.length);
     for (const key of [...keys, "tab", "view", "period", "layout"]) {
@@ -262,12 +261,12 @@ describe("the page's state in its address", () => {
     expect(PRODUCTION_URL_DEFAULTS).not.toHaveProperty("year");
   });
 
-  it("opens the Not included view on the production employees", () => {
-    expect(PRODUCTION_URL_DEFAULTS.nicat).toBe("production");
+  it("keeps no keys of the old Not included view: Not Included is a sub-page with its own ni2* keys (2026-12-03)", () => {
+    expect(PRODUCTION_URL_DEFAULTS).not.toHaveProperty("nicat");
   });
 
-  it("opens on the Payroll tab, the Records view and the period the cycle is due to pay", () => {
-    expect(PRODUCTION_URL_DEFAULTS).toMatchObject({ tab: "payroll", view: "records", period: "", layout: "cards" });
+  it("opens on the Payroll tab, This Period and the period the cycle is due to pay", () => {
+    expect(PRODUCTION_URL_DEFAULTS).toMatchObject({ tab: "payroll", view: "this_period", period: "", layout: "cards" });
   });
 
   it("keeps no address keys for the Issues view, which is gone (owner 2026-11-24)", () => {
@@ -276,16 +275,46 @@ describe("the page's state in its address", () => {
     }
   });
 
-  it("knows its tabs and its views", () => {
+  it("knows its tabs and the Payroll tab's sub-pages, in Staff Payroll's order (owner 2026-12-03)", () => {
     expect(PRODUCTION_TABS).toEqual(["payroll", "employees", "salary", "payslip"]);
-    // no Issues view (owner 2026-11-24): an old ?view=issues is not a view, so the page opens Records
-    expect(PRODUCTION_VIEWS).toEqual(["records", "skipped", "not_included", "rules", "moved"]);
+    expect(PRODUCTION_VIEWS).toEqual([
+      "this_period",
+      "hold",
+      "new_joiners",
+      "skipped",
+      "not_included",
+      "moved",
+      "rules",
+    ]);
+    // no Issues view (owner 2026-11-24), and Records is This Period's old name
     expect(isProductionView("issues")).toBe(false);
+    expect(isProductionView("records")).toBe(false);
     expect(isProductionTab("salary")).toBe(true);
     expect(isProductionTab("settings")).toBe(false);
     expect(isProductionTab("")).toBe(false);
     expect(isProductionView("rules")).toBe(true);
     expect(isProductionView("table")).toBe(false);
+  });
+
+  it("opens This Period for an old ?view=records (and ?view=issues), an empty or an unknown view", () => {
+    expect(resolveProductionView("records")).toBe("this_period");
+    expect(resolveProductionView("issues")).toBe("this_period");
+    expect(resolveProductionView("")).toBe("this_period");
+    expect(resolveProductionView(undefined)).toBe("this_period");
+    expect(resolveProductionView("whatever")).toBe("this_period");
+    for (const view of PRODUCTION_VIEWS) expect(resolveProductionView(view)).toBe(view);
+  });
+
+  it("gates each sub-page with its own permission key (This Period keeps the old Records key)", () => {
+    expect(PRODUCTION_VIEW_KEY).toEqual({
+      this_period: "production_payroll.payroll.records",
+      hold: "production_payroll.hold",
+      new_joiners: "production_payroll.new_joiners",
+      skipped: "production_payroll.payroll.skipped",
+      not_included: "production_payroll.payroll.not_included",
+      moved: "production_payroll.payroll.moved_out",
+      rules: "production_payroll.payroll.rules",
+    });
   });
 
   it("reads the pay period from the address, and ignores what is not one", () => {

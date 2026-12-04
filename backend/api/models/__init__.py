@@ -230,6 +230,21 @@ from .attendance_notify import (
 from .report_center import SavedCustomReport
 from .salary_slip_center import StandaloneSalaryHold, StandaloneSalarySlip
 from .missed_payroll import MissedPayroll
+from .staff_payroll_pages import (
+    PayrollAutoGeneration,
+    PayrollAutoGenerationRun,
+    PayrollMonthConfirm,
+    StaffPayrollStanding,
+)
+
+# Production Payroll pages (owner 2026-12-03, models/production_period_pages.py; migration 0214).
+from .production_period_pages import (
+    ProductionMissedMove,
+    ProductionPaymentBankExport,
+    ProductionPaymentBatch,
+    ProductionPaymentBatchRow,
+    ProductionPeriodConfirm,
+)
 from .investigation import EmployeeInvestigation, InvestigationSettings
 from .request_auto_reject import AutoRejectedRequest, RequestAutoRejectSettings
 from .payroll_excess import PayrollExcessEntry, PayrollExcessHistory

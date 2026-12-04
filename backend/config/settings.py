@@ -389,6 +389,17 @@ if len(sys.argv) > 1 and sys.argv[1] == "test":
     WHATSAPP_CLOUD_APP_SECRET = ""
     WHATSAPP_CLOUD_WEBHOOK_VERIFY_TOKEN = ""
     WHATSAPP_CLOUD_APP_ID = ""  # the template tests set it themselves
+# Staff Payroll -> New Joiners (2026-12-03, payroll_month_workflow.py): what a STAFF employee with no
+# StaffPayrollStanding row counts as. False (every real server): NOT added to the regular payroll yet, so every new staff
+# employee, however created (Add Employee, Bulk Upload, Onboarding), waits on New Joiners until HR presses Add to Payroll.
+# True only under `manage.py test`: the existing tests create employees and expect them in the payroll; the Staff Payroll
+# pages tests switch it off themselves.
+# The e2e stack (runserver on a throwaway _e2e database, frontend/playwright.config.ts) sets it true by env: its seeded
+# employees have no standing rows.
+_standing_default = os.environ.get("PAYROLL_STANDING_DEFAULT_ADDED", "").strip().lower()
+PAYROLL_STANDING_DEFAULT_ADDED = (
+    _standing_default in ("1", "true", "yes") if _standing_default else (len(sys.argv) > 1 and sys.argv[1] == "test")
+)
 WHATSAPP_DEFAULT_COUNTRY_CODE = os.environ.get("WHATSAPP_DEFAULT_COUNTRY_CODE", "91").strip()
 # No longer read (2026-11-06): the pause between WhatsApp messages is the send queue's min_gap_seconds, set on the
 # WhatsApp Control page (whatsapp_dispatcher.py). Kept so an existing .env that sets it changes nothing.

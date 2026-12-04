@@ -275,6 +275,15 @@ class ApiConfig(AppConfig):
         except Exception as e:
             logger.warning("Contract workers absent-day scheduler bootstrap skipped: %s", e)
 
+        try:
+            # Staff Payroll -> Payroll -> Rules: Automatic Payroll Generation, checked every minute; does nothing while its
+            # switch is off (the default), at most one run a day at the time HR set
+            from . import payroll_auto_generation_scheduler
+
+            payroll_auto_generation_scheduler.start_scheduler_if_needed()
+        except Exception as e:
+            logger.warning("Automatic payroll generation scheduler bootstrap skipped: %s", e)
+
         # On exit (dev autoreload, a gunicorn worker stopping) stop every scheduler before Python shuts the job thread pools,
         # so no tick logs "RuntimeError: cannot schedule new futures after shutdown" (api/scheduler_exit.py).
         from . import scheduler_exit

@@ -1,5 +1,6 @@
 import { useEffect, useMemo } from "react";
 import { CreditCard, Eye } from "lucide-react";
+import { useSearch } from "wouter";
 import HrLayout from "@/components/HrLayout";
 import { useIsRefreshingPayroll, useRefreshPayroll } from "@/components/payroll/kit/use-payroll-actions";
 import { STAFF_PAYROLL_PATH, useUrlParams } from "@/components/payroll/kit/url-state";
@@ -8,7 +9,7 @@ import { Separator } from "@/components/ui/separator";
 import { isRouteViewOnly, permissionLevel, useAuth } from "@/contexts/AuthContext";
 import { moduleForPath } from "@/lib/permission-modules";
 import { lockMutatingControls } from "@/lib/view-only-lock";
-import { PayrollTab } from "./staff-payroll/PayrollTab";
+import { PayrollSubTabs, PayrollTab } from "./staff-payroll/PayrollTab";
 import { PeriodControls } from "./staff-payroll/PeriodControls";
 import { StaffPayslipsTab } from "./staff-payroll/payslips/StaffPayslipsTab";
 import { ExcessTab } from "./staff-payroll/excess/ExcessTab";
@@ -33,6 +34,10 @@ const TAB_LABEL: Record<StaffTab, string> = { payroll: "Payroll", salary: "Exces
 export default function StaffPayroll() {
   const { user } = useAuth();
   const [url, setUrl] = useUrlParams(STAFF_URL_DEFAULTS);
+  // The Payroll tab's sub-pages keep their own (prefixed) filters in the address: they read every key of it, not only
+  // the page's own defaults.
+  const search = useSearch();
+  const pageUrl = useMemo(() => ({ ...Object.fromEntries(new URLSearchParams(search)), ...url }), [search, url]);
   const { month, year } = useMemo(() => resolvePeriod({ month: url.month, year: url.year }), [url.month, url.year]);
   const refresh = useRefreshPayroll();
   const refreshing = useIsRefreshingPayroll();
@@ -71,8 +76,8 @@ export default function StaffPayroll() {
               <CreditCard size={22} className="text-indigo-600" /> Payroll
             </h2>
             <p className="mt-0.5 max-w-2xl text-sm text-muted-foreground">
-              Monthly payroll for staff employees - generate it, check every rule and issue behind it, add or take off
-              amounts by hand (Excess / Detection) and download or send the payslips, in one place.
+              Monthly payroll for staff employees - generate it, confirm, finalize and pay it, see who is on hold, new
+              or left out, add or take off amounts by hand (Excess / Detection) and send the payslips, in one place.
             </p>
           </div>
           <PeriodControls
@@ -84,12 +89,18 @@ export default function StaffPayroll() {
           />
         </div>
 
-        <PillTabs
-          items={visibleTabs.map((t) => ({ value: t, label: TAB_LABEL[t] }))}
-          value={tab}
-          onChange={changeTab}
-          baseColor="#4f46e5"
-        />
+        {/* the Payroll tab's own sub-tabs sit directly under the page's tabs (owner 2026-12-03) */}
+        <div className="space-y-3">
+          <PillTabs
+            items={visibleTabs.map((t) => ({ value: t, label: TAB_LABEL[t] }))}
+            value={tab}
+            onChange={changeTab}
+            baseColor="#4f46e5"
+          />
+          {visibleTabs.includes("payroll") && tab === "payroll" && (
+            <PayrollSubTabs month={month} year={year} url={pageUrl} setUrl={setUrl} />
+          )}
+        </div>
 
         {isTabViewOnly && !layoutShowsBanner && (
           <div
@@ -116,7 +127,7 @@ export default function StaffPayroll() {
           </p>
         )}
         {visibleTabs.includes("payroll") && tab === "payroll" && (
-          <PayrollTab month={month} year={year} url={url} setUrl={setUrl} onPeriodChange={changePeriod} />
+          <PayrollTab month={month} year={year} url={pageUrl} setUrl={setUrl} onPeriodChange={changePeriod} />
         )}
         {visibleTabs.includes("salary") && tab === "salary" && <ExcessTab month={month} year={year} />}
         {visibleTabs.includes("payslip") && tab === "payslip" && (

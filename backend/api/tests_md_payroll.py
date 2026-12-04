@@ -1180,10 +1180,9 @@ class MonthWorkflowTests(ScenarioBase):
         near(self, steps["left"]["amount"], -40000.00)
 
     def test_staff_figures_and_the_salary_statement(self):
-        """HR's Salary Statement of the month and the MD's staff summary: a held salary is on both, a parked new joiner
-        on neither, and someone who has since left is only here (the statement lists active employees only): the
-        difference is exactly that person's slip."""
-        Payroll.objects.filter(employee=self.s3, year=2026, month=9).update(on_hold=True)
+        """HR's Salary Statement of the month and the MD's staff summary: a parked new joiner is on neither, and someone
+        who has since left is only here (the statement lists active employees only): the difference is exactly that
+        person's slip. (Since 2026-12-03 a held salary is no longer on HR's statement, so nobody is held here.)"""
         Payroll.objects.filter(employee=self.s5, year=2026, month=9).update(new_joiner_parked=True)
         make_slip(self.s4, SEP, 12000, generated=at(2026, 10, 1))  # S4 has left (inactive): paid 12,000 in September
         admin = HRUser.objects.create(username="st_admin", password_hash="x", is_super_admin=True)
@@ -1192,7 +1191,7 @@ class MonthWorkflowTests(ScenarioBase):
         statement = r.json()
         total = statement["total"]["values"]
         mine = self.api("summary", month="2026-09", type="staff")["totals"]
-        near(self, total["eSalary"], 74307.69)  # 27,000 + 20,307.69 + 18,000 (held) + 9,000
+        near(self, total["eSalary"], 74307.69)  # 27,000 + 20,307.69 + 18,000 + 9,000
         near(self, mine["grossPay"] - total["eSalary"], 12000.00)
         near(self, mine["totalDeductions"], total["totalDeduction"])
         near(self, mine["netPay"] - total["net"], 12000.00)

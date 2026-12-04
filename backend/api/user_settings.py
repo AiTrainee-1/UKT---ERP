@@ -30,6 +30,13 @@ Resolution differs by purpose, and getting this wrong is a payroll bug:
 The overlay refuses save(). That is what stops one branch's private change
 from silently becoming a company-wide one.
 
+The production pay-cycle settings (prod_cycles, one JSON value) are split key
+by key (2026-12-03): the period SCHEDULE of every cycle (week start, first
+period start and its dated history, production_schedule.py) is always the
+company's, and a branch may keep only its own LATE rules, stored per cycle and
+key. So a branch saving one cycle's late rules never freezes the other cycles,
+and payroll for a branch's workers is cut on the company schedule.
+
 Some fields are ONE company-wide answer and can never be a branch's private
 one (COMPANY_WIDE_FIELDS): the overlay ignores any stored override of them, so
 settings_for(request), settings_for_employee(e) and PayrollSettings.get() all
@@ -88,6 +95,10 @@ class _SettingsOverlay:
 
     def __getattr__(self, name):
         overrides = object.__getattribute__(self, "_overrides")
+        if name == "prod_cycles":
+            return prod_cycles_with_branch_late_rules(
+                getattr(object.__getattribute__(self, "_base"), name), overrides.get(name)
+            )
         if name in overrides and name not in COMPANY_WIDE_FIELDS:
             return _coerce(object.__getattribute__(self, "_base"), name, overrides[name])
         return getattr(object.__getattribute__(self, "_base"), name)
@@ -115,6 +126,48 @@ class _SettingsOverlay:
     @property
     def base(self):
         return object.__getattribute__(self, "_base")
+
+
+def _late_part(cycles) -> dict:
+    """{cycle: {late key: value}} of a prod_cycles value (the only part a branch may hold)."""
+    from .production_cycles import CYCLES, LATE_KEYS
+
+    out = {}
+    for cycle in CYCLES:
+        entry = cycles.get(cycle) if isinstance(cycles, dict) else None
+        if isinstance(entry, dict):
+            late = {k: entry[k] for k in LATE_KEYS if k in entry}
+            if late:
+                out[cycle] = late
+    return out
+
+
+def prod_cycles_with_branch_late_rules(company, branch):
+    """prod_cycles as a branch sees it: the company's value (every cycle's schedule and every other key), with the branch's
+    own late keys layered on per cycle and key. A branch value stored before 2026-12-03 (a whole copy of prod_cycles)
+    contributes only its late keys: its old copy of the schedule is ignored."""
+    own = _late_part(branch)
+    if not own:
+        return company
+    merged = {k: (dict(v) if isinstance(v, dict) else v) for k, v in (company or {}).items()}
+    for cycle, late in own.items():
+        merged.setdefault(cycle, {}).update(late)
+    return merged
+
+
+def _branch_prod_cycles(base, value):
+    """What a branch keeps of a saved prod_cycles: only its late keys that differ from the company's, per cycle and key
+    (None when nothing differs)."""
+    company = _late_part(getattr(base, "prod_cycles", None))
+    kept = {}
+    for cycle, late in _late_part(value).items():
+        differs = {k: v for k, v in late.items() if company.get(cycle, {}).get(k, _MISSING) != v}
+        if differs:
+            kept[cycle] = differs
+    return kept or None
+
+
+_MISSING = object()
 
 
 def _coerce(base, name, value):
@@ -244,6 +297,12 @@ def persist_overlay(overlay) -> dict:
     for name, value in overlay.overrides.items():
         if name in COMPANY_WIDE_FIELDS:
             continue  # one company-wide answer: never stored as a branch's private value
+        if name == "prod_cycles":
+            # the schedule is the company's; only the branch's own late rules (per cycle and key) are kept
+            own = _branch_prod_cycles(base, value)
+            if own:
+                kept[name] = own
+            continue
         if name in RULE_FIELD_NAMES:
             # A branch's own PF / ESI rule lists are set only by the Super Admin (pf_esi_views.py), as one set of four.
             # Saving some unrelated setting from this branch must neither drop them for happening to equal the global

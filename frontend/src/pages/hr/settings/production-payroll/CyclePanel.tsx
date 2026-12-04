@@ -1,38 +1,141 @@
 import { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { CalendarRange } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { useListProductionPayroll, useProductionNextPeriod, type PayCycle } from "@/lib/api-client/custom-hooks";
+import {
+  getProductionScheduleQueryKey,
+  useProductionSchedule,
+  useSchedulePreview,
+  type SchedulePeriod,
+  type SchedulePreview,
+} from "@/lib/api-client/custom-hooks/production-schedule";
 import { PreviewCard, PreviewLine, SettingBlock, SettingsSection } from "../kit/SettingBlock";
 import { CYCLE_SECTIONS, productionText } from "../ProductionPayrollTab.meta";
 import { saveErrorText, type Draft } from "../payroll/form";
 import type { Change } from "../payroll/sections";
 import { ConfirmChanges, SelectInput, StickySave, TextLink } from "../payroll/ui";
 import {
+  addDays,
   CYCLE_INFO,
   formatDayLong,
-  formatPeriod,
-  nextCyclePeriod,
+  forwardToWeekStart,
   normalizeWeekStart,
   parseIsoDay,
-  periodDays,
   samePeriod,
-  snapToWeekStart,
   weekRunsArrow,
   WEEK_START_NAME,
   WEEK_START_OPTIONS,
   type Day,
 } from "./cycles";
-import { CycleAtAGlance } from "./CycleCard";
+import { CycleAtAGlance, type ServerCycleView } from "./CycleCard";
+import { dayText, DraftList, ScheduleTools } from "./ScheduleTools";
 import { cycleErrors, hasCycleErrors, latestGeneratedPeriod, type CycleForm } from "./sections";
 
 const block = (id: string) => ({ id, ...productionText(id) });
+
+const periodLine = (p: SchedulePeriod | null | undefined) => (p ? `${p.label} (${p.days} days)` : "-");
+
+/** When the server's next period can be generated: now, or from the day after its last day. */
+const generateWhen = (p: SchedulePeriod) => {
+  const end = parseIsoDay(p.periodEnd);
+  if (p.periodEnded) return "now (it has ended)";
+  if (!end) return "-";
+  return `from ${formatDayLong(addDays(end, 1))}, the day after its last day`;
+};
+
+/** What a save of the values on screen would do, as the server answers it (production_schedule_actions.preview_change). */
+function ServerPreviewLines({ cycle, preview }: { cycle: PayCycle; preview: SchedulePreview }) {
+  const label = CYCLE_INFO[cycle].label;
+  const proposed = preview.proposed;
+  const change = preview.change;
+  if (preview.problem) {
+    return (
+      <PreviewLine tone="bad" label="Cannot be saved" result={preview.problem} testId={`${cycle}-preview-problem`} />
+    );
+  }
+  if (!proposed) return null;
+  return (
+    <>
+      {change?.anchorMoved && proposed.anchorDate && (
+        <PreviewLine
+          label="First period start"
+          result={`moved forward to ${dayText(proposed.anchorDate)}`}
+          testId={`${cycle}-preview-anchor`}
+        />
+      )}
+      {proposed.effectiveFrom ? (
+        <PreviewLine
+          tone="info"
+          label="Applies from"
+          result={`${dayText(proposed.effectiveFrom)} (the day after the last finalized day, ${dayText(preview.frontier)})`}
+          testId={`${cycle}-preview-from`}
+        />
+      ) : (
+        change && (
+          <PreviewLine
+            label="Applies to"
+            result={
+              preview.frontier
+                ? "every period after the last finalized day"
+                : `every ${label} period (nothing finalized or paid yet)`
+            }
+          />
+        )
+      )}
+      {proposed.firstPeriod && (
+        <PreviewLine
+          tone="info"
+          label="First period after the change"
+          result={periodLine(proposed.firstPeriod)}
+          testId={`${cycle}-preview-first`}
+        />
+      )}
+      {proposed.next && (
+        <PreviewLine
+          tone="info"
+          label="Next period to generate"
+          result={periodLine(proposed.next)}
+          testId={`${cycle}-preview-next`}
+        />
+      )}
+      {proposed.next && <PreviewLine label="Can be generated" result={generateWhen(proposed.next)} />}
+      {proposed.then.length > 0 && <PreviewLine label="Then" result={proposed.then.map((p) => p.label).join(", ")} />}
+      {preview.draftsReplaced.length > 0 && (
+        <div className="space-y-1" data-testid={`${cycle}-preview-drafts`}>
+          <PreviewLine
+            tone="warn"
+            label="Draft payslips replaced when the new periods are generated"
+            result={`${preview.draftsReplaced.reduce((n, g) => n + g.people, 0)} in ${preview.draftsReplaced.length} ${preview.draftsReplaced.length === 1 ? "period" : "periods"}`}
+          />
+          <DraftList groups={preview.draftsReplaced} />
+        </div>
+      )}
+      {preview.gapDays.length > 0 && (
+        <PreviewLine
+          tone="bad"
+          label="Days left unpaid"
+          result={preview.gapDays.map((g) => `${g.from} to ${g.to}`).join(", ")}
+          testId={`${cycle}-preview-gap`}
+        />
+      )}
+      {proposed.historyText && (
+        <PreviewLine label="Schedule after saving" result={proposed.historyText} testId={`${cycle}-preview-history`} />
+      )}
+    </>
+  );
+}
 
 /**
  * Settings -> Production Payroll -> Weekly / BiWeekly / Monthly: one pay cycle at a glance (the week it runs, the period
  * length, the first period start, the PF / ESI factor, the current and the next period and a strip of the periods after
  * it), then its period rule (which weekday its weeks start on, which date its periods are counted from), saved with one
- * button that sends only this cycle's period keys. What a late day costs on the cycle is not here: it is on Late
- * Detection -> Production, which saves the cycle's late keys (the server merges `prodCycles` key by key).
+ * button that sends only this cycle's period keys, and its schedule (history, Reset, Remove generated payroll). What a late
+ * day costs on the cycle is not here: it is on Late Detection -> Production (the server merges `prodCycles` key by key).
+ *
+ * The periods shown are the SERVER's (2026-12-03, production_schedule.py): the saved schedule, or the server's preview of
+ * the values typed, never this page's own maths. A rule changed after a period was finalized applies from the day after
+ * the last finalized day, with one longer changeover period first; finalized and paid periods never move.
  */
 export function CyclePanel({
   cycle,
@@ -48,7 +151,7 @@ export function CyclePanel({
   cycle: PayCycle;
   draft: Draft<CycleForm>;
   saved: CycleForm;
-  /** A branch login: its periods continue from its own branch's latest generated period. */
+  /** A branch login: the pay periods are one company-wide schedule, so it sees them but cannot change them. */
   branchLogin: boolean;
   today: Day;
   readOnly: boolean;
@@ -57,35 +160,47 @@ export function CyclePanel({
   onSave: () => Promise<void>;
 }) {
   const info = CYCLE_INFO[cycle];
+  const queryClient = useQueryClient();
   const { form, set } = draft;
   const errors = cycleErrors(form);
   const invalid = hasCycleErrors(errors);
   const [confirming, setConfirming] = useState(false);
   const rule = { weekStart: form.weekStart, anchorDate: form.anchorDate };
+  // the pay periods are company-wide (2026-12-03): a branch login sees them but cannot change them
+  const locked = readOnly || branchLogin;
 
-  // The server's own next period for the SAVED rule, and the latest period generated on this cycle (what the engine
-  // continues from). Both are counted per branch for a branch login (production_period.py last_generated_cycle_end with
-  // the login's branch; the Production Payroll list is scoped the same way), so a branch login sees its own branch's.
+  // the server's schedule of the SAVED rule (history, frontier, next periods, drafts, Reset), and its preview of the
+  // values on screen while they differ from the saved ones
+  const schedule = useProductionSchedule(cycle);
+  const preview = useSchedulePreview(
+    cycle,
+    { weekStart: normalizeWeekStart(form.weekStart), anchorDate: form.anchorDate.trim() },
+    draft.dirty && !invalid,
+  );
   const serverNext = useProductionNextPeriod(cycle);
   const runs = useListProductionPayroll({ cycle, limit: 20 });
   const lastGenerated = runs.data ? latestGeneratedPeriod(runs.data, cycle) : undefined;
   const serverNextError = serverNext.isError
     ? (saveErrorText(serverNext.error) ?? "the saved rule is not complete")
     : null;
-  const forBranch = branchLogin ? " for your branch" : "";
-  // the server keeps the latest generated period as the next one while it is open (Payroll Done not pressed on it): when
-  // its answer is that very period, the screen does the same
   const serverPeriod =
     serverNext.data && parseIsoDay(serverNext.data.periodStart) && parseIsoDay(serverNext.data.periodEnd)
       ? { start: parseIsoDay(serverNext.data.periodStart)!, end: parseIsoDay(serverNext.data.periodEnd)! }
       : null;
   const open = lastGenerated && serverPeriod && samePeriod(lastGenerated, serverPeriod) ? lastGenerated : null;
 
-  const live = nextCyclePeriod(cycle, rule, lastGenerated?.end ?? null, today, open);
-  const overlap = "error" in live ? null : live.overlap;
+  const proposed = draft.dirty ? (preview.data?.proposed ?? null) : null;
+  const view: ServerCycleView | null = draft.dirty
+    ? proposed
+      ? { current: proposed.current, next: proposed.next, then: proposed.then }
+      : null
+    : schedule.data && !schedule.data.configError
+      ? { current: schedule.data.current, next: schedule.data.next, then: schedule.data.then }
+      : null;
   const typedDate = parseIsoDay(form.anchorDate);
-  const snapped = typedDate ? snapToWeekStart(typedDate, form.weekStart) : null;
+  const anchorChanged = form.anchorDate.trim() !== saved.anchorDate.trim() || form.weekStart !== saved.weekStart;
   const dateMissing = info.needsDate && !form.anchorDate.trim();
+  const previewProblem = draft.dirty ? (preview.data?.problem ?? null) : null;
 
   const changes: Change[] = [];
   if (draft.changed.includes("weekStart")) {
@@ -103,7 +218,17 @@ export function CyclePanel({
     changes.push({ label: "First period starts on", from: words(saved.anchorDate), to: words(form.anchorDate) });
   }
 
-  const save = () => (overlap ? setConfirming(true) : void onSave());
+  // a change after a finalized period, or one that replaces draft payslips, is confirmed first with the server's answer
+  const needsConfirm =
+    !!preview.data &&
+    (!!preview.data.proposed?.effectiveFrom ||
+      preview.data.draftsReplaced.length > 0 ||
+      preview.data.gapDays.length > 0);
+  const saveNow = async () => {
+    await onSave();
+    void queryClient.invalidateQueries({ queryKey: getProductionScheduleQueryKey(cycle) });
+  };
+  const save = () => (needsConfirm ? setConfirming(true) : void saveNow());
   const pageLink = { where: `Production Payroll - ${info.label}`, to: info.path };
 
   return (
@@ -127,6 +252,8 @@ export function CyclePanel({
           checking={runs.isLoading}
           today={today}
           branchLogin={branchLogin}
+          server={view}
+          anchorForward={draft.dirty && anchorChanged}
         />
         {draft.dirty && (
           <p
@@ -134,6 +261,11 @@ export function CyclePanel({
             data-testid={`${cycle}-card-unsaved`}
           >
             The card shows your changes, which are not saved yet
+          </p>
+        )}
+        {branchLogin && (
+          <p className="mt-2 text-[12px] text-amber-800" data-testid={`${cycle}-company-wide`}>
+            The pay periods are one schedule for the whole company: only an administrator can change them.
           </p>
         )}
 
@@ -148,17 +280,13 @@ export function CyclePanel({
               what: `every ${info.label} period is ${info.days} days starting on this weekday.`,
             },
           ]}
-          note={
-            lastGenerated
-              ? `Periods already generated keep their dates. A new start weekday can make the next period start earlier and cover days already paid: the Next to generate card says when.`
-              : undefined
-          }
+          note="Finalized and paid periods never move: a new start weekday applies from the day after the last finalized day, with one longer period first. Draft payslips of the old weeks are replaced when the new periods are generated."
         >
           <SelectInput
             id={`${cycle}-week-start-input`}
             value={form.weekStart}
             onChange={(v) => set("weekStart", normalizeWeekStart(v))}
-            disabled={readOnly}
+            disabled={locked}
             options={WEEK_START_OPTIONS}
           />
           <p className="text-[13px] font-semibold text-slate-800" data-testid={`${cycle}-week-runs-line`}>
@@ -174,67 +302,58 @@ export function CyclePanel({
             {
               ...pageLink,
               what: info.needsDate
-                ? "every period boundary from now on; changing it moves them all. Without it the page cannot generate."
+                ? "the period boundaries after the last finalized day. Without it the page cannot generate."
                 : "nothing: Weekly periods follow the start weekday alone, with or without a date.",
             },
           ]}
           note={
             info.needsDate
-              ? `Periods already generated keep their dates. Choose a ${WEEK_START_NAME[normalizeWeekStart(form.weekStart)]} a real ${info.label} period began on, so the periods line up with the ones already paid.`
+              ? `Finalized and paid periods keep their dates. Choose a ${WEEK_START_NAME[normalizeWeekStart(form.weekStart)]} a ${info.label} period should start on; a date inside a finalized period is refused.`
               : undefined
           }
           preview={
             <PreviewCard
               title="Next period"
               scenario={
-                lastGenerated === undefined
-                  ? runs.isError
-                    ? `Worked out from the values on screen, starting from today (${formatDayLong(today)}): the latest generated period could not be read.`
-                    : "Worked out from the values on screen..."
-                  : lastGenerated
-                    ? `Worked out from the values on screen. Latest ${info.label} period generated${forBranch}: ${formatPeriod(lastGenerated)}.`
-                    : `Worked out from the values on screen. No ${info.label} period has been generated yet${forBranch}, so the first is the most recent period that has ended.`
+                draft.dirty
+                  ? "Worked out by the server from the values on screen (nothing is saved yet)."
+                  : schedule.data?.frontier
+                    ? `With the saved settings. Last finalized or paid ${info.label} day: ${dayText(schedule.data.frontier)}.`
+                    : `With the saved settings. Nothing is finalized or paid on ${info.label} yet.`
               }
               testId={`${cycle}-next-period-preview`}
             >
-              {snapped && typedDate && (
-                <PreviewLine
-                  label={`First period start ${formatDayLong(typedDate)}`}
-                  result={
-                    snapped.day === typedDate.day && snapped.month === typedDate.month
-                      ? "already on the start weekday"
-                      : `moved back to ${formatDayLong(snapped)}`
-                  }
-                />
-              )}
-              {"error" in live ? (
-                <PreviewLine tone="warn" label="Not a complete rule yet" result={live.error} />
-              ) : (
+              {draft.dirty ? (
+                invalid ? (
+                  <PreviewLine tone="warn" label="Not a complete rule yet" result="Fix the date first." />
+                ) : preview.isLoading ? (
+                  <PreviewLine label="Checking with the server" result="..." />
+                ) : preview.isError ? (
+                  <PreviewLine
+                    tone="warn"
+                    label="The server could not check these values"
+                    result={saveErrorText(preview.error) ?? "try again"}
+                  />
+                ) : preview.data ? (
+                  <ServerPreviewLines cycle={cycle} preview={preview.data} />
+                ) : null
+              ) : schedule.data?.configError ? (
+                <PreviewLine tone="warn" label="Not a complete rule yet" result={schedule.data.configError} />
+              ) : schedule.data?.next ? (
                 <>
                   <PreviewLine
-                    tone={overlap ? "bad" : "info"}
+                    tone="info"
                     label="Next period to generate"
-                    result={`${formatPeriod(live.period)} (${periodDays(live.period)} days)`}
+                    result={periodLine(schedule.data.next)}
+                    testId={`${cycle}-preview-next`}
                   />
-                  {overlap && (
-                    <PreviewLine
-                      tone="bad"
-                      label={`${formatPeriod(overlap)} is already generated`}
-                      result="draft payslips there are replaced when the new periods are generated; finalized or paid ones never"
-                    />
+                  <PreviewLine label="Can be generated" result={generateWhen(schedule.data.next)} />
+                  {schedule.data.then.length > 0 && (
+                    <PreviewLine label="Then" result={schedule.data.then.map((p) => p.label).join(", ")} />
                   )}
-                  <PreviewLine
-                    label="Can be generated"
-                    result={
-                      live.stillOpen
-                        ? "it is generated and still open (until Payroll Done)"
-                        : live.ended
-                          ? "now (it has ended)"
-                          : `from ${formatDayLong(live.generateFrom)}, the day after its last day`
-                    }
-                  />
-                  <PreviewLine label="Then" result={live.then.map(formatPeriod).join(", ")} />
                 </>
+              ) : (
+                <PreviewLine label="Checking with the server" result={schedule.isError ? "could not be read" : "..."} />
               )}
               <PreviewLine
                 label={`With the saved settings, the ${info.label} payroll page says`}
@@ -252,7 +371,7 @@ export function CyclePanel({
               id={`${cycle}-first-period-input`}
               type="date"
               value={form.anchorDate}
-              disabled={readOnly}
+              disabled={locked}
               onChange={(e) => set("anchorDate", e.target.value)}
               aria-invalid={errors.anchorDate ? true : undefined}
               className="w-44"
@@ -271,13 +390,23 @@ export function CyclePanel({
             ) : (
               <p className="text-xs text-gray-500">
                 {info.needsDate
-                  ? "Any date works: it is moved back to the start weekday."
+                  ? typedDate && anchorChanged
+                    ? `Saved as ${formatDayLong(forwardToWeekStart(typedDate, form.weekStart))}: a date is moved forward to the start weekday.`
+                    : "Any date works: it is moved forward to the start weekday."
                   : "Optional: Weekly periods are the same with or without it."}
               </p>
             )}
           </div>
         </SettingBlock>
       </SettingsSection>
+
+      <ScheduleTools
+        cycle={cycle}
+        schedule={schedule.data}
+        loading={schedule.isLoading}
+        error={schedule.isError ? (saveErrorText(schedule.error) ?? null) : null}
+        readOnly={readOnly}
+      />
 
       <p className="px-1 text-[12px] leading-snug text-slate-500" data-testid={`${cycle}-late-pointer`}>
         What a late day costs a {info.label} worker (free late days and deduction slabs) is on{" "}
@@ -293,29 +422,53 @@ export function CyclePanel({
         onSave={save}
         onDiscard={draft.discard}
         saveLabel={`Save ${info.label} settings`}
-        disabled={readOnly || invalid || busy}
-        hint={invalid ? "Fix the values marked in red first." : undefined}
+        disabled={locked || invalid || busy || !!previewProblem || (draft.dirty && preview.isLoading)}
+        hint={
+          invalid
+            ? "Fix the values marked in red first."
+            : previewProblem
+              ? previewProblem
+              : branchLogin
+                ? "The pay periods are company-wide: an administrator changes them."
+                : undefined
+        }
       />
 
       <ConfirmChanges
         open={confirming}
         onOpenChange={setConfirming}
-        title={`This ${info.label} rule covers days already generated`}
+        title={`Change the ${info.label} periods?`}
         changes={changes}
-        confirmLabel="Save anyway"
-        onConfirm={() => void onSave()}
+        confirmLabel="Save"
+        onConfirm={() => void saveNow()}
       >
-        {overlap && !("error" in live) && (
-          <p className="text-red-700">
-            The next {info.label} period becomes {formatPeriod(live.period)}, but {info.label} payroll is already
-            generated up to {formatDayLong(overlap.end)}. Payslips of {formatPeriod(overlap)} that are only Generated
-            (drafts) are replaced when the new periods are generated, so those days are paid once, in the new periods;
-            payslips of a finalized (Payroll Done) or paid period are never replaced, and their days stay paid. Check
-            the {info.label} payroll page before generating, or choose values that make the next period start on{" "}
-            {formatDayLong(overlap.end)} plus one day.
-          </p>
+        {preview.data?.proposed && (
+          <div className="space-y-2" data-testid={`${cycle}-confirm-server`}>
+            {preview.data.proposed.effectiveFrom && (
+              <p>
+                The new rule applies from{" "}
+                <b className="text-slate-900">{dayText(preview.data.proposed.effectiveFrom)}</b>, the day after the last
+                finalized day ({dayText(preview.data.frontier)}). Finalized and paid periods never move.
+              </p>
+            )}
+            {preview.data.proposed.firstPeriod && (
+              <p>
+                First period after the change:{" "}
+                <b className="text-slate-900">{periodLine(preview.data.proposed.firstPeriod)}</b>, then {info.label}{" "}
+                periods as set.
+              </p>
+            )}
+            {preview.data.draftsReplaced.length > 0 && (
+              <>
+                <p>
+                  These draft payslips (only Generated) are replaced when the new periods are generated, so their days
+                  are paid once, by the new periods:
+                </p>
+                <DraftList groups={preview.data.draftsReplaced} />
+              </>
+            )}
+          </div>
         )}
-        {branchLogin && <p>You are signed in to a branch: this applies to your branch's employees only.</p>}
       </ConfirmChanges>
     </div>
   );

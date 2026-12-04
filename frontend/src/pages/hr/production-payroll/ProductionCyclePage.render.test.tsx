@@ -91,7 +91,7 @@ const WEEK_PARAM = "2026-02-02_2026-02-08";
 /** Opens a cycle's page and waits until its Payroll tab has the figures of the period on screen. */
 async function openPayroll(url = WEEKLY, cycle: "weekly" | "biweekly" | "monthly" = "weekly") {
   mountPage(url, cycle);
-  await waitFor(() => !!q("view-records-count"), "the Payroll tab");
+  await waitFor(() => !!q("view-this_period-count"), "the Payroll tab");
 }
 
 // The page's own tab row (the first pill row on the page; the statement's Scroll / Pages switch is another). It draws
@@ -199,7 +199,7 @@ describe("a Production Payroll cycle page", () => {
     expect(text(q("payroll-loader"))).toContain("Loading the pay cycle");
     expect(q("pcp-period")).toBeNull();
     release();
-    await waitFor(() => !!q("view-records-count"), "the Payroll tab");
+    await waitFor(() => !!q("view-this_period-count"), "the Payroll tab");
     expect(q("payroll-loader")).toBeNull();
   });
 
@@ -210,7 +210,7 @@ describe("a Production Payroll cycle page", () => {
     expect(text(q("pcp-periods-error"))).toContain("The pay periods could not be loaded");
     world.failing.delete("/api/payroll/production/periods");
     click(must("pcp-periods-error").querySelector("button"));
-    await waitFor(() => !!q("view-records-count"), "the Payroll tab");
+    await waitFor(() => !!q("view-this_period-count"), "the Payroll tab");
     expect(q("pcp-periods-error")).toBeNull();
   });
 });
@@ -250,7 +250,7 @@ describe("the page's state in its address", () => {
 
   it("opens the Payroll tab for a tab that does not exist", async () => {
     mountPage(`${WEEKLY}?tab=settings`);
-    await waitFor(() => !!q("view-records-count"), "the Payroll tab");
+    await waitFor(() => !!q("view-this_period-count"), "the Payroll tab");
     expect(selectedTab()).toEqual(["Payroll"]);
   });
 
@@ -272,8 +272,8 @@ describe("the page's state in its address", () => {
     await waitFor(() => !!q("pcp-roster-list"), "the roster");
     expect((must("pcp-roster-search") as HTMLInputElement).value).toBe("bala");
     click(tab("Payroll"));
-    await waitFor(() => !!q("view-records-count"), "the Payroll tab");
-    await waitFor(() => !!q("skipped-banner-title"), "the Skipped view"); // the view it was left on
+    await waitFor(() => !!q("view-this_period-count"), "the Payroll tab");
+    await waitFor(() => !!q("pcp-skipped-page"), "the Skipped page"); // the sub-page it was left on
   });
 
   it("opens the pay period the address names", async () => {
@@ -282,7 +282,7 @@ describe("the page's state in its address", () => {
     expect(text(q("pcp-record-count"))).toBe("26 Jan - 1 Feb 2026 · 0 records");
     expect(text(q("pcp-period"))).toContain("26 Jan - 1 Feb 2026");
     // nothing was generated for that week: the page says so and offers to generate
-    expect(text(q("pcp-empty-period"))).toContain("No payroll generated for this period yet");
+    expect(text(q("pcp-empty-period"))).toContain("No payroll in This Period yet");
   });
 
   it("opens an old pay period the list does not offer, by adding it to the list", async () => {

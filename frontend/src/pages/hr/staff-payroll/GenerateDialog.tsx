@@ -56,8 +56,11 @@ export function GenerateDialog({
   const found = useMemo(() => existingPayroll(existing.data), [existing.data]);
   const years = useMemo(() => yearOptions(new Date().getFullYear()), []);
   const needsConfirm = found.paid > 0;
-  // a month finalized with Payroll Done (2026-11-10) can never be generated again (the server refuses it too)
-  const locked = !!usePayrollMonthStatus(month, year).data?.locked;
+  // a finalized month (2026-11-10) can never be generated again, a confirmed one (2026-12-03) not until Undo confirm (the
+  // server refuses both too)
+  const monthStatus = usePayrollMonthStatus(month, year).data;
+  const finalized = !!monthStatus?.locked;
+  const locked = finalized || !!monthStatus?.frozen;
   const s = settings.data;
 
   const setPeriod = (m: number, y: number) => {
@@ -188,10 +191,17 @@ export function GenerateDialog({
               data-testid="staff-generate-locked"
             >
               <Lock size={14} className="mt-0.5 shrink-0 text-violet-600" />
-              <p>
-                <span className="font-semibold">{monthYear(month, year)} is finalized (Payroll Done).</span> Its payroll
-                is locked for good: it cannot be generated or recomputed again. Pick another month.
-              </p>
+              {finalized ? (
+                <p>
+                  <span className="font-semibold">{monthYear(month, year)} is finalized.</span> Its payroll is locked
+                  for good: it cannot be generated or recomputed again. Pick another month.
+                </p>
+              ) : (
+                <p>
+                  <span className="font-semibold">{monthYear(month, year)} is confirmed.</span> Press Undo confirm on
+                  This Month before generating it again, or pick another month.
+                </p>
+              )}
             </div>
           )}
 

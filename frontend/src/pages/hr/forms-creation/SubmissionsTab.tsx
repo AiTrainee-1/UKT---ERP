@@ -1,7 +1,8 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useLocation } from "wouter";
-import { Eye, Inbox, Link2, Search, UserCheck } from "lucide-react";
+import { Eye, FileSpreadsheet, FileText, Inbox, Link2, Search, UserCheck } from "lucide-react";
 import EmployeeAvatar from "@/components/EmployeeAvatar";
+import { ExportMenu, type ExportItem } from "@/components/payroll/kit/ExportMenu";
 import { EmptyNote } from "@/components/payroll/kit/parts";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
@@ -11,8 +12,10 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useDebounced } from "@/hooks/use-debounced";
+import { usePayrollSettings } from "@/lib/api-client/custom-hooks";
 import {
   SUBMISSION_STATUSES,
+  fetchAllNotResponded,
   useNotResponded,
   useSubmissions,
   type FormDefinition,
@@ -22,6 +25,7 @@ import { getApiOrigin } from "@/lib/api-client/custom-fetch";
 import { FROM, RowAction, RowActions } from "@/pages/hr/settlement/table-kit";
 import { cn } from "@/lib/utils";
 import { SUBMISSION_STATUS_META, dateTimeText } from "./logic";
+import { exportNotRespondedExcel, exportNotRespondedPdf, numbered } from "./not-responded-export";
 import { FormPicker, SubmissionStatusPill, useCopyLink } from "./parts";
 import { publicFormUrl, reviewPath } from "./routes";
 
@@ -278,6 +282,39 @@ export function NotRespondedTab({
   const copy = useCopyLink();
   const form = forms.find((f) => f.id === formId) ?? null;
   const url = form ? publicFormUrl(form, typeof window === "undefined" ? "" : window.location.origin) : "";
+  const { data: settings } = usePayrollSettings();
+
+  // The whole list under the search (every page), not only the rows on screen.
+  const exportAs = (format: "xlsx" | "pdf") => async () => {
+    if (!formId || !form) return;
+    const rows = numbered(await fetchAllNotResponded(formId, filters.q || undefined));
+    const meta = {
+      formTitle: form.title,
+      company: settings?.companyName || "UKTextiles",
+      search: filters.q,
+      now: new Date(),
+    };
+    await (format === "xlsx" ? exportNotRespondedExcel(rows, meta) : exportNotRespondedPdf(rows, meta));
+  };
+  const noRows = !formId || total === 0;
+  const exportItems: ExportItem[] = [
+    {
+      key: "xlsx",
+      label: "Excel",
+      hint: `Everyone who has not responded${filters.q ? " (matching the search)" : ""}: code, name, department, designation, unit, phone`,
+      icon: FileSpreadsheet,
+      disabled: noRows,
+      run: exportAs("xlsx"),
+    },
+    {
+      key: "pdf",
+      label: "PDF",
+      hint: "The same list as a printable A4 page",
+      icon: FileText,
+      disabled: noRows,
+      run: exportAs("pdf"),
+    },
+  ];
 
   return (
     <div className="space-y-4" data-testid="not-responded-tab">
@@ -294,6 +331,13 @@ export function NotRespondedTab({
               data-testid="not-responded-search"
             />
           </div>
+          <ExportMenu
+            items={exportItems}
+            label="Export"
+            heading={form ? `Not responded: ${form.title}` : "Not responded"}
+            disabled={noRows}
+            testId="not-responded-export"
+          />
         </CardContent>
       </Card>
 

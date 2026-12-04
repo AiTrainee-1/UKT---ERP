@@ -65,7 +65,8 @@ test("the skipped employee is listed with the reason", async ({ page }) => {
   await loginAsHr(page);
   await page.goto(FEB);
 
-  await page.getByTestId("staff-skipped-open").click();
+  // Skipped is a sub-tab of its own under Payroll (2026-12-03; the "Skipped Employees" button is gone)
+  await page.getByTestId("view-skipped").click();
   await expect(page).toHaveURL(/view=skipped/);
   await expect(page.getByText("Meena Nosalary")).toBeVisible();
   await expect(page.getByText(/No Salary Amount/)).toBeVisible();

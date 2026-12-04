@@ -154,7 +154,8 @@ export function periodKind(row: Pick<CyclePeriodRow, "state" | "generated" | "pe
   const state = periodStateOf(row.state ?? (row.generated > 0 ? "generated" : "not_generated"));
   if (state === "paid") return "paid";
   if (state === "finalized") return "done";
-  if (state === "generated") return "generated";
+  // a confirmed period is still open for payment: it reads as generated until Payroll Done
+  if (state === "generated" || state === "confirmed") return "generated";
   return row.periodEnded ? "due" : "upcoming";
 }
 

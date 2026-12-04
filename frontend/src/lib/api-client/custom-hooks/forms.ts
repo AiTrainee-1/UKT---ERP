@@ -795,6 +795,22 @@ export const useNotResponded = (formId: number | null, f: { q?: string; page?: n
   });
 };
 
+/**
+ * Every audience member of a form who has not responded yet, under the search (for the Not responded tab's Excel / PDF
+ * export): the list is paged on the server (at most 200 a page), so the pages are read one after another.
+ */
+export async function fetchAllNotResponded(formId: number, q?: string): Promise<FormEmployeeRef[]> {
+  const pageSize = 200;
+  const out: FormEmployeeRef[] = [];
+  for (let page = 1; page <= 500; page += 1) {
+    const url = `${BASE}/${formId}/not-responded${qs({ q, page, pageSize })}`;
+    const chunk = pagedOf(await customFetch<unknown>(url), readEmployee, page, pageSize);
+    out.push(...chunk.items);
+    if (chunk.items.length < pageSize || out.length >= chunk.total) break;
+  }
+  return out;
+}
+
 export const submissionKey = (sid: number) => [`${BASE}/submissions/${sid}`] as const;
 
 export const useSubmission = (sid: number | null) =>

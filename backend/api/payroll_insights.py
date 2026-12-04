@@ -258,6 +258,15 @@ SETTINGS: dict[str, SettingRef] = {
     "prod_attendance_mode": SettingRef("Production late attendance mode", "late_detection", "prod-attendance-mode"),
     # Production Payroll tab
     "prod_shifts_earned": SettingRef("How a production day earns pay", "production_payroll", "prod-shifts-earned"),
+    # The Staff Payroll Rules page's own rules (payroll_rules_overview.py, 2026-12-03): early exits (Attendance tab), Casual
+    # Leave and Loan & Advance
+    "early_out_half_day": SettingRef("Half Day when leaving before", "attendance", "penalty-early-out-half-day"),
+    "penalty_early_out": SettingRef("Penalty Early Out", "attendance", "penalty-early-out"),
+    "cl_days": SettingRef("Casual Leave days", "casual_leave", "cl-days"),
+    "salary_advance_amount": SettingRef("How much a Salary Advance can be", "settlement", "sl-sa-amount"),
+    "salary_advance_window": SettingRef("When employees may apply", "settlement", "sl-sa-window"),
+    "term_loan_limit": SettingRef("How much a Term Loan can be", "settlement", "sl-tl-limit"),
+    "term_loan_when": SettingRef("Who may apply for a Term Loan", "settlement", "sl-tl-when"),
 }
 
 # The four settings every pay cycle has its own copy of: the anchor is `<cycle>-<suffix>`, on the Production Payroll tab (the

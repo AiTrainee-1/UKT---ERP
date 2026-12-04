@@ -156,10 +156,9 @@ export default function ProductionPayrollTab({ readOnly = false }: { readOnly?: 
     <div className="space-y-4">
       {branchLogin && (
         <BranchNotice>
-          You are signed in to a branch. What you save on this tab is kept apart from the company values: each cycle's
-          pay period is used when you generate that cycle's production payroll, and the suggested rate and the
-          production bonus apply to your branch's employees. Each cycle's next period continues from the latest period
-          generated for your branch's own employees: another branch generating a period never moves yours.
+          You are signed in to a branch. The pay periods of each cycle are one schedule for the whole company: you see
+          them here, an administrator changes them. The suggested rate and the production bonus you save are kept apart
+          from the company values and apply to your branch's employees.
         </BranchNotice>
       )}
 

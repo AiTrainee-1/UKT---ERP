@@ -79,9 +79,10 @@ export type CyclePeriod = { periodStart: string; periodEnd: string };
 
 /**
  * Where a pay period stands (owner 2026-11-16): nothing generated yet, generated (open: HR can still generate again,
- * adjust and clear), Payroll Done (locked for good, payment pending) or Paid (Mark as Paid with the day it was paid).
+ * adjust and clear), confirmed (2026-12-03: checked by HR, frozen until Undo confirm), Payroll Done (locked for good,
+ * payment pending) or Paid (Mark as Paid with the day it was paid).
  */
-export type PeriodState = "not_generated" | "generated" | "finalized" | "paid";
+export type PeriodState = "not_generated" | "generated" | "confirmed" | "finalized" | "paid";
 
 export type CycleSummary = {
   cycle: PayCycle;

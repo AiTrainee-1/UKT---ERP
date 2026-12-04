@@ -1351,10 +1351,24 @@
           "children": [
             {
               "key": "payroll.records",
-              "label": "Payroll - Records",
+              "label": "Payroll - This Month",
               "type": "view",
-              "help": "The month's payroll rows.",
+              "help": "The month's regular payroll (the old Records).",
               "enforce": "screen"
+            },
+            {
+              "key": "payroll.hold",
+              "label": "Payroll - Hold",
+              "type": "view",
+              "help": "Salaries on hold (a hold lasts until Unhold).",
+              "enforce": "server"
+            },
+            {
+              "key": "payroll.new_joiners",
+              "label": "Payroll - New Joiners",
+              "type": "view",
+              "help": "New staff employees waiting to be added to the payroll.",
+              "enforce": "server"
             },
             {
               "key": "payroll.issues",
@@ -1367,21 +1381,21 @@
               "key": "payroll.skipped",
               "label": "Payroll - Skipped",
               "type": "view",
-              "help": "Employees not in the payroll: not generated, on hold, new joiners.",
+              "help": "Employees left out of the month's payroll for other reasons (not on hold, not new joiners).",
               "enforce": "server"
             },
             {
               "key": "payroll.rules",
               "label": "Payroll - Rules",
               "type": "view",
-              "help": "The rules the month was worked out with.",
+              "help": "Every payroll rule with links to Settings, and Automatic Payroll Generation.",
               "enforce": "server"
             },
             {
               "key": "payroll.not_included",
               "label": "Payroll - Not included",
               "type": "view",
-              "help": "Every employee who is not in the month's payroll, and why.",
+              "help": "Inactive staff employees, and their payroll of the month.",
               "enforce": "server"
             },
             {
@@ -1476,13 +1490,13 @@
               "label": "Payroll tab (every cycle)",
               "type": "tab",
               "help": "The period's payroll.",
-              "enforce": "parts",
+              "enforce": "server",
               "children": [
                 {
                   "key": "production_payroll.payroll.records",
-                  "label": "Records",
+                  "label": "This Period",
                   "type": "view",
-                  "help": "The period's payroll rows.",
+                  "help": "The period's regular payroll (the old Records): not held, not a new joiner, not a Missed Payroll row.",
                   "enforce": "screen"
                 },
                 {
@@ -1496,8 +1510,8 @@
                   "key": "production_payroll.payroll.skipped",
                   "label": "Skipped",
                   "type": "view",
-                  "help": "Who is not in the period's payroll.",
-                  "enforce": "screen"
+                  "help": "Workers of the cycle with no payroll of the period, and why.",
+                  "enforce": "server"
                 },
                 {
                   "key": "production_payroll.payroll.rules",
@@ -1517,16 +1531,30 @@
                   "key": "production_payroll.payroll.not_included",
                   "label": "Not included",
                   "type": "view",
-                  "help": "Every employee who is not in the period's payroll, and why.",
+                  "help": "Inactive workers of the cycle, and their payroll or work in the period.",
                   "enforce": "server"
                 }
               ]
+            },
+            {
+              "key": "production_payroll.hold",
+              "label": "Hold",
+              "type": "view",
+              "help": "Workers whose salary is on hold (a hold lasts until Unhold; Edit: Hold / Unhold while the period is open).",
+              "enforce": "server"
             },
             {
               "key": "production_payroll.new_joiners",
               "label": "New Joiners",
               "type": "view",
               "help": "Workers who joined during the period or moved here from another cycle: kept out of the payroll until added (Edit: Add to payroll).",
+              "enforce": "server"
+            },
+            {
+              "key": "production_payroll.confirm",
+              "label": "Confirm",
+              "type": "feature",
+              "help": "Confirm a pay period (every worker in This Period marked Cleared, the period frozen) and undo it (a whole-company login with the Mark a salary as cleared switch).",
               "enforce": "server"
             },
             {
@@ -1540,7 +1568,14 @@
               "key": "production_payroll.mark_paid",
               "label": "Mark as Paid",
               "type": "feature",
-              "help": "Record the day a finalized pay period was paid (a whole-company login only).",
+              "help": "Record the day a finalized pay period was paid (a whole-company login only); it makes the period's payment batch.",
+              "enforce": "server"
+            },
+            {
+              "key": "production_payroll.batches",
+              "label": "Payment batches",
+              "type": "view",
+              "help": "Who each Mark as Paid paid, its Salary Statement, payroll statement and bank file (every bank-file download is logged).",
               "enforce": "server"
             },
             {

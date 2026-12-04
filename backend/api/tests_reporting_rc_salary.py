@@ -202,6 +202,10 @@ class _World(TestCase):
         for d in work:
             if d >= date(2026, 4, 10):
                 day(cls.neha, d)
+        # Neha is not added to the regular payroll yet: a new joiner (Staff Payroll -> New Joiners, 2026-12-03)
+        from api.models import StaffPayrollStanding
+
+        StaffPayrollStanding.objects.create(employee=cls.neha, added_at=None)
         cls.staff_payrolls = {
             e.employee_code: _generate_staff_payroll(e, MONTH, YEAR)["payroll"]
             for e in (cls.meena, cls.ravi, cls.neha, cls.gone, cls.kumar)
@@ -357,7 +361,7 @@ class SalaryStatementTests(_World):
             [(r["department"], r["employeeCode"], r["payPeriod"]) for r in rows],
             [
                 ("Accounts", "S101", "April 2026"),
-                ("Accounts", "S102", "April 2026"),
+                # S102's salary is on hold: not on the statement's list since 2026-12-03 (Payroll list "Skipped")
                 ("Cutting", "S201", "April 2026"),
                 ("Cutting", "P201", "Weekly 6 Apr – 12 Apr 2026"),
                 ("Weaving", "P101", "BiWeekly 23 Mar – 5 Apr 2026"),
@@ -372,7 +376,7 @@ class SalaryStatementTests(_World):
 
     def test_money_is_the_payroll_rows(self):
         body = self.get(self.RID, **APRIL)
-        listed = {"S101": "S101", "S102": "S102", "S201": "S201", "P201": "selvi"}
+        listed = {"S101": "S101", "S201": "S201", "P201": "selvi"}
         rows = {r["employeeCode"]: r for r in data_rows(body) if r["employeeCode"] != "P101"}
         for code, key in listed.items():
             p = self.payroll(key)
@@ -381,12 +385,12 @@ class SalaryStatementTests(_World):
             self.assertEqual(r["gross"], money(p.gross_salary), code)
             self.assertEqual(r["totalDeduction"], money(p.deductions), code)
             self.assertEqual(r["earned"], money(p.gross_salary + p.ot_amount + p.bonus), code)
-        everyone = [self.payroll(k) for k in ("S101", "S102", "S201", "selvi", "march", "april")]
+        everyone = [self.payroll(k) for k in ("S101", "S201", "selvi", "march", "april")]
         self.assertEqual(body["totals"]["net"], money(sum(p.final_salary for p in everyone)))
         # the staff figures equal Payroll > Salary Statement's (the same builder)
         page = self.client.get("/api/payroll/salary-statement?month=4&year=2026", **hdr(self.admin)).json()
         values = {row["values"]["code"]: row["values"] for g in page["groups"] for row in g["rows"]}
-        for code in ("S101", "S102", "S201"):
+        for code in ("S101", "S201"):
             for key in ("pf", "esi", "tds", "advance", "others", "net"):
                 self.assertEqual(rows[code][key], values[code][key], (code, key))
 
@@ -409,9 +413,8 @@ class SalaryStatementTests(_World):
 
     def test_workflow_lists_hold_new_joiner_inactive_and_payment(self):
         body = self.get(self.RID, **APRIL)
-        ravi = next(r for r in data_rows(body) if r["employeeCode"] == "S102")
-        self.assertIn("HOLD", ravi["remarks"])
         codes = [r["employeeCode"] for r in data_rows(body)]
+        self.assertNotIn("S102", codes)  # held: not on the statement's list since 2026-12-03
         self.assertNotIn("S104", codes)  # parked new joiner
         self.assertNotIn("S105", codes)  # no longer active
         self.assertTrue(any("1 payroll(s) of employees who are no longer active" in n for n in body["notes"]))
@@ -422,7 +425,7 @@ class SalaryStatementTests(_World):
         self.assertEqual(
             {r["employeeCode"]: r["remarks"].split(",")[0] for r in skipped}, {"S102": "HOLD", "S104": "NEW JOINER"}
         )
-        payments = {r["employeeCode"]: r["payment"] for r in data_rows(body)}
+        payments = {r["employeeCode"]: r["payment"] for r in data_rows(body) + skipped}
         self.assertEqual(payments["S201"], "Paid")
         self.assertEqual(payments["S102"], "Pending")
         self.assertEqual(
@@ -431,7 +434,8 @@ class SalaryStatementTests(_World):
         self.assertEqual(
             [r["employeeCode"] for r in data_rows(self.get(self.RID, paymentStatus="cleared", **APRIL))], ["S101"]
         )
-        self.assertEqual(len(data_rows(self.get(self.RID, paymentStatus="not_paid", **APRIL))), 5)
+        # 4: S101 + the three production lines (held S102 is not on the list since 2026-12-03)
+        self.assertEqual(len(data_rows(self.get(self.RID, paymentStatus="not_paid", **APRIL))), 4)
         self.assertEqual(
             {r["type"] for r in data_rows(self.get(self.RID, employmentType="production", **APRIL))}, {"Production"}
         )
@@ -487,7 +491,7 @@ class StaffSalaryTests(_World):
 
     def test_split_components_days_and_money(self):
         rows = {r["employeeCode"]: r for r in data_rows(self.get(self.RID, **APRIL))}
-        self.assertEqual(list(rows), ["S101", "S102", "S201"])
+        self.assertEqual(list(rows), ["S101", "S201"])  # S102 is held (not listed since 2026-12-03)
         kumar = rows["S201"]
         self.assertEqual(
             [kumar[k] for k in ("basic", "da", "retaining", "otherAllowance", "petrol", "hra", "special", "ca")],
@@ -525,9 +529,9 @@ class DepartmentSalaryTests(_World):
         )
         self.assertEqual([r["department"] for r in subtotal_rows(body)], ["Cutting total"])  # only where both kinds
         accounts = rows[("Accounts", "Staff")]
-        meena, ravi = self.payroll("S101"), self.payroll("S102")
-        self.assertEqual(accounts["headcount"], 2)
-        self.assertEqual(accounts["net"], money(meena.final_salary + ravi.final_salary))
+        meena = self.payroll("S101")
+        self.assertEqual(accounts["headcount"], 1)  # Ravi (S102) is held: not on the list since 2026-12-03
+        self.assertEqual(accounts["net"], money(meena.final_salary))
         self.assertGreater(accounts["employerPf"], 0)
         self.assertEqual(
             accounts["employerCost"], round(accounts["earned"] + accounts["employerPf"] + accounts["employerEsi"], 2)

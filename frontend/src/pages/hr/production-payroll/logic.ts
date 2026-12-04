@@ -5,7 +5,6 @@
  */
 
 import { parsePeriodParam } from "@/components/payroll/kit/url-state";
-import { PRODUCTION_NOT_INCLUDED_URL_DEFAULTS } from "@/components/payroll/not-included/logic";
 import { PAYSLIP_URL_DEFAULTS } from "@/components/payroll/period-payslips/logic";
 import { FILTER_URL_DEFAULTS } from "@/components/payroll/panels/filters";
 import type { SkippedItem } from "@/components/payroll/panels/skipped";
@@ -63,7 +62,8 @@ export function defaultPeriod(periods: CyclePeriodRow[]): CyclePeriod | null {
 /** The text of one entry of the period picker: the dates, how many are generated, and where the period stands. */
 export function periodOptionLabel(row: CyclePeriodRow, roster: number): string {
   const parts = [formatPeriod(row)];
-  if (row.state === "finalized") parts.push("Payroll Done");
+  if (row.state === "confirmed") parts.push("Confirmed");
+  else if (row.state === "finalized") parts.push("Payroll Done");
   else if (row.state === "paid") parts.push("Paid");
   if (row.generated > 0)
     parts.push(roster > 0 ? `${row.generated} of ${roster} generated` : `${row.generated} generated`);
@@ -153,17 +153,52 @@ export function unassignedNotice(unassigned: number): string | null {
 
 // "salary" is the Excess tab since 2026-11-20 (same value and permission key, so old links and roles keep working)
 export type ProductionTab = "payroll" | "employees" | "salary" | "payslip";
-// "moved": the workers who moved from this cycle to another (owner 2026-11-16); "not_included": every employee who is not
-// in the period's payroll, with the reason (2026-11-20)
-export type ProductionView = "records" | "skipped" | "not_included" | "rules" | "moved";
+/**
+ * The Payroll tab's sub-pages (owner 2026-12-03, as Staff Payroll's): This Period (the period's regular payroll, the old
+ * Records), Hold, New Joiners, Skipped, Not Included, Moved out (the workers who moved from this cycle to another, owner
+ * 2026-11-16) and Rules, each its own page with its own count and exports.
+ */
+export type ProductionView = "this_period" | "hold" | "new_joiners" | "skipped" | "not_included" | "moved" | "rules";
 
 export const PRODUCTION_TABS: readonly ProductionTab[] = ["payroll", "employees", "salary", "payslip"];
-// The Issues view was taken off the page (owner 2026-11-24): an old ?view=issues address opens Records. Each payroll's
-// own issues are still on its Payroll Details page and as the badge on its Records row.
-export const PRODUCTION_VIEWS: readonly ProductionView[] = ["records", "skipped", "not_included", "rules", "moved"];
+export const PRODUCTION_VIEWS: readonly ProductionView[] = [
+  "this_period",
+  "hold",
+  "new_joiners",
+  "skipped",
+  "not_included",
+  "moved",
+  "rules",
+];
+
+/**
+ * Old addresses that still open a sub-page: ?view=records is This Period's old name (2026-12-03), and the Issues view was
+ * taken off the page (owner 2026-11-24): each payroll's own issues are on its details page and as the badge on its row.
+ */
+const VIEW_ALIASES: Readonly<Record<string, ProductionView>> = { records: "this_period", issues: "this_period" };
+
+/**
+ * Each sub-page's own permission key (Account Management -> Roles & Permissions); a key with no setting follows its page.
+ * This Period keeps the old Records key; Hold and New Joiners have their own keys (their Edit is Hold / Unhold and Add).
+ */
+export const PRODUCTION_VIEW_KEY: Record<ProductionView, string> = {
+  this_period: "production_payroll.payroll.records",
+  hold: "production_payroll.hold",
+  new_joiners: "production_payroll.new_joiners",
+  skipped: "production_payroll.payroll.skipped",
+  not_included: "production_payroll.payroll.not_included",
+  moved: "production_payroll.payroll.moved_out",
+  rules: "production_payroll.payroll.rules",
+};
 
 export const isProductionTab = (v: string): v is ProductionTab => (PRODUCTION_TABS as readonly string[]).includes(v);
 export const isProductionView = (v: string): v is ProductionView => (PRODUCTION_VIEWS as readonly string[]).includes(v);
+
+/** The sub-page an address asks for: its own name, an old name (records, issues), else This Period. */
+export function resolveProductionView(raw: string | null | undefined): ProductionView {
+  if (raw && isProductionView(raw)) return raw;
+  return VIEW_ALIASES[raw ?? ""] ?? "this_period";
+}
 
 /** What a page hands its tabs to change the address. */
 export type UrlSetter = (patch: Record<string, string>) => void;
@@ -174,17 +209,17 @@ export const ROSTER_URL_DEFAULTS = { eq: "", estate: "all" } as const;
 /**
  * Every key the page keeps in its address, with its default (a value equal to its default is left out of the address).
  * `period` empty = the period the cycle is due to pay next (the page follows it); every tab follows that one period (the
- * Payslip tab too, since 2026-11-20). The Not included view's filters (ni*, Production first) and the Payslip tab's (pl*)
- * are here too; the Excess tab keeps its own ex* keys. A module-level constant: `useUrlParams` needs a stable identity.
+ * Payslip tab too, since 2026-11-20). The Payslip tab's filters (pl*) are here too; the Excess tab keeps its own ex* keys
+ * and the Payroll tab's sub-pages their own (h*, nj*, sk*, ni2*, read from the address by each page). A module-level
+ * constant: `useUrlParams` needs a stable identity.
  */
 export const PRODUCTION_URL_DEFAULTS: Record<string, string> = {
   tab: "payroll",
-  view: "records",
+  view: "this_period",
   period: "",
   layout: "cards",
   ...FILTER_URL_DEFAULTS,
   ...ROSTER_URL_DEFAULTS,
-  ...PRODUCTION_NOT_INCLUDED_URL_DEFAULTS,
   ...PAYSLIP_URL_DEFAULTS,
 };
 

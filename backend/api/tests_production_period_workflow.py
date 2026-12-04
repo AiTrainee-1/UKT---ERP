@@ -61,6 +61,8 @@ LIST = "/api/payroll/production"
 WORKFLOW = "/api/payroll/production/period-workflow"
 FINALIZE = "/api/payroll/production/period-finalize"
 PAID = "/api/payroll/production/period-paid"
+CONFIRM = "/api/payroll/production/period-confirm"
+UNCONFIRM = "/api/payroll/production/period-unconfirm"
 NEW_JOINERS = "/api/payroll/production/new-joiners"
 MOVED_OUT = "/api/payroll/production/moved-out"
 FIRST_DAY = D(2026, 1, 5)
@@ -112,7 +114,14 @@ class WorkflowTestCase(CycleDbTestCase):
         emp.refresh_from_db()
         return r.json()
 
-    def finalize(self, cycle, period, headers=None):
+    def confirm(self, cycle, period, headers=None):
+        return self.post(CONFIRM, period_body(cycle, period), headers)
+
+    def finalize(self, cycle, period, headers=None, confirm=True):
+        """Payroll Done. Since 2026-12-03 it needs Confirm first: the helper confirms the period (as the admin) unless it is
+        already confirmed or finalized, or `confirm` is False."""
+        if confirm and not wf.is_frozen(cycle, *period):
+            self.confirm(cycle, period)
         return self.post(FINALIZE, period_body(cycle, period), headers)
 
     # ── the rule this whole module is about ──
@@ -407,10 +416,11 @@ class NewJoinerTests(WorkflowTestCase):
         self.assertEqual(waiting["waiting"][0]["joinedOn"], "2026-01-21")
         self.assertEqual(waiting["waiting"][0]["days"]["eligibleDays"], 7)
 
-        # Payroll Done is refused while anyone is parked
-        refused = self.finalize("weekly", WEEK3)
+        # Payroll Done needs Confirm (2026-12-03; workers waiting in New Joiners no longer block it: once the period is
+        # finalized they can only be moved to Missed Payroll, so they are added first here)
+        refused = self.finalize("weekly", WEEK3, confirm=False)
         self.assertEqual(refused.status_code, 409)
-        self.assertIn("New Joiners", refused.json()["error"])
+        self.assertIn("Confirm", refused.json()["error"])
 
         r = self.post(f"{NEW_JOINERS}/add", {"payrollIds": [row.pk]})
         self.assertEqual((r.status_code, r.json()["added"]), (200, 1))
@@ -505,7 +515,13 @@ class PeriodWorkflowTests(WorkflowTestCase):
     def test_payroll_done_locks_the_period_for_good(self):
         self.post(GEN, period_body("weekly", LAST))
         status = self.get(f"{WORKFLOW}?{query('weekly', LAST)}").json()
-        self.assertEqual((status["state"], status["can"]["finalize"]), ("generated", True))
+        # Payroll Done needs Confirm first (2026-12-03)
+        self.assertEqual(
+            (status["state"], status["can"]["finalize"], status["can"]["confirm"]), ("generated", False, True)
+        )
+        self.assertEqual(self.confirm("weekly", LAST).status_code, 201)
+        status = self.get(f"{WORKFLOW}?{query('weekly', LAST)}").json()
+        self.assertEqual((status["state"], status["can"]["finalize"]), ("confirmed", True))
         r = self.finalize("weekly", LAST)
         self.assertEqual(r.status_code, 201, r.content)
         self.assertEqual((r.json()["state"], r.json()["locked"]), ("finalized", True))
@@ -521,12 +537,13 @@ class PeriodWorkflowTests(WorkflowTestCase):
             response = call()
             self.assertEqual(response.status_code, 409, response.content)
         row.refresh_from_db()
-        self.assertEqual((row.status, row.bonus), ("pending", Decimal("0")))
+        # Cleared by Confirm (2026-12-03), nothing changed since
+        self.assertEqual((row.status, row.bonus), ("paid", Decimal("0")))
 
     def test_mark_as_paid_records_the_day_and_pays_everyone_in_the_payroll(self):
         self.post(GEN, period_body("weekly", LAST))
         self.assertEqual(self.post(PAID, {**period_body("weekly", LAST), "paidOn": "2026-03-09"}).status_code, 409)
-        self.finalize("weekly", LAST)
+        self.assertEqual(self.finalize("weekly", LAST).status_code, 201)
         for bad in ("2026-03-11", "2026-03-01", "soon", ""):
             r = self.post(PAID, {**period_body("weekly", LAST), "paidOn": bad})
             self.assertEqual(r.status_code, 400, bad)
@@ -536,7 +553,8 @@ class PeriodWorkflowTests(WorkflowTestCase):
         self.assertEqual((body["state"], body["paidOn"], body["workersPaid"]), ("paid", "2026-03-09", 2))
         rows = Payroll.objects.filter(period_start=LAST[0])
         self.assertEqual(set(rows.values_list("payment_status", flat=True)), {"paid"})
-        self.assertEqual(set(rows.values_list("status", flat=True)), {"pending"})  # Cleared stays HR's own check
+        # Cleared stays HR's own check: Confirm (2026-12-03) marked every row of This Period Cleared before Payroll Done
+        self.assertEqual(set(rows.values_list("status", flat=True)), {"paid"})
         self.assertEqual(self.post(PAID, {**period_body("weekly", LAST), "paidOn": "2026-03-09"}).status_code, 409)
 
     def test_next_due_follows_payroll_done(self):
@@ -775,14 +793,16 @@ class DraftReplaceTests(WorkflowTestCase):
         self.assertIsNone(row["blockedReason"])
         self.assertEqual([d["periodLabel"] for d in row["drafts"]], ["2 Feb – 8 Feb 2026", "9 Feb – 15 Feb 2026"])
         self.assertEqual((body["counts"]["drafts"], body["counts"]["draftRows"], body["counts"]["ready"]), (2, 4, 2))
-        # without the flag nobody is worked out and nothing is deleted
-        refused = self.post(GEN, period_body("weekly", THU_W)).json()
-        self.assertEqual((refused["generated"], refused["skipped"]), (0, 2))
-        self.assertIn("Replace the overlapping draft payslips", refused["skippedDetails"][0]["reason"])
-        self.assertEqual(Payroll.objects.count(), 4)
         dry = self.get(f"/api/payroll/production/skip-check?{query('weekly', THU_W)}&replaceDrafts=1").json()
         self.assertEqual(len(dry["drafts"]), 2)
         self.assertEqual(Payroll.objects.count(), 4)  # a dry run replaces nothing
+        # Changed 2026-12-03 (owner: "drafts are always regenerable", production_schedule.py): this cycle's OWN drafts of
+        # the old grid (nothing finalized after them) are replaced without the replaceDrafts flag. Until then a run without
+        # the flag refused both workers; a draft of ANOTHER cycle still needs it (test_a_move_replaces_...).
+        dry = self.get(f"/api/payroll/production/skip-check?{query('weekly', THU_W)}").json()
+        self.assertEqual((len(dry["drafts"]), dry["skippedCount"]), (2, 0))
+        body = self.post(GEN, period_body("weekly", THU_W)).json()
+        self.assertEqual((body["generated"], body["skipped"], body["replaced"]), (2, 0, 4))
 
     def test_generating_the_new_week_replaces_the_drafts_and_the_advance_is_recovered_once(self):
         body = self.post(GEN, period_body("weekly", THU_W, replaceDrafts=True)).json()
@@ -855,15 +875,25 @@ class NextDueAfterWeekStartChangeTests(WorkflowTestCase):
         ProductionPeriodClose.objects.create(
             cycle="weekly", period_start=D(2026, 3, 2), period_end=D(2026, 3, 8), finalized_at=timezone.now()
         )
-        thursday_weeks()
+        thursday_weeks()  # written straight into the settings: no dated history (a change made before 2026-12-03)
         ps = PayrollSettings.get()
-        # after the finalized Monday week comes 5-11 Mar (not ended on 10 Mar): 26 Feb - 4 Mar has ended and waits
-        self.assertEqual(next_cycle_period(ps, "weekly", TODAY), (D(2026, 2, 26), D(2026, 3, 4)))
+        # Changed 2026-12-03 (production_schedule.py): the pointer starts at the day after the last finalized day (8 Mar)
+        # and never offers a period ending on or before it. Until then it offered 26 Feb - 4 Mar, a week whose days were
+        # partly inside the finalized 2-8 Mar. Now: the Thursday week holding 9 Mar, even though it has not ended yet.
+        self.assertEqual(next_cycle_period(ps, "weekly", TODAY), (D(2026, 3, 5), D(2026, 3, 11)))
         ProductionPeriodClose.objects.create(
             cycle="weekly", period_start=D(2026, 2, 26), period_end=D(2026, 3, 4), finalized_at=timezone.now()
         )
-        # nothing ended is waiting any more: the week after
+        # a close behind the frontier changes nothing
         self.assertEqual(next_cycle_period(ps, "weekly", TODAY), (D(2026, 3, 5), D(2026, 3, 11)))
+        # the same change saved through Settings is dated: one changeover period 9-18 Mar, then Thursday weeks
+        self.assertEqual(
+            self.put("/api/payroll-settings", {"prodCycles": {"weekly": {"weekStart": "thursday"}}}).status_code, 200
+        )
+        ps = PayrollSettings.get()
+        self.assertEqual(next_cycle_period(ps, "weekly", TODAY), (D(2026, 3, 9), D(2026, 3, 18)))
+        self.assertEqual(resolve_cycle_period(D(2026, 3, 19), ps, "weekly"), (D(2026, 3, 19), D(2026, 3, 25)))
+        self.assertEqual(resolve_cycle_period(D(2026, 3, 4), ps, "weekly"), (D(2026, 2, 26), D(2026, 3, 4)))
 
     def test_the_periods_of_a_date_range_in_one_call(self):
         body = self.get("/api/payroll/production/periods?cycle=weekly&from=2026-02-01&to=2026-02-28").json()
@@ -895,12 +925,16 @@ class UnlockTests(WorkflowTestCase):
         self.assertEqual(self.post(UNLOCK, period_body("weekly", LAST, reason="  x ")).status_code, 400)
         r = self.post(UNLOCK, period_body("weekly", LAST, reason="Attendance corrected for two workers"))
         self.assertEqual(r.status_code, 200, r.content)
-        self.assertEqual((r.json()["state"], r.json()["locked"]), ("generated", False))
+        # back to Confirmed (2026-12-03): Undo confirm opens it for generating again
+        self.assertEqual((r.json()["state"], r.json()["locked"], r.json()["confirmed"]), ("confirmed", False, True))
         log = AuditLog.objects.filter(module="payroll", record_description__startswith="Unlocked").latest("id")
         self.assertIn("Attendance corrected for two workers", log.record_description)
         self.assertEqual(log.old_values["reason"], "Attendance corrected for two workers")
         self.assertTrue(log.old_values["finalizedAt"])
-        # Generated again: it can be worked out again, then finalized again
+        # Confirmed: not generated again until Undo confirm (with a reason); then worked out again and finalized again
+        self.assertEqual(self.post(GEN, period_body("weekly", LAST, regenerate=True)).status_code, 409)
+        self.assertEqual(self.post(UNCONFIRM, period_body("weekly", LAST)).status_code, 400)  # no reason
+        self.assertEqual(self.post(UNCONFIRM, period_body("weekly", LAST, reason="Recheck the days")).status_code, 200)
         again = self.post(GEN, period_body("weekly", LAST, regenerate=True))
         self.assertEqual((again.status_code, again.json()["generated"]), (201, 1))
         self.assertEqual(self.finalize("weekly", LAST).status_code, 201)

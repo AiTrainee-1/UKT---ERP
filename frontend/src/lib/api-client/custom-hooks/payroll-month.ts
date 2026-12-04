@@ -6,7 +6,8 @@ import type { PayrollRunItem } from "./payroll";
 // kept aside until "Add to payroll", Payroll Done (the month is locked for good), Mark as Paid, and the release and pay of
 // a held / new employee after the lock. None of these changes a payroll figure.
 
-export type PayrollMonthState = "open" | "finalized" | "paid";
+// 2026-12-03: Generate -> Confirm ("confirmed": HR checked it, frozen until Undo confirm) -> Finalize (locked) -> Paid.
+export type PayrollMonthState = "open" | "confirmed" | "finalized" | "paid";
 
 export type PayrollMonthCounts = {
   /** In the month's payroll: the records, their totals and the bank file. */
@@ -31,6 +32,12 @@ export type PayrollMonthStatus = {
   state: PayrollMonthState;
   /** Payroll Done was pressed: nothing in the month can change (except Release & pay). */
   locked: boolean;
+  /** Confirm was pressed (2026-12-03): generate / hold / add / Excess refused until Undo confirm. Absent: older backend. */
+  confirmed?: boolean;
+  /** Confirmed or finalized: the month's payroll may not be generated again or changed. */
+  frozen?: boolean;
+  confirmedAt?: string | null;
+  confirmedBy?: string | null;
   /** The month's last day is behind us (India time). */
   monthEnded: boolean;
   finalizedAt: string | null;
@@ -49,9 +56,16 @@ export type PayrollMonthStatus = {
   /** Not limited to one unit: only such a login may press Payroll Done / Mark as Paid / Release & pay. */
   wholeCompany: boolean;
   can: {
+    /** Confirm the month (whole-company login, the "Mark a salary Cleared" approval). */
+    confirm?: boolean;
+    /** Undo confirm (not once finalized). */
+    unconfirm?: boolean;
+    /** Finalize: needs the month confirmed since 2026-12-03. */
     finalize: boolean;
     markPaid: boolean;
     hold: boolean;
+    /** Unhold: allowed in a frozen month too (it changes the hold for every later month). */
+    unhold?: boolean;
     addToPayroll: boolean;
     releaseAndPay: boolean;
     /** May this login mark a payroll Cleared (its approval switch)? Missing on an older backend: allowed. */
@@ -140,5 +154,16 @@ export function usePayrollMonthActions() {
       post<PayrollMonthStatus>("/api/payroll/month-unlock", { month, year, reason }),
     onSuccess,
   });
-  return { hold, addToPayroll, releaseAndPay, finalize, markPaid, unlock };
+  // 2026-12-03: Confirm (every This Month record Cleared, the month frozen) and its undo (a reason, not once finalized)
+  const confirm = useMutation({
+    mutationFn: ({ month, year }: { month: number; year: number }) =>
+      post<PayrollMonthStatus>("/api/payroll/month-confirm", { month, year }),
+    onSuccess,
+  });
+  const unconfirm = useMutation({
+    mutationFn: ({ month, year, reason }: { month: number; year: number; reason: string }) =>
+      post<PayrollMonthStatus>("/api/payroll/month-unconfirm", { month, year, reason }),
+    onSuccess,
+  });
+  return { hold, addToPayroll, releaseAndPay, finalize, markPaid, unlock, confirm, unconfirm };
 }

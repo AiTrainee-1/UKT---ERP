@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { ProductionPeriodWorkflow } from "@/lib/api-client/custom-hooks";
 import {
+  PERIOD_STATE_META,
   draftGroups,
   movedOutHeadline,
   movedOutPaid,
@@ -8,112 +8,17 @@ import {
   newJoinerDays,
   newJoinerReason,
   paidOnProblem,
-  periodBankRows,
-  periodButton,
   periodStateOf,
-  periodTimeline,
   todayIso,
 } from "./period-workflow";
 
-const status = (over: Partial<ProductionPeriodWorkflow> = {}): ProductionPeriodWorkflow => ({
-  cycle: "weekly",
-  label: "Weekly",
-  periodStart: "2026-02-02",
-  periodEnd: "2026-02-08",
-  periodLabel: "2 Feb – 8 Feb 2026",
-  state: "generated",
-  stateLabel: "Generated",
-  locked: false,
-  periodEnded: true,
-  finalizedAt: null,
-  finalizedBy: null,
-  paidAt: null,
-  paidBy: null,
-  paidOn: null,
-  daysToPay: null,
-  firstGeneratedAt: "2026-02-09T10:00:00+05:30",
-  lastComputedAt: "2026-02-09T10:00:00+05:30",
-  counts: {
-    generated: 3,
-    inPayroll: 3,
-    notCleared: 1,
-    parked: 0,
-    newJoiners: 0,
-    movedIn: 0,
-    addedToPayroll: 0,
-    paid: 0,
-    notPaid: 3,
-    mainNet: 9000,
-  },
-  snapshot: null,
-  finalizeBlockers: [],
-  wholeCompany: true,
-  can: { finalize: true, markPaid: false, addToPayroll: true, adjust: true, markCleared: true, generate: true },
-  ...over,
-});
-
-describe("the period's button", () => {
-  it("is Payroll Done while open, with the reason it cannot be pressed", () => {
-    expect(periodButton(status())).toMatchObject({ kind: "done", blockedReason: "" });
-    const parked = status({
-      can: { ...status().can, finalize: false },
-      finalizeBlockers: ["1 worker is still waiting in New Joiners."],
-    });
-    expect(periodButton(parked)!.blockedReason).toBe("1 worker is still waiting in New Joiners.");
-    expect(
-      periodButton(status({ wholeCompany: false, can: { ...status().can, finalize: false } }))!.blockedReason,
-    ).toContain("whole-company login");
-    expect(periodButton(status({ can: { ...status().can, finalize: false } }))!.blockedReason).toContain(
-      "Payroll Done needs Edit",
-    );
-    expect(periodButton(undefined)).toBeNull();
-  });
-
-  it("is Payment Pending with the time since Payroll Done, then Paid with the day", () => {
-    const now = new Date("2026-02-12T12:30:00+05:30");
-    const pending = periodButton(status({ state: "finalized", finalizedAt: "2026-02-10T10:00:00+05:30" }), now)!;
-    expect(pending).toMatchObject({ kind: "pending", label: "Payment Pending", detail: "2d 2h 30m" });
-    const paid = periodButton(
-      status({ state: "paid", finalizedAt: "2026-02-10T10:00:00+05:30", paidOn: "2026-02-11", daysToPay: 1 }),
-      now,
-    )!;
-    expect(paid).toMatchObject({ kind: "paid", label: "Paid" });
-    expect(paid.detail).toContain("11 Feb 2026");
-    expect(paid.detail).toContain("1 day after finalizing");
-  });
-
-  it("reads an unknown state as not generated", () => {
+describe("the period's state", () => {
+  it("reads Confirmed (2026-12-03) and an unknown state as not generated", () => {
     expect(periodStateOf("paid")).toBe("paid");
+    expect(periodStateOf("confirmed")).toBe("confirmed");
+    expect(PERIOD_STATE_META.confirmed.label).toBe("Confirmed");
     expect(periodStateOf(undefined)).toBe("not_generated");
     expect(periodStateOf("odd")).toBe("not_generated");
-  });
-});
-
-describe("the timeline", () => {
-  it("names who finalized and when it was paid; a backfilled period says so", () => {
-    const steps = periodTimeline(
-      status({
-        state: "paid",
-        finalizedAt: "2026-02-10T10:00:00+05:30",
-        finalizedBy: "Priya",
-        paidAt: "2026-02-11T09:00:00+05:30",
-        paidOn: "2026-02-11",
-        paidBy: "Priya",
-        daysToPay: 1,
-      }),
-    );
-    expect(steps.map((s) => s.done)).toEqual([true, true, true]);
-    expect(steps[1].detail).toContain("By Priya");
-    expect(steps[2].when).toContain("11 Feb 2026");
-    const old = periodTimeline(
-      status({
-        state: "paid",
-        finalizedAt: "2026-02-10T10:00:00+05:30",
-        paidAt: "2026-02-10T10:00:00+05:30",
-        snapshot: { inPayroll: 3, notCleared: 0, mainNet: 0, backfill: true },
-      }),
-    );
-    expect(old[2].detail).toContain("Cleared before the period workflow");
   });
 });
 
@@ -187,10 +92,6 @@ describe("New Joiners and Moved out in words", () => {
       "Paid here up to 8 Feb 2026: 2 pay periods, ₹7,000 net",
     );
     expect(movedOutPaid({ lastPaidThrough: null, paidPeriods: 0, paidNet: 0 })).toContain("Nothing was paid");
-  });
-
-  it("pays every row of the period in the bank file except a worker waiting in New Joiners", () => {
-    expect(periodBankRows([{ newJoinerParked: false }, { newJoinerParked: true }, {}] as never[])).toHaveLength(2);
   });
 });
 

@@ -1,25 +1,9 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Search, X } from "lucide-react";
 import { Input } from "@/components/ui/input";
-import { PillTabs } from "@/components/ui/pill-tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import type { MissedCategory } from "@/lib/api-client/custom-hooks/missed-payroll";
-import { cn } from "@/lib/utils";
-import { ACCENT } from "../salary-slip-center/parts";
 import type { Option } from "../salary-slip-center/logic";
-import {
-  ALL,
-  MISSED_CATEGORIES,
-  STATUSES,
-  STATUS_LABEL,
-  VIEWS,
-  VIEW_LABEL,
-  isView,
-  type CategoryPill,
-  type MissedFilters,
-  type MissedView,
-  type StatusPill,
-} from "./logic";
+import { ALL, type MissedFilters } from "./logic";
 
 const SEARCH_DELAY_MS = 250;
 
@@ -52,12 +36,12 @@ function SearchBox({ value, onChange }: { value: string; onChange: (q: string) =
     onChange("");
   };
   return (
-    <div className="relative min-w-0 flex-1 lg:min-w-[240px]">
+    <div className="relative min-w-0 flex-1 lg:min-w-[220px]">
       <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
       <Input
         value={draft}
         onChange={(e) => setDraft(e.target.value)}
-        placeholder="Search by name or employee code"
+        placeholder="Search by name, code or designation"
         aria-label="Search employees"
         className="h-10 pl-9 pr-9"
         data-testid="mp-search"
@@ -76,31 +60,37 @@ function SearchBox({ value, onChange }: { value: string; onChange: (q: string) =
   );
 }
 
-function FilterSelect({
+/** A dropdown chooser (owner rule: never a second row of tabs; secondary choosers are selects), with counts. */
+export function FilterSelect({
   value,
   onChange,
   label,
   allLabel,
   options,
   testId,
+  className,
 }: {
   value: string;
   onChange: (value: string) => void;
   label: string;
-  allLabel: string;
-  options: Option[];
+  /** The "every ..." choice (value "all"); left out when the options hold every choice themselves. */
+  allLabel?: string;
+  options: (Option & { count?: number | null })[];
   testId: string;
+  className?: string;
 }) {
+  const shown = (o: { label: string; count?: number | null }) =>
+    o.count === undefined ? o.label : `${o.label} (${o.count ?? "—"})`;
   return (
     <Select value={value} onValueChange={onChange}>
-      <SelectTrigger className="h-10 min-w-0 lg:w-48" aria-label={label} data-testid={testId}>
+      <SelectTrigger className={className ?? "h-10 min-w-0 lg:w-48"} aria-label={label} data-testid={testId}>
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
-        <SelectItem value={ALL}>{allLabel}</SelectItem>
+        {allLabel !== undefined && <SelectItem value={ALL}>{allLabel}</SelectItem>}
         {options.map((o) => (
-          <SelectItem key={o.value} value={o.value}>
-            {o.label}
+          <SelectItem key={o.value} value={o.value} data-testid={`${testId}-${o.value}`}>
+            {shown(o)}
           </SelectItem>
         ))}
       </SelectContent>
@@ -108,147 +98,44 @@ function FilterSelect({
   );
 }
 
-/** A row of small toggle pills with counts (the Missed view's reasons, the Processed view's statuses). */
-function Pills<T extends string>({
-  label,
-  items,
-  value,
-  onChange,
-  testPrefix,
-}: {
-  label: string;
-  items: { value: T; label: string; count: number | null }[];
-  value: T;
-  onChange: (value: T) => void;
-  testPrefix: string;
-}) {
-  return (
-    <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={label}>
-      {items.map((item) => {
-        const on = item.value === value;
-        return (
-          <button
-            key={item.value}
-            type="button"
-            aria-pressed={on}
-            onClick={() => onChange(item.value)}
-            className={cn(
-              "rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 focus-visible:ring-offset-1",
-              on
-                ? "border-indigo-600 bg-indigo-600 text-white"
-                : "border-gray-200 bg-white text-gray-600 hover:border-indigo-200 hover:text-indigo-700",
-            )}
-            data-testid={`${testPrefix}-${item.value}`}
-          >
-            {item.label}{" "}
-            <span className={cn("tabular-nums", on ? "opacity-80" : "opacity-60")}>({item.count ?? "—"})</span>
-          </button>
-        );
-      })}
-    </div>
-  );
-}
-
-/** The views of the tab with their counts, the view's pills, the filters, what the list is showing, and its files. */
+/**
+ * The list's one toolbar card: the tab's own choosers (selects), the search, department and unit, what the list is
+ * showing with Clear filters, and the export menu at the right.
+ */
 export function Toolbar({
+  head,
+  choosers,
   filters,
   onChange,
   departments,
   units,
-  view,
-  onView,
-  viewCounts,
-  category,
-  onCategory,
-  categoryCounts,
-  categoryLabels,
-  status,
-  onStatus,
-  statusCounts,
   showing,
   filtered,
   onClear,
   files,
 }: {
+  /** The stage's header line (its count, net and next step), drawn first. */
+  head?: ReactNode;
+  /** The tab's own choosers (status, moved from / view, reason), drawn first. */
+  choosers?: ReactNode;
   filters: MissedFilters;
   onChange: (patch: Partial<MissedFilters>) => void;
   departments: Option[];
   /** Empty or one unit: the unit filter is not shown. */
   units: Option[];
-  view: MissedView;
-  onView: (view: MissedView) => void;
-  viewCounts: Record<MissedView, number> | null;
-  category: CategoryPill;
-  onCategory: (category: CategoryPill) => void;
-  categoryCounts: Record<CategoryPill, number> | null;
-  categoryLabels: Record<MissedCategory, string>;
-  status: StatusPill;
-  onStatus: (status: StatusPill) => void;
-  statusCounts: Record<StatusPill, number> | null;
   showing: string | null;
   filtered: boolean;
   onClear: () => void;
-  /** The view's files menu (everyone listed with an entry). */
+  /** The export menu (the listed or ticked employees with figures). */
   files?: ReactNode;
 }) {
   return (
-    <div className="space-y-3 rounded-2xl border bg-white p-3" data-testid="mp-toolbar">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="max-w-full overflow-x-auto">
-          <PillTabs
-            size="sm"
-            baseColor={ACCENT}
-            items={VIEWS.map((v) => ({
-              value: v,
-              label: (
-                <span data-testid={`mp-view-${v}`}>
-                  {VIEW_LABEL[v]} <span className="font-semibold opacity-70">({viewCounts ? viewCounts[v] : "—"})</span>
-                </span>
-              ),
-            }))}
-            value={view}
-            onChange={(v) => isView(v) && onView(v)}
-          />
-        </div>
-        {files}
-      </div>
-
-      {view === "missed" && (
-        <Pills<CategoryPill>
-          label="Why they were missed"
-          testPrefix="mp-cat"
-          value={category}
-          onChange={onCategory}
-          items={[
-            { value: ALL, label: "All reasons", count: categoryCounts?.all ?? null },
-            ...MISSED_CATEGORIES.map((c) => ({
-              value: c,
-              label: categoryLabels[c],
-              count: categoryCounts ? categoryCounts[c] : null,
-            })),
-          ]}
-        />
-      )}
-      {view === "processed" && (
-        <Pills<StatusPill>
-          label="Status"
-          testPrefix="mp-status"
-          value={status}
-          onChange={onStatus}
-          items={[
-            { value: ALL, label: "Every status", count: statusCounts?.all ?? null },
-            ...STATUSES.map((s) => ({
-              value: s,
-              label: STATUS_LABEL[s],
-              count: statusCounts ? statusCounts[s] : null,
-            })),
-          ]}
-        />
-      )}
-
-      <div className="flex flex-col gap-2 lg:flex-row lg:flex-wrap lg:items-center" role="search">
+    <div className="clay-card space-y-2.5 rounded-2xl bg-card p-3" data-testid="mp-toolbar">
+      {head}
+      <div className="flex flex-col gap-2 xl:flex-row xl:flex-wrap xl:items-center" role="search">
+        {choosers && <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:flex xl:flex-wrap">{choosers}</div>}
         <SearchBox value={filters.search} onChange={(search) => onChange({ search })} />
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:flex lg:flex-wrap">
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:flex xl:flex-wrap">
           <FilterSelect
             value={filters.department}
             onChange={(department) => onChange({ department })}
@@ -268,7 +155,10 @@ export function Toolbar({
             />
           )}
         </div>
-        <p className="text-xs text-gray-500 lg:ml-auto">
+        {files && <div className="xl:ml-auto">{files}</div>}
+      </div>
+      {(showing || filtered) && (
+        <p className="text-xs text-muted-foreground">
           {showing && <span data-testid="mp-showing">{showing}</span>}
           {filtered && (
             <button
@@ -281,7 +171,7 @@ export function Toolbar({
             </button>
           )}
         </p>
-      </div>
+      )}
     </div>
   );
 }

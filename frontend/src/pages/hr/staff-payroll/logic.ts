@@ -3,20 +3,40 @@ import type { PayrollScope } from "@/lib/api-client/custom-hooks";
 import { monthYear } from "@/components/payroll/kit/format";
 import { STATEMENT_URL_DEFAULTS } from "@/components/payroll/kit/statement-url";
 import { FILTER_URL_DEFAULTS } from "@/components/payroll/panels/filters";
-import { NOT_INCLUDED_URL_DEFAULTS } from "@/components/payroll/not-included/logic";
 import { PAYSLIP_URL_DEFAULTS } from "@/components/payroll/period-payslips/logic";
 
 // The state of the Staff Payroll page. It lives in the address (?tab=salary&month=10&year=2026&q=asha) so a reload, a
 // shared link and Back from a payroll's details page all land on the same view.
 
 export type StaffTab = "payroll" | "salary" | "payslip";
-export type StaffView = "records" | "skipped" | "not_included" | "rules";
+/** The Payroll tab's sub-tabs (owner 2026-12-03), each its own page with its own exports. */
+export type StaffView = "this_month" | "hold" | "new_joiners" | "skipped" | "not_included" | "rules";
 
 export const STAFF_TABS: readonly StaffTab[] = ["payroll", "salary", "payslip"];
-// "not_included" (2026-11-20): every employee of the HRMS who is not in the month's payroll, with the reason.
-// The Issues view was taken off the page (owner 2026-11-24): an old ?view=issues address opens Records. Each payroll's
-// own issues are still on its Payroll Details page and as the badge on its Records row.
-export const STAFF_VIEWS: readonly StaffView[] = ["records", "skipped", "not_included", "rules"];
+export const STAFF_VIEWS: readonly StaffView[] = [
+  "this_month",
+  "hold",
+  "new_joiners",
+  "skipped",
+  "not_included",
+  "rules",
+];
+
+/**
+ * Old addresses that still open a sub-tab: ?view=records is This Month's old name (2026-12-03), and the Issues view was
+ * taken off the page (owner 2026-11-24): each payroll's own issues are on its details page and as the badge on its row.
+ */
+const VIEW_ALIASES: Readonly<Record<string, StaffView>> = { records: "this_month", issues: "this_month" };
+
+/** Each sub-tab's own permission key (Account Management -> Roles & Permissions); a key with no setting follows "payroll". */
+export const STAFF_VIEW_KEY: Record<StaffView, string> = {
+  this_month: "payroll.records",
+  hold: "payroll.hold",
+  new_joiners: "payroll.new_joiners",
+  skipped: "payroll.skipped",
+  not_included: "payroll.not_included",
+  rules: "payroll.rules",
+};
 
 /**
  * Every key the page keeps in its address, with its default (a value equal to its default is left out of the address).
@@ -24,7 +44,7 @@ export const STAFF_VIEWS: readonly StaffView[] = ["records", "skipped", "not_inc
  */
 export const STAFF_URL_DEFAULTS: Record<string, string> = {
   tab: "payroll",
-  view: "records",
+  view: "this_month",
   month: "",
   year: "",
   layout: "table",
@@ -32,13 +52,18 @@ export const STAFF_URL_DEFAULTS: Record<string, string> = {
   pdept: "",
   ...FILTER_URL_DEFAULTS,
   ...STATEMENT_URL_DEFAULTS,
-  /** The Not included view's filters (ni*) and the Payslip tab's (pl*). */
-  ...NOT_INCLUDED_URL_DEFAULTS,
+  /** The Payslip tab's filters (pl*). The Payroll tab's sub-pages read their own (h*, nj*, sk*, ni2*) from the address. */
   ...PAYSLIP_URL_DEFAULTS,
 };
 
 export const isStaffTab = (v: string): v is StaffTab => (STAFF_TABS as readonly string[]).includes(v);
 export const isStaffView = (v: string): v is StaffView => (STAFF_VIEWS as readonly string[]).includes(v);
+
+/** The sub-tab an address asks for: its own name, an old name (records, issues), else This Month. */
+export function resolveStaffView(raw: string | null | undefined): StaffView {
+  if (raw && isStaffView(raw)) return raw;
+  return VIEW_ALIASES[raw ?? ""] ?? "this_month";
+}
 
 export function resolvePeriod(
   values: { month?: string; year?: string },

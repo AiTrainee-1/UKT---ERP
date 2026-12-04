@@ -179,8 +179,10 @@ async function flatnessOf(page: Page, allowShadowWithin = "") {
 
 type PageSpec = { name: string; path: () => string; ready: string; click?: string; allowShadow?: string };
 const PAGES: PageSpec[] = [
-  { name: "staff payroll: records", path: () => FEB, ready: '[data-testid="view-switch"]' },
-  // (the Issues view was taken off the page on 2026-11-24)
+  { name: "staff payroll: this month", path: () => FEB, ready: '[data-testid="month-workflow"]' },
+  // (the Issues view was taken off the page on 2026-11-24; Hold and New Joiners are sub-tabs since 2026-12-03)
+  { name: "staff payroll: hold", path: () => `${FEB}&view=hold`, ready: '[data-testid="view-switch"]' },
+  { name: "staff payroll: new joiners", path: () => `${FEB}&view=new_joiners`, ready: '[data-testid="view-switch"]' },
   { name: "staff payroll: skipped", path: () => `${FEB}&view=skipped`, ready: '[data-testid="view-switch"]' },
   { name: "staff payroll: rules", path: () => `${FEB}&view=rules`, ready: '[data-testid="view-switch"]' },
   {
@@ -192,7 +194,7 @@ const PAGES: PageSpec[] = [
   {
     name: "staff payroll: not included",
     path: () => `${FEB}&view=not_included`,
-    ready: '[data-testid="not-included-view"]',
+    ready: '[data-testid="staff-payroll-tab"][data-view="not_included"]',
   },
   // the Salary tab is the Excess tab since 2026-11-20 (same address); the on-screen statement and its paper preview are gone
   { name: "staff payroll: excess", path: () => `${FEB}&tab=salary`, ready: '[data-testid="excess-summary"]' },
@@ -286,7 +288,7 @@ test("the views of a tab are underlined tabs and the two-way switch is a 6px con
     "padding-left": "0px",
   });
   expect(
-    await styleOf(page, '[data-testid="view-records"]', [
+    await styleOf(page, '[data-testid="view-this_month"]', [
       "border-bottom-width",
       "border-bottom-color",
       "background-color",

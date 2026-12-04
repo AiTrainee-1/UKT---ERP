@@ -269,6 +269,12 @@ from .production_payroll_views import (
 from .production_period_workflow_views import (
     production_period_workflow, production_period_finalize, production_period_paid, production_period_unlock,
     production_new_joiners, production_new_joiners_add, production_moved_out,
+    # Production Payroll pages (2026-12-03): Confirm, the sub-pages, Hold / Add, payment batches
+    production_period_confirm, production_period_unconfirm,
+    production_pages_counts, production_pages_hold, production_pages_new_joiners, production_pages_skipped,
+    production_pages_not_included, production_hold_workers, production_add_workers,
+    production_batches, production_batch, production_batch_statement, production_batch_bank_check,
+    production_batch_download_statement, production_batch_download_report, production_batch_download_bank_file,
 )
 from .payroll_insights_views import (
     staff_payroll_details, staff_payroll_issues, staff_payroll_rules,
@@ -278,6 +284,9 @@ from .payroll_statement_views import staff_salary_statement, production_salary_s
 from .payroll_month_workflow_views import (
     payroll_month_status, payroll_month_skipped, payroll_hold, payroll_add_to_payroll, payroll_release_and_pay,
     payroll_month_finalize, payroll_month_paid, payroll_month_unlock,
+    payroll_pages_counts, payroll_pages_hold, payroll_pages_new_joiners, payroll_pages_skipped,
+    payroll_pages_not_included, payroll_hold_employees, payroll_add_employees, payroll_month_confirm,
+    payroll_month_unconfirm,
 )
 from .pf_esi_coverage_export import pf_esi_coverage_export
 from .pf_esi_views import pf_esi_coverage, pf_esi_settings
@@ -889,6 +898,16 @@ urlpatterns = [
     path("payroll/<int:pk>/hold", payroll_hold),
     path("payroll/<int:pk>/add-to-payroll", payroll_add_to_payroll),
     path("payroll/<int:pk>/release-and-pay", payroll_release_and_pay),
+    # Staff Payroll pages (2026-12-03): the sub-tabs' lists and counts, bulk Hold / Add to Payroll, Confirm
+    path("payroll/pages/counts", payroll_pages_counts),
+    path("payroll/pages/hold", payroll_pages_hold),
+    path("payroll/pages/new-joiners", payroll_pages_new_joiners),
+    path("payroll/pages/skipped", payroll_pages_skipped),
+    path("payroll/pages/not-included", payroll_pages_not_included),
+    path("payroll/hold-employees", payroll_hold_employees),
+    path("payroll/add-employees", payroll_add_employees),
+    path("payroll/month-confirm", payroll_month_confirm),
+    path("payroll/month-unconfirm", payroll_month_unconfirm),
     path("payroll/production", production_payroll_list),
     path("payroll/production/cycles", production_cycles_summary),
     path("payroll/production/periods", production_periods),
@@ -905,6 +924,23 @@ urlpatterns = [
     path("payroll/production/new-joiners", production_new_joiners),
     path("payroll/production/new-joiners/add", production_new_joiners_add),
     path("payroll/production/moved-out", production_moved_out),
+    # Production Payroll pages (2026-12-03, production_period_lists.py / production_payment_batches.py)
+    path("payroll/production/period-confirm", production_period_confirm),
+    path("payroll/production/period-unconfirm", production_period_unconfirm),
+    path("payroll/production/period-pages/counts", production_pages_counts),
+    path("payroll/production/period-pages/hold", production_pages_hold),
+    path("payroll/production/period-pages/new-joiners", production_pages_new_joiners),
+    path("payroll/production/period-pages/skipped", production_pages_skipped),
+    path("payroll/production/period-pages/not-included", production_pages_not_included),
+    path("payroll/production/hold-workers", production_hold_workers),
+    path("payroll/production/add-workers", production_add_workers),
+    path("payroll/production/batches", production_batches),
+    path("payroll/production/batch", production_batch),
+    path("payroll/production/batch/statement", production_batch_statement),
+    path("payroll/production/batch/bank-check", production_batch_bank_check),
+    path("payroll/production/batch/download/statement", production_batch_download_statement),
+    path("payroll/production/batch/download/report", production_batch_download_report),
+    path("payroll/production/batch/download/bank-file", production_batch_download_bank_file),
     # Payroll insights (read-only): details of one payroll, the issues payroll detected, the rules in force and the printed
     # Salary Statement. Staff under payroll/ (module `payroll`), production under payroll/production/ (`production_payroll`).
     path("payroll/issues", staff_payroll_issues),
@@ -1123,6 +1159,10 @@ urlpatterns = [
     path("", include("api.settlement_automation.urls")),
     # ── Staff Payroll: Excess tab, Not included view, Payslip tab (payroll_excess_views.py; 2026-11-20) ──
     path("", include("api.urls_payroll_excess")),
+    # ── Staff Payroll -> Payroll -> Rules: Automatic Payroll Generation (payroll_auto_generation_views.py; 2026-12-03) ──
+    path("", include("api.urls_payroll_auto_generation")),
+    # ── Production Payroll: the pay-cycle schedule, Reset, Remove generated payroll (production_schedule_views.py; 2026-12-03) ──
+    path("", include("api.urls_production_schedule")),
     # ── Employees -> Factory Employees (factory_employee_views.py; 2026-11-20) ──
     path("", include("api.urls_factory_employees")),
     # ── Employees -> Contractor Employees (contractors, contract workers, presence; api/contract_workforce/, 2026-12-01) ──

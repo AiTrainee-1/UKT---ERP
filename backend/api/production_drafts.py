@@ -14,7 +14,13 @@ data and each day is paid once:
       not have to add the worker again; a replaced draft of another cycle carries nothing (the new payslip is judged afresh);
     * the run logs who replaced which rows and why (production_payroll_views), and reports the days of the deleted drafts
       outside the period that no payroll pays any more: they wait for their own period to be generated (never lost
-      silently, never paid twice).
+      silently, never paid twice);
+    * Excess / Detection (2026-12-03, payroll_excess.py): the replaced draft's active entries are carried to the period
+      that now pays the worker (`target`), with a "moved" history line, so an amount HR entered is never lost silently.
+
+The same deletion serves the schedule's Reset and "Remove generated payroll" (production_schedule_actions.py, 2026-12-03):
+delete_drafts() removes DRAFT rows only (never a paid / finalized row, never a Missed Payroll row) with the same release of
+the advance repayments.
 """
 
 from __future__ import annotations
@@ -72,10 +78,15 @@ def row_days(payroll: Payroll) -> list[tuple[date, date]]:
     return parse_ranges(payroll.paid_ranges) or [(payroll.period_start, payroll.period_end)]
 
 
-def replace_drafts(emp, draft_ids, cycle: str | None) -> dict:
+def replace_drafts(emp, draft_ids, cycle: str | None, target=None) -> dict:
     """Delete the worker's draft payrolls `draft_ids` (each must still be a draft) with their payslips, releasing the
     advance repayments they deducted. Returns what was replaced, for the run's answer and its audit log:
-    {"rows": [...], "days": [(from, to), ...] every day they paid, "carryAdded": (at, by) or None}."""
+    {"rows": [...], "days": [(from, to), ...] every day they paid, "carryAdded": (at, by) or None, "excessMoved": [...]}.
+
+    `target` (2026-12-03): where the deleted drafts' active Excess / Detection entries go - a (start, end) period of
+    `cycle` (the period being generated over them), or a function payroll -> (start, end) | None (the schedule's Reset);
+    None leaves them keyed to the deleted period (Remove: they apply again when that period is generated)."""
+    from .payroll_excess import rekey_production_entries
     from .production_coverage import FinalRule
 
     is_final = FinalRule()
@@ -84,12 +95,17 @@ def replace_drafts(emp, draft_ids, cycle: str | None) -> dict:
         .select_related("employee")
         .filter(employee=emp, id__in=list(draft_ids), period_start__isnull=False)
     )
-    out_rows, days, carry = [], [], None
+    out_rows, days, carry, moved = [], [], None, []
     for p in rows:
         if is_final(p.pay_cycle, p.period_start, p.period_end, p.payment_status):
             raise DraftReplaceRefused(
                 f"The payslip for {fmt_range(p.period_start, p.period_end)} is final (paid or finalized) and is never "
                 "replaced."
+            )
+        if p.source == Payroll.SOURCE_MISSED_PAYROLL:
+            raise DraftReplaceRefused(
+                f"The payroll for {fmt_range(p.period_start, p.period_end)} was added on the Missed Payroll page and is "
+                "never replaced here."
             )
     slips = list(
         SalarySlip.objects.filter(
@@ -122,10 +138,47 @@ def replace_drafts(emp, draft_ids, cycle: str | None) -> dict:
                 "releasedRepayments": released,
             }
         )
+        to = target(p) if callable(target) else target
+        if to is not None:
+            moved.extend(
+                rekey_production_entries(
+                    emp.pk,
+                    (p.period_start, p.period_end),
+                    cycle or p.pay_cycle,
+                    (to[0], to[1]),
+                    f"Carried from {fmt_range(p.period_start, p.period_end)}: that draft payslip was replaced after the "
+                    "pay period rule changed.",
+                )
+            )
         if slip is not None:
             slip.delete()
         p.delete()
-    return {"rows": out_rows, "days": merge(days), "carryAdded": carry}
+    return {"rows": out_rows, "days": merge(days), "carryAdded": carry, "excessMoved": moved}
+
+
+def delete_drafts(rows, cycle: str | None, target=None) -> dict:
+    """Delete DRAFT production payrolls of any workers (the schedule's Reset and Remove), worker by worker through
+    replace_drafts (payslips deleted, advance repayments released, a final or Missed Payroll row refused). The CALLER holds
+    a transaction. Returns {"rows": [...each with the worker], "excessMoved": [...]}."""
+    by_emp: dict[int, list[Payroll]] = {}
+    for p in rows:
+        by_emp.setdefault(p.employee_id, []).append(p)
+    out_rows, moved = [], []
+    for emp_id, own in by_emp.items():
+        emp = own[0].employee
+        done = replace_drafts(emp, [p.pk for p in own], cycle, target)
+        for row in done["rows"]:
+            out_rows.append(
+                {
+                    **row,
+                    "employeeId": emp_id,
+                    "employeeCode": emp.employee_code,
+                    "name": f"{emp.first_name} {emp.last_name}".strip(),
+                    "employeeStatus": emp.status,
+                }
+            )
+        moved.extend(done["excessMoved"])
+    return {"rows": out_rows, "excessMoved": moved}
 
 
 def left_unpaid(emp_id: int, replaced_days, period: tuple[date, date]) -> list[tuple[date, date]]:

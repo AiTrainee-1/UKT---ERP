@@ -311,9 +311,12 @@ class CycleSettingsTests(SimpleTestCase):
         self.assertEqual(out["biweekly"]["anchorDate"], "2026-02-01")
         self.assertEqual(out["weekly"]["weekStart"], "monday")
         self.assertIsNone(out["weekly"]["anchorDate"])
+        # (2026-12-03) plus the read-only schedule history and its one-line summary (production_schedule.py)
         self.assertEqual(
-            set(out["monthly"]), {"weekStart", "anchorDate", "lateFreeAllowance", "lateSlabs", "ownLateRules"}
+            set(out["monthly"]),
+            {"weekStart", "anchorDate", "lateFreeAllowance", "lateSlabs", "ownLateRules", "history", "historyText"},
         )
+        self.assertEqual((out["monthly"]["history"], out["monthly"]["historyText"]), ([], None))
 
     def test_a_save_changes_only_the_cycles_and_keys_it_names(self):
         stored = _cycles(weekly={"weekStart": "sunday"}, biweekly={"anchorDate": "2026-02-02"})
@@ -831,10 +834,10 @@ class GenerateTests(CycleDbTestCase):
         # the generated week stays due until HR presses Payroll Done on it (2026-11-16) ...
         after = self.get("/api/payroll/production/next-period?cycle=weekly").json()
         self.assertEqual((after["periodStart"], after["periodEnded"]), ("2026-03-02", True))
-        done = self.post(
-            "/api/payroll/production/period-finalize",
-            {"cycle": "weekly", "periodStart": "2026-03-02", "periodEnd": "2026-03-08"},
-        )
+        period = {"cycle": "weekly", "periodStart": "2026-03-02", "periodEnd": "2026-03-08"}
+        # Payroll Done needs Confirm first (2026-12-03)
+        self.assertEqual(self.post("/api/payroll/production/period-confirm", period).status_code, 201)
+        done = self.post("/api/payroll/production/period-finalize", period)
         self.assertEqual(done.status_code, 201, done.content)
         # ... then the pointer moves on
         after = self.get("/api/payroll/production/next-period?cycle=weekly").json()

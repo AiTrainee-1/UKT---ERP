@@ -1,8 +1,11 @@
-// missed-payroll: the Missed Payroll page (/hr/missed-payroll, owner 2026-11-23). It lists, for one month, the employees the
-// regular Staff / Production Payroll missed (salary not fixed, on hold, new joiners, not generated; inactive employees on
-// their own; payroll rows not marked Cleared only to check), works their pay out (Generate), and takes each one through
-// Clear -> Done (written into the month's payroll, remark MISSED PAYROLL) -> Paid, with its own payroll report, salary
-// statement and bank file. Backend: /api/missed-payroll/* (backend/api/missed_payroll/views.py).
+// missed-payroll: the Missed Payroll page (/hr/missed-payroll, owner 2026-11-23; staff reworked 2026-12-03).
+// Staff: the people HR MOVED here from Staff Payroll -> Hold / New Joiners / Skipped / Not Included once the month was
+// finalized (the list is those entries only); each is generated, confirmed (API: clear), finalized (API: done: written to
+// the month's Payroll + SalarySlip but kept out of the month's regular lists, paid separately) and marked paid here, with
+// this page's own payroll report, salary statement and bank file. Mark as Paid makes one payment batch of the entries
+// paid together (2026-12-03): the bank file is made per batch only (with a download history), so nobody is paid twice. Production: the employees the Production Payroll missed
+// (worked out automatically), Generate -> Clear -> Done -> Paid as before. Backend: /api/missed-payroll/*
+// (backend/api/missed_payroll/views.py).
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { downloadBlob } from "@/lib/exportUtils";
 import { filenameFromDisposition } from "@/lib/report-download";
@@ -16,8 +19,14 @@ export type MissedKind = "staff" | "production";
 /** Why the regular payroll missed the employee (lists.py CATEGORIES). */
 export type MissedCategory = "not_generated" | "no_salary" | "on_hold" | "new_joiner" | "not_cleared" | "inactive";
 
-/** Where the page's own entry stands: Generated -> Cleared -> Done (in the month's payroll) -> Paid. */
-export type MissedStatus = "generated" | "cleared" | "done" | "paid";
+/**
+ * Where the page's own entry stands: (staff only) Moved, waiting to generate -> Generated -> Cleared (the staff page says
+ * Confirmed) -> Done (Finalized) -> Paid.
+ */
+export type MissedStatus = "moved" | "generated" | "cleared" | "done" | "paid";
+
+/** The Staff Payroll page a staff employee was moved from (POST move `from`). */
+export type MissedMovedFrom = "hold" | "new_joiners" | "skipped" | "not_included";
 
 /** The month's regular payroll row of the employee, when there is one (on hold, a parked new joiner, not cleared ...). */
 export type MissedPayrollRef = {
@@ -60,7 +69,58 @@ export type MissedEntry = {
   paidBy: string | null;
   /** The day HR said it was paid (ISO date). */
   paidOn: string | null;
+  /** Staff: the Staff Payroll page they were moved from, when and by whom (null on older entries and production). */
+  movedFrom?: MissedMovedFrom | null;
+  movedAt?: string | null;
+  movedBy?: string | null;
+  /** The payment batch it was paid in (Mark as Paid), once paid. */
+  batchId?: number | null;
+  batchCode?: string | null;
 };
+
+/** One Mark as Paid: the entries paid together, under a unique code (backend missed_payroll/batches.py). */
+export type MissedBatch = {
+  id: number;
+  /** "MPB-S-2026-08-001". */
+  code: string;
+  kind: MissedKind;
+  month: number;
+  year: number;
+  createdAt: string | null;
+  createdBy: string | null;
+  /** The day HR said it was paid (ISO date). */
+  paidOn: string | null;
+  employeeCount: number;
+  totalNet: number;
+  /** How often its bank file was downloaded, and when last (the list and the detail). */
+  bankExports?: number;
+  lastBankExportAt?: string | null;
+};
+
+/** One download of a batch's bank file. */
+export type MissedBankExport = {
+  id: number;
+  exportedAt: string | null;
+  exportedBy: string | null;
+  fileName: string;
+  rows: number;
+  total: number;
+};
+
+export type MissedBatchEntry = {
+  entryId: number;
+  employeeId: number;
+  code: string;
+  name: string;
+  net: number;
+  paidOn: string | null;
+  bankIssue: string | null;
+};
+
+/** GET batch?id=: the batch, its entries and its bank-file export history (newest first). */
+export type MissedBatchDetail = MissedBatch & { entries: MissedBatchEntry[]; exports: MissedBankExport[] };
+
+export type MissedBatchList = { kind: MissedKind; month: number; year: number; batches: MissedBatch[] };
 
 /** Production: the days of the month no payroll pays yet. */
 export type MissedPayDays = {
@@ -104,6 +164,13 @@ export type MissedRow = {
   /** Why not, when it may not. */
   cannotGenerate: string | null;
   payDays: MissedPayDays | null;
+  /** Staff: the Staff Payroll page they were moved from ("hold" ... and its label "Hold"), when and by whom. */
+  movedFrom?: MissedMovedFrom | null;
+  movedFromLabel?: string | null;
+  movedAt?: string | null;
+  movedBy?: string | null;
+  /** Staff: the status as the page says it ("Waiting to generate", "Confirmed", "Finalized" ...). */
+  statusLabel?: string;
 };
 
 export type MissedSummary = {
@@ -113,7 +180,12 @@ export type MissedSummary = {
   byCategory: Record<MissedCategory, number>;
   byStatus: Record<MissedStatus, number>;
   netByStatus: Record<MissedStatus, number>;
+  /** Staff: how many were moved from each Staff Payroll page. */
+  byMovedFrom?: Record<MissedMovedFrom, number>;
 };
+
+/** The Staff Payroll's own state of the month (staff list only): people can be moved here once it is finalized. */
+export type MissedMainState = "open" | "confirmed" | "finalized" | "paid";
 
 export type MissedPayrollList = {
   kind: MissedKind;
@@ -140,6 +212,10 @@ export type MissedPayrollList = {
   departments: { id: number; name: string }[];
   units: { id: number; name: string }[];
   employees: MissedRow[];
+  /** Staff only. */
+  mainState?: MissedMainState;
+  /** Staff only: the Staff Payroll pages people are moved from, in their order. */
+  movedFrom?: { value: MissedMovedFrom; label: string }[];
 };
 
 /** One day of the entry's figures, as the payroll engine stored it (staff and production differ a little). */
@@ -192,15 +268,19 @@ export type MissedStatusResult = {
   refused: MissedRefusal[];
   /** Paid (staff): how many "salary paid" notifications were queued. */
   notified?: number;
+  /** Paid: the payment batch made of the ones it paid (null when nobody was paid). */
+  batch?: MissedBatch | null;
 };
 
 export type MissedStatusAction = "clear" | "unclear" | "discard" | "done" | "paid";
 
+/** Who a payment batch's bank file pays and who it leaves out. */
 export type MissedBankCheck = {
   included: { employeeId: number; code: string; name: string; amount: number }[];
   total: number;
-  /** "Not Done yet ...", "Already marked paid", "No bank account number", "No IFSC code", "Net pay is zero". */
+  /** "No bank account number", "No IFSC code", "Net pay is zero". */
   leftOut: { employeeId: number; code: string; name: string; reason: string }[];
+  batch?: MissedBatch;
 };
 
 /** The server takes at most this many employees per Generate call. */
@@ -217,6 +297,11 @@ export const getMissedPayrollListQueryKey = (kind: MissedKind, month: number, ye
 
 export const getMissedPayrollEntryQueryKey = (id: number) => [`${MISSED_PAYROLL_PREFIX}/entry`, { id }] as const;
 
+export const getMissedPayrollBatchesQueryKey = (kind: MissedKind, month: number, year: number) =>
+  [`${MISSED_PAYROLL_PREFIX}/batches`, { kind, month, year }] as const;
+
+export const getMissedPayrollBatchQueryKey = (id: number) => [`${MISSED_PAYROLL_PREFIX}/batch`, { id }] as const;
+
 /** This page's keys, and the payroll lists Done / Paid change (Staff and Production Payroll, Payroll Details). */
 const isRefreshedKey = (key: readonly unknown[]): boolean =>
   typeof key[0] === "string" &&
@@ -224,7 +309,8 @@ const isRefreshedKey = (key: readonly unknown[]): boolean =>
 
 // ── Reads ─────────────────────────────────────────────────────────────────────
 
-/** Who the regular payroll missed for the month, by category, with their entry, the banners' facts and the filter lists. */
+/** Staff: the month's entries (the people moved here); production: who the payroll missed, by category. With the banners'
+ *  facts and the filter lists. */
 export const useMissedPayrollList = (kind: MissedKind, month: number, year: number) =>
   useQuery<MissedPayrollList>({
     queryKey: getMissedPayrollListQueryKey(kind, month, year),
@@ -241,6 +327,23 @@ export const useMissedPayrollEntry = (id: number | null) =>
     retry: false,
   });
 
+/** The month's payment batches, newest first (the Paid tab's batch picker). */
+export const useMissedPayrollBatches = (kind: MissedKind, month: number, year: number, enabled = true) =>
+  useQuery<MissedBatchList>({
+    queryKey: getMissedPayrollBatchesQueryKey(kind, month, year),
+    queryFn: () => customFetch<MissedBatchList>(`${MISSED_PAYROLL_PREFIX}/batches?${period(kind, month, year)}`),
+    enabled: enabled && month > 0 && year > 0,
+  });
+
+/** One payment batch: its entries and its bank-file export history. */
+export const useMissedPayrollBatch = (id: number | null) =>
+  useQuery<MissedBatchDetail>({
+    queryKey: getMissedPayrollBatchQueryKey(id ?? 0),
+    queryFn: () => customFetch<MissedBatchDetail>(`${MISSED_PAYROLL_PREFIX}/batch?id=${id}`),
+    enabled: id !== null,
+    retry: false,
+  });
+
 // ── Writes ────────────────────────────────────────────────────────────────────
 
 /** Works out and saves the entries of up to 20 employees. One call; the page batches. */
@@ -250,16 +353,17 @@ export const generateMissedPayroll = (body: MissedBody) =>
     body: JSON.stringify(body),
   });
 
-/** Clear, Undo clear (unclear), Remove (discard), Done, or Paid (with `paidOn`, an ISO date not after today). */
+/** Clear (staff page: Confirm), Undo clear (unclear), Remove (discard; staff: a moved or generated person goes back to
+ *  their Staff Payroll page), Done (staff page: Finalize), or Paid (with `paidOn`, an ISO date not after today). */
 export const changeMissedPayrollStatus = (action: MissedStatusAction, body: MissedBody & { paidOn?: string }) =>
   customFetch<MissedStatusResult>(`${MISSED_PAYROLL_PREFIX}/${action}`, {
     method: "POST",
     body: JSON.stringify(body),
   });
 
-/** Who the bank file would pay (Done, not yet paid, with bank details) and who it leaves out (asked before the file). */
-export const fetchMissedPayrollBankCheck = (kind: MissedKind, month: number, year: number, ids: readonly number[]) =>
-  customFetch<MissedBankCheck>(`${MISSED_PAYROLL_PREFIX}/bank-check?${period(kind, month, year)}&ids=${ids.join(",")}`);
+/** Who a payment batch's bank file pays (its paid entries with bank details) and who it leaves out (asked first). */
+export const fetchMissedPayrollBankCheck = (batchId: number) =>
+  customFetch<MissedBankCheck>(`${MISSED_PAYROLL_PREFIX}/bank-check?batch=${batchId}`);
 
 /** Refreshes this page (list and entries) and the payroll lists a Done or Paid changed. */
 export function useRefreshMissedPayroll() {
@@ -282,16 +386,23 @@ export class MissedPayrollDownloadError extends Error {
 
 const fileFormat = (req: MissedFileRequest): "pdf" | "xlsx" => (req.kind === "statement" ? req.fmt : "xlsx");
 
-/** `/api/missed-payroll/download/statement?kind=staff&month=11&year=2026&ids=1,2&fmt=pdf`. */
+/** What a file is made of: a payment batch (exactly its entries), or the employees picked - narrowed to one stage's
+ *  rows when `stage` is given (pending | generated | confirmed | finalized | paid). The bank file: a batch only. */
+export type MissedFileScope = { batch: number } | { ids: readonly number[]; stage?: string };
+
+/** `/api/missed-payroll/download/statement?kind=staff&month=11&year=2026&ids=1,2&stage=generated&fmt=pdf`, or
+ *  `/api/missed-payroll/download/bank-file?batch=7`. */
 export function missedPayrollFileUrl(
   kind: MissedKind,
   month: number,
   year: number,
-  ids: readonly number[],
+  scope: MissedFileScope,
   req: MissedFileRequest,
 ): string {
   const extra = req.kind === "statement" ? `&fmt=${req.fmt}` : "";
-  return `${MISSED_PAYROLL_PREFIX}/download/${req.kind}?${period(kind, month, year)}&ids=${ids.join(",")}${extra}`;
+  if ("batch" in scope) return `${MISSED_PAYROLL_PREFIX}/download/${req.kind}?batch=${scope.batch}${extra}`;
+  const stage = scope.stage ? `&stage=${scope.stage}` : "";
+  return `${MISSED_PAYROLL_PREFIX}/download/${req.kind}?${period(kind, month, year)}&ids=${scope.ids.join(",")}${stage}${extra}`;
 }
 
 function readToken(): string | null {
@@ -312,7 +423,7 @@ export async function downloadMissedPayrollFile(opts: {
   kind: MissedKind;
   month: number;
   year: number;
-  ids: readonly number[];
+  scope: MissedFileScope;
   request: MissedFileRequest;
   fallbackName: string;
 }): Promise<string> {
@@ -322,7 +433,7 @@ export async function downloadMissedPayrollFile(opts: {
   let response: Response;
   try {
     response = await fetch(
-      `${getApiOrigin()}${missedPayrollFileUrl(opts.kind, opts.month, opts.year, opts.ids, opts.request)}`,
+      `${getApiOrigin()}${missedPayrollFileUrl(opts.kind, opts.month, opts.year, opts.scope, opts.request)}`,
       { headers: token ? { Authorization: `Bearer ${token}` } : {} },
     );
   } catch {

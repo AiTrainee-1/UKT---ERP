@@ -28,8 +28,10 @@ const RULE = { id: "r", label: "Below 25,000", basis: "basic", minAmount: 0, max
 const world = {
   rules: {} as unknown,
   rulesStatus: 200,
-  /** The month was finalized with Payroll Done (2026-11-10). */
+  /** The month was finalized (2026-11-10). */
   locked: false,
+  /** The month was confirmed (2026-12-03): frozen until Undo confirm. */
+  confirmed: false,
 };
 
 let root: Root | null = null;
@@ -53,6 +55,7 @@ beforeEach(() => {
   requested.length = 0;
   world.rulesStatus = 200;
   world.locked = false;
+  world.confirmed = false;
   world.rules = {
     scope: { branchId: null, branchName: null, isOverride: false },
     canEdit: true,
@@ -65,7 +68,12 @@ beforeEach(() => {
     const path = url.split("?")[0];
     if (path === "/api/payroll") return [];
     if (path === "/api/payroll/month-status")
-      return { locked: world.locked, state: world.locked ? "finalized" : "open" };
+      return {
+        locked: world.locked,
+        confirmed: world.confirmed,
+        frozen: world.locked || world.confirmed,
+        state: world.locked ? "finalized" : world.confirmed ? "confirmed" : "open",
+      };
     if (path === "/api/payroll-settings") {
       return {
         companyName: "UK Textiles",
@@ -170,12 +178,20 @@ describe("what Generate Staff Payroll says about PF, ESI and TDS", () => {
   });
 });
 
-describe("a month finalized with Payroll Done", () => {
+describe("a finalized or confirmed month", () => {
   it("says it is locked and cannot be generated, and the button is off", async () => {
     world.locked = true;
     await open();
     for (let i = 0; i < 50 && !q("staff-generate-locked"); i++) await settle(5);
-    expect(text(q("staff-generate-locked"))).toContain("October 2026 is finalized (Payroll Done).");
+    expect(text(q("staff-generate-locked"))).toContain("October 2026 is finalized.");
+    expect((q("staff-generate-confirm") as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("a confirmed month says to press Undo confirm first, and the button is off", async () => {
+    world.confirmed = true;
+    await open();
+    for (let i = 0; i < 50 && !q("staff-generate-locked"); i++) await settle(5);
+    expect(text(q("staff-generate-locked"))).toContain("October 2026 is confirmed. Press Undo confirm");
     expect((q("staff-generate-confirm") as HTMLButtonElement).disabled).toBe(true);
   });
 

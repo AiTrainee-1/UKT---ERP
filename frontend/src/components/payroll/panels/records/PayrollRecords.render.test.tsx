@@ -466,6 +466,38 @@ describe("a payroll record list", () => {
   });
 });
 
+describe("Hold salary (Staff Payroll's This Month only, 2026-12-03)", () => {
+  it("is not drawn unless the page passes onHold: Production's rows look as before", () => {
+    list({ runs: [ASHA, RAVI] });
+    expect(q("payroll-record-hold-1")).toBeNull();
+    click(must("payroll-record-layout-table"));
+    expect(q("payroll-record-hold-1")).toBeNull();
+  });
+
+  it("is a ghost icon button on each table row and card, named for the employee, that hands the row over", () => {
+    const onHold = vi.fn();
+    list({ runs: [ASHA, RAVI], onHold });
+    const onCard = must("payroll-record-hold-1");
+    expect(onCard.getAttribute("aria-label")).toBe("Hold Asha Kumar's salary");
+    click(onCard);
+    expect(onHold).toHaveBeenCalledWith(ASHA);
+
+    click(must("payroll-record-layout-table"));
+    const inRow = must("payroll-record-hold-2");
+    expect(must("payroll-record-row-2").contains(inRow)).toBe(true);
+    expect(text(inRow)).toBe(""); // an icon, its name in the label and the hover tooltip
+    click(inRow);
+    expect(onHold).toHaveBeenLastCalledWith(RAVI);
+  });
+
+  it("the row being held spins and cannot be pressed again", () => {
+    list({ runs: [ASHA, RAVI], onHold: vi.fn(), holdingId: 2, layout: "table" });
+    expect((must("payroll-record-hold-2") as HTMLButtonElement).disabled).toBe(true);
+    expect((must("payroll-record-hold-1") as HTMLButtonElement).disabled).toBe(false);
+    expect(must("payroll-record-hold-2").querySelector("svg.animate-spin")).not.toBeNull();
+  });
+});
+
 describe("paging", () => {
   it("shows a page at a time, 20 by default", () => {
     list({ runs: many(45) });
@@ -711,7 +743,10 @@ describe("TDS in the register", () => {
     click(must("payroll-record-layout-table"));
     expect(text(must("payroll-record-table").querySelector("thead"))).not.toContain("TDS");
     expect(q("payroll-record-totals-tds")).toBeNull();
-    expect(must("payroll-record-table").querySelector("table")!.className).toBe("w-full min-w-[900px] text-sm");
+    // staff: the Department and Period columns show from 2xl only (2026-12-03), so the table fits 1280 px
+    expect(must("payroll-record-table").querySelector("table")!.className).toBe(
+      "w-full text-sm min-w-[720px] 2xl:min-w-[900px]",
+    );
     // 10 columns, as before
     expect(must("payroll-record-table").querySelectorAll("thead th")).toHaveLength(10);
   });

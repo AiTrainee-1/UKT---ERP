@@ -26,6 +26,19 @@ records (and tells the employee) that a salary was paid.
     Release & pay release_and_pay(): after the lock, one employee who was on hold or a parked new joiner leaves that list,
                   is marked Paid on their own date and notified; the page offers a bank file of just that person.
 
+Staff Payroll pages (owner 2026-12-03; payroll_month_lists.py has the pages' lists):
+    Added         StaffPayrollStanding.added_at: a staff employee is in the regular payroll only once HR pressed Add to
+                  Payroll on New Joiners (apply_standing parks the row of anyone not added, whatever their join date).
+                  No standing row = settings.PAYROLL_STANDING_DEFAULT_ADDED (False on a real server: not added).
+    Hold          lasts UNTIL UNHOLD (StaffPayrollStanding.hold, from hold_from on): every later month is held too.
+                  Hold, Unhold and Add to Payroll only while the month is OPEN (owner 2026-12-03: once it is finalized
+                  nobody can go back into it; the only way to pay a held / new / skipped / inactive salary is Move to
+                  Missed Payroll, and a later month's own Hold / New Joiners page changes the later months).
+    Confirm       confirm(): HR checked the month; every This Month record is marked Cleared. Generate, regenerate,
+                  Excess, Hold and Add are refused (assert_editable) until Undo confirm. Finalize needs it.
+    This Month    MAIN_PAYROLL_Q: not held, not a parked new joiner, not released, not a Missed Payroll row (missed
+                  salaries are paid and listed only on the Missed Payroll page). The Salary Statement is the same list.
+
 Who may act: Hold / Unhold / Add to payroll need payroll EDIT rights (the permission middleware already refuses a view-only
 role on every POST under /api/payroll) and only reach the caller's own unit. Payroll Done, Mark as Paid and Release & pay are
 company-wide: they also need a whole-company login (no unit / branch scope). A unit login sees the status, timer and dates.
@@ -38,6 +51,7 @@ import logging
 import threading
 from datetime import date, datetime
 
+from django.conf import settings as dj_settings
 from django.db import IntegrityError, connections, transaction
 from django.db.models import Max, Min, Q
 from django.utils import timezone
@@ -45,7 +59,7 @@ from django.utils import timezone
 from .branch_scope import get_branch_scope, scope_to_branch
 from .clock import FACTORY_TZ, ist_today
 from .compensation_shared import parse_join_date
-from .models import Payroll, PayrollMonthClose
+from .models import Payroll, PayrollMonthClose, PayrollMonthConfirm, StaffPayrollStanding
 
 logger = logging.getLogger(__name__)
 
@@ -108,6 +122,41 @@ def assert_open(month: int, year: int) -> None:
         raise MonthLocked(locked_message(month, year))
 
 
+# ── Confirm (2026-12-03): HR checked the month. Until Undo confirm nothing may change who is in it or what it pays. ──
+
+
+def month_confirm(month: int, year: int) -> PayrollMonthConfirm | None:
+    return PayrollMonthConfirm.objects.filter(month=month, year=year).first()
+
+
+def is_confirmed(month: int, year: int) -> bool:
+    return PayrollMonthConfirm.objects.filter(month=month, year=year).exists()
+
+
+def is_frozen(month: int, year: int) -> bool:
+    """Confirmed or finalized: the month's payroll may not be generated again or changed."""
+    return is_locked(month, year) or is_confirmed(month, year)
+
+
+def confirmed_message(month: int, year: int) -> str:
+    return (
+        f"{month_label(month, year)} payroll is confirmed: press Undo confirm on the This Month page before generating it "
+        "again or changing who is in it."
+    )
+
+
+def frozen_message(month: int, year: int) -> str:
+    return locked_message(month, year) if is_locked(month, year) else confirmed_message(month, year)
+
+
+def assert_editable(month: int, year: int) -> None:
+    """Raise MonthLocked when the staff month is confirmed or finalized (the engine, Hold, Add to Payroll, Excess)."""
+    if is_locked(month, year):
+        raise MonthLocked(locked_message(month, year))
+    if is_confirmed(month, year):
+        raise MonthLocked(confirmed_message(month, year))
+
+
 def is_staff_month_row(payroll: Payroll) -> bool:
     """A staff monthly payroll (the only kind this workflow covers; production rows are never locked by it)."""
     return payroll.salary_mode == Payroll.SALARY_MODE_MONTHLY and payroll.period_start is None
@@ -117,11 +166,17 @@ def is_staff_month_row(payroll: Payroll) -> bool:
 #  Which list a payroll is in
 # ─────────────────────────────────────────────────────────────────────────────
 
-# The Records, totals and bank file. Production rows are never held / parked / released, so this keeps all of them.
-MAIN_PAYROLL_Q = Q(on_hold=False, new_joiner_parked=False, released_from__isnull=True)
-# The month's Salary Statement: the main payroll plus the held salaries (Remarks HOLD; still HOLD-listed after a release
-# and pay, then with PAID SEPARATELY). Never a new joiner, parked or released: they are only on the Skipped statement.
-ON_STATEMENT_Q = Q(new_joiner_parked=False) & ~Q(released_from=Payroll.RELEASED_FROM_NEW_JOINER)
+# This Month: the Records, totals and bank file. Production rows are never held / parked / released, so this keeps all
+# of them; a staff Missed Payroll row is the Missed Payroll page's alone (owner 2026-12-03: "separate only").
+MAIN_PAYROLL_Q = Q(on_hold=False, new_joiner_parked=False, released_from__isnull=True) & ~Q(
+    source=Payroll.SOURCE_MISSED_PAYROLL, period_start__isnull=True
+)
+# The month's Salary Statement = This Month (owner 2026-12-03: held salaries are left out of every regular report, salary
+# statement and bank file; before, they were on it with the remark HOLD).
+ON_STATEMENT_Q = MAIN_PAYROLL_Q
+# The Hold and New Joiners pages' rows of one month.
+HOLD_Q = Q(on_hold=True)
+NEW_JOINER_Q = Q(new_joiner_parked=True)
 # The Skipped Employees' own statement and bank file (owner 2026-11-10): the payrolls NOT in the main payroll - on hold,
 # new joiners not added, and those released and paid on their own. (Not generated employees have no payroll at all.)
 SKIPPED_Q = Q(on_hold=True) | Q(new_joiner_parked=True) | Q(released_from__isnull=False)
@@ -145,14 +200,63 @@ def is_new_joiner(emp, month: int, year: int) -> bool:
     return joined is not None and joined.year == year and joined.month == month
 
 
-def park_if_new_joiner(payroll: Payroll, emp, month: int, year: int) -> None:
-    """Called by the staff engine right after it saved the month's row: a new joiner is parked unless HR already added
-    them (added_to_payroll_at) or they were released and paid after the lock. Only the flag is written, never a figure,
+# ── Standing (2026-12-03): added to the regular payroll, and held until Unhold ──
+
+
+def default_added() -> bool:
+    """What a staff employee with no StaffPayrollStanding row counts as (settings.PAYROLL_STANDING_DEFAULT_ADDED)."""
+    return bool(getattr(dj_settings, "PAYROLL_STANDING_DEFAULT_ADDED", False))
+
+
+def standing_map(employee_ids) -> dict[int, StaffPayrollStanding]:
+    return {s.employee_id: s for s in StaffPayrollStanding.objects.filter(employee_id__in=list(employee_ids))}
+
+
+def is_added(standing: StaffPayrollStanding | None) -> bool:
+    return default_added() if standing is None else standing.added_at is not None
+
+
+def held_in(standing: StaffPayrollStanding | None, month: int, year: int) -> bool:
+    """Is this month held by the employee's hold? (A hold covers its own month and every later one.)"""
+    if standing is None or not standing.hold:
+        return False
+    return standing.hold_from is None or standing.hold_from <= date(year, month, 1)
+
+
+def standing_for(emp) -> StaffPayrollStanding:
+    """The employee's standing row, made when missing (added or not as default_added() says, never held)."""
+    standing, _ = StaffPayrollStanding.objects.get_or_create(
+        employee_id=emp.id, defaults={"added_at": timezone.now() if default_added() else None}
+    )
+    return standing
+
+
+def apply_standing(payroll: Payroll, emp, month: int, year: int) -> None:
+    """Called by the staff engine right after it saved the month's row: the row is PARKED (New Joiners) while the
+    employee is not added to the regular payroll, and HELD while their hold covers the month. It never RELEASES a
+    held row (only Unhold does): a one-month hold placed before 3 Dec 2026 stays on its row through regeneration. A row
+    released and paid after the lock, or a Missed Payroll row, is left alone. Only the flags are written, never a figure,
     and with an UPDATE so the row's "last computed" time stays the engine's own."""
-    parked = is_new_joiner(emp, month, year) and payroll.added_to_payroll_at is None and not payroll.released_from
+    if payroll.released_from or payroll.source == Payroll.SOURCE_MISSED_PAYROLL:
+        return
+    standing = StaffPayrollStanding.objects.filter(employee_id=emp.id).first()
+    parked = not is_added(standing)
+    held = held_in(standing, month, year)
+    changes: dict = {}
     if bool(payroll.new_joiner_parked) != parked:
-        Payroll.objects.filter(pk=payroll.pk).update(new_joiner_parked=parked)
-        payroll.new_joiner_parked = parked
+        changes["new_joiner_parked"] = parked
+    if held and not payroll.on_hold:
+        changes["on_hold"] = True
+        changes["hold_changed_at"] = standing.hold_since or timezone.now()
+        changes["hold_changed_by"] = standing.hold_by or ""
+    if changes:
+        Payroll.objects.filter(pk=payroll.pk).update(**changes)
+        for field, value in changes.items():
+            setattr(payroll, field, value)
+
+
+# The old name (the engine called it before 2026-12-03).
+park_if_new_joiner = apply_standing
 
 
 def _iso(dt) -> str | None:
@@ -180,9 +284,11 @@ def payroll_flags(p: Payroll) -> dict:
 
 def employee_sees_paid(p: Payroll) -> bool:
     """Is this payroll PAID as the employee apps show it? A staff payroll: only once the month was marked paid (or the
-    employee was released and paid on their own) - Cleared alone is not paid. A production payroll has no payment step
-    in this workflow, so it keeps the rule it always had (status "paid")."""
-    if is_staff_month_row(p):
+    employee was released and paid on their own) - Cleared alone is not paid. A production PERIOD payroll (2026-12-03):
+    only from its payment status too (the period's Mark as Paid, or Missed Payroll's Paid) - Confirm marks every row of
+    the period Cleared, which must never read as paid on a worker's phone (0151 already turned every older Cleared
+    production row into Paid). A legacy week-number production row (no period) keeps its old rule (status "paid")."""
+    if is_staff_month_row(p) or p.period_start is not None:
         return p.payment_status == Payroll.PAYMENT_PAID
     return p.status == Payroll.STATUS_PAID
 
@@ -264,6 +370,7 @@ def month_status(request, month: int, year: int) -> dict:
     """GET /api/payroll/month-status: where the month stands, its timeline, the counts in the caller's scope and what the
     caller may do."""
     close = month_close(month, year)
+    confirm_row = month_confirm(month, year)
     rows = scope_to_branch(staff_month(month, year), request, field="employee__branch_id")
     stamps = rows.aggregate(first=Min("created_at"), last=Max("updated_at"))
     edit = can_edit_payroll(request)
@@ -277,8 +384,13 @@ def month_status(request, month: int, year: int) -> dict:
         "month": month,
         "year": year,
         "label": month_label(month, year),
-        "state": "paid" if paid else "finalized" if locked else "open",
+        "state": "paid" if paid else "finalized" if locked else "confirmed" if confirm_row else "open",
         "locked": locked,
+        # Confirm (2026-12-03): generate / hold / add / Excess refused until Undo confirm; Finalize needs it
+        "confirmed": confirm_row is not None,
+        "frozen": locked or confirm_row is not None,
+        "confirmedAt": _iso(confirm_row.confirmed_at) if confirm_row else None,
+        "confirmedBy": (confirm_row.confirmed_by or None) if confirm_row else None,
         "monthEnded": ist_today() > last_day,
         "finalizedAt": _iso(close.finalized_at) if close else None,
         "finalizedBy": (close.finalized_by or None) if close else None,
@@ -292,17 +404,31 @@ def month_status(request, month: int, year: int) -> dict:
         "snapshot": (close.snapshot or None) if close else None,
         "wholeCompany": whole,
         "can": {
+            "confirm": edit
+            and whole
+            and confirm_row is None
+            and not locked
+            and counts["inPayroll"] > 0
+            and may_decide(request, "payroll_mark_cleared"),
+            "unconfirm": edit
+            and whole
+            and confirm_row is not None
+            and not locked
+            and may_decide(request, "payroll_mark_cleared"),
             "finalize": edit
             and whole
             and not locked
-            and counts["inPayroll"] + counts["onHold"] > 0
+            and confirm_row is not None
+            and counts["inPayroll"] > 0
             and may_decide(request, "payroll_finalize"),
             "markPaid": edit and whole and locked and not paid and may_decide(request, "payroll_mark_paid"),
-            "hold": edit and not locked and may_decide(request, "payroll_hold"),
-            "addToPayroll": edit and not locked and may_decide(request, "payroll_add"),
+            "hold": edit and not locked and confirm_row is None and may_decide(request, "payroll_hold"),
+            # only while the month is open (owner 2026-12-03): a finalized month's people go to Missed Payroll
+            "unhold": edit and not locked and confirm_row is None and may_decide(request, "payroll_hold"),
+            "addToPayroll": edit and not locked and confirm_row is None and may_decide(request, "payroll_add"),
             "releaseAndPay": edit and whole and locked and may_decide(request, "payroll_release"),
             # added 2026-11-11: Mark as Cleared (one row's payroll as paid; staff and production)
-            "markCleared": edit and not locked and may_decide(request, "payroll_mark_cleared"),
+            "markCleared": edit and not locked and confirm_row is None and may_decide(request, "payroll_mark_cleared"),
             # added 2026-11-16: a finalized month nothing of which is paid, back to open (Payroll Done's rights)
             "unlock": edit and whole and locked and unlock_problem is None and may_decide(request, "payroll_finalize"),
         },
@@ -315,27 +441,203 @@ def month_status(request, month: int, year: int) -> dict:
 # ─────────────────────────────────────────────────────────────────────────────
 
 
+def _later_rows(emp_id: int, month: int, year: int):
+    """The employee's staff monthly rows of this month and every later one (never a Missed Payroll or released row)."""
+    return (
+        Payroll.objects.filter(
+            employee_id=emp_id, salary_mode=Payroll.SALARY_MODE_MONTHLY, period_start__isnull=True, week_number=None
+        )
+        .filter(Q(year__gt=year) | Q(year=year, month__gte=month))
+        .exclude(source=Payroll.SOURCE_MISSED_PAYROLL)
+        .filter(released_from__isnull=True)
+    )
+
+
+def hold_employees(emps, month: int, year: int, hold: bool, actor: str, reason: str = "") -> dict:
+    """Hold (until Unhold) or Unhold employees from this month on (owner 2026-12-03). Both need the month OPEN (raises
+    MonthLocked when it is confirmed or finalized: a finalized month's held salaries go to Missed Payroll). The rows of
+    this and later months that are not frozen follow at once (a held row leaves This Month for Hold, an unheld one comes
+    back); a frozen later month's row keeps what it had. Returns counts."""
+    assert_editable(month, year)
+    now = timezone.now()
+    first = date(year, month, 1)
+    rows_changed, kept_frozen, people = 0, 0, 0
+    frozen_cache: dict[tuple[int, int], bool] = {}
+    with transaction.atomic():
+        for emp in emps:
+            standing = standing_for(emp)
+            if hold:
+                if not standing.hold:
+                    standing.hold, standing.hold_from, standing.hold_since = True, first, now
+                    standing.hold_by, standing.hold_reason = actor, (reason or "")[:500]
+                elif standing.hold_from is None or standing.hold_from > first:
+                    standing.hold_from = first
+                standing.save()
+            elif standing.hold:
+                # the last hold's since / by / reason stay for tracking (the Hold page lists current holds only)
+                standing.hold, standing.hold_from = False, None
+                standing.save()
+            people += 1
+            for row in _later_rows(emp.id, month, year).exclude(on_hold=hold):
+                key = (row.month, row.year)
+                if key not in frozen_cache:
+                    frozen_cache[key] = is_frozen(*key)
+                if frozen_cache[key]:
+                    kept_frozen += 1
+                    continue
+                Payroll.objects.filter(pk=row.pk).update(on_hold=hold, hold_changed_at=now, hold_changed_by=actor)
+                rows_changed += 1
+    return {"employees": people, "rowsChanged": rows_changed, "keptFrozen": kept_frozen}
+
+
+def _full(emp) -> str:
+    return f"{emp.first_name or ''} {emp.last_name or ''}".strip()
+
+
+def add_employees(emps, month: int, year: int, actor: str) -> dict:
+    """Add to Payroll (New Joiners, owner 2026-12-03): the employees join the regular payroll for good. Only while the
+    month on the page is OPEN (raises MonthLocked when it is confirmed or finalized: a finalized month's new joiners go to
+    Missed Payroll, and a later month's New Joiners page adds them). Their parked rows of months that are not frozen join
+    their month's This Month at once; when the month is already generated but has no row for them yet, theirs is worked
+    out now (the staff engine, one by one, under the payroll run slot). A frozen month's parked row stays parked.
+    Returns what happened."""
+    from . import payroll_progress
+    from .payroll_views import PayrollSkip, _generate_staff_payroll
+
+    assert_editable(month, year)
+    now = timezone.now()
+    added, refused, generated, not_generated, kept_frozen = [], [], [], [], 0
+    to_generate = []
+    month_generated = staff_month(month, year).exists()
+    month_open = not is_frozen(month, year)
+    frozen_cache: dict[tuple[int, int], bool] = {}
+    with transaction.atomic():
+        for emp in emps:
+            who = {"employeeId": emp.id, "employeeCode": emp.employee_code, "name": _full(emp)}
+            if (emp.status or "active").lower() != "active":
+                refused.append({**who, "reason": "Inactive employee: make them active first."})
+                continue
+            if not emp.salary_amount or emp.salary_amount <= 0:
+                refused.append({**who, "reason": "No monthly salary on the profile: set the salary first."})
+                continue
+            standing = standing_for(emp)
+            if standing.added_at is None:
+                standing.added_at, standing.added_by = now, actor
+                standing.save(update_fields=["added_at", "added_by", "updated_at"])
+            added.append(who)
+            parked = Payroll.objects.filter(
+                employee_id=emp.id,
+                salary_mode=Payroll.SALARY_MODE_MONTHLY,
+                period_start__isnull=True,
+                week_number=None,
+                new_joiner_parked=True,
+            )
+            for row in parked:
+                key = (row.month, row.year)
+                if key not in frozen_cache:
+                    frozen_cache[key] = is_frozen(*key)
+                if frozen_cache[key]:
+                    kept_frozen += 1
+                    continue
+                Payroll.objects.filter(pk=row.pk).update(
+                    new_joiner_parked=False, added_to_payroll_at=now, added_to_payroll_by=actor
+                )
+            if month_open and month_generated and not staff_month(month, year).filter(employee_id=emp.id).exists():
+                to_generate.append((emp, who))
+    if to_generate:
+        if payroll_progress.try_begin_run():
+            try:
+                for emp, who in to_generate:
+                    try:
+                        _generate_staff_payroll(emp, month, year)
+                        generated.append(who)
+                    except (PayrollSkip, MonthLocked) as exc:
+                        not_generated.append({**who, "reason": str(exc)})
+            finally:
+                payroll_progress.end_run()
+        else:
+            not_generated.extend(
+                {**who, "reason": "A payroll run is in progress: generate the month again to work them out."}
+                for _, who in to_generate
+            )
+    return {
+        "added": added,
+        "refused": refused,
+        "generated": generated,
+        "notGenerated": not_generated,
+        "keptFrozen": kept_frozen,
+    }
+
+
 def set_hold(payroll: Payroll, hold: bool, actor: str) -> Payroll:
-    """Hold or Unhold one staff payroll of an open month. Raises MonthLocked once the month is finalized, and for a
-    payroll added from the Missed Payroll page (managed there, 2026-11-23)."""
-    assert_open(payroll.month, payroll.year)
+    """Hold or Unhold from one payroll row (its details page): the employee's hold from that month on
+    (hold_employees). Raises MonthLocked for a frozen month, and for a payroll added from the Missed Payroll page
+    (managed there, 2026-11-23)."""
     if payroll.source == Payroll.SOURCE_MISSED_PAYROLL:
         raise MonthLocked(MISSED_PAYROLL_HERE)
-    now = timezone.now()
-    Payroll.objects.filter(pk=payroll.pk).update(on_hold=hold, hold_changed_at=now, hold_changed_by=actor)
-    payroll.on_hold, payroll.hold_changed_at, payroll.hold_changed_by = hold, now, actor
+    assert_editable(payroll.month, payroll.year)
+    hold_employees([payroll.employee], payroll.month, payroll.year, hold, actor)
+    payroll.refresh_from_db()
     return payroll
 
 
 def add_to_payroll(payroll: Payroll, actor: str) -> Payroll:
-    """A parked new joiner joins the month's payroll (and stays in it through every regeneration)."""
-    assert_open(payroll.month, payroll.year)
-    now = timezone.now()
-    Payroll.objects.filter(pk=payroll.pk).update(
-        new_joiner_parked=False, added_to_payroll_at=now, added_to_payroll_by=actor
-    )
-    payroll.new_joiner_parked, payroll.added_to_payroll_at, payroll.added_to_payroll_by = False, now, actor
+    """A parked new joiner joins the regular payroll from one payroll row (add_employees)."""
+    assert_editable(payroll.month, payroll.year)
+    add_employees([payroll.employee], payroll.month, payroll.year, actor)
+    payroll.refresh_from_db()
     return payroll
+
+
+def confirm(month: int, year: int, actor: str) -> PayrollMonthConfirm:
+    """Confirm (owner 2026-12-03): HR checked the month. Every This Month record is marked Cleared (verified); the month
+    can no longer be generated, held, added to or changed until Undo confirm. Raises MonthLocked / ValueError."""
+    from . import payroll_progress
+
+    if is_locked(month, year):
+        raise MonthLocked(locked_message(month, year))
+    if not payroll_progress.try_begin_run():
+        raise ValueError("A payroll run is in progress. Wait for it to finish, then confirm.")
+    try:
+        with transaction.atomic():
+            main = staff_month(month, year).filter(MAIN_PAYROLL_Q)
+            if not main.exists():
+                raise ValueError(f"{month_label(month, year)} has no payroll in This Month yet: generate it first.")
+            cleared_now = main.exclude(status=Payroll.STATUS_PAID).update(status=Payroll.STATUS_PAID)
+            net = sum((p.final_salary for p in main.only("final_salary")), 0)
+            try:
+                with transaction.atomic():
+                    return PayrollMonthConfirm.objects.create(
+                        month=month,
+                        year=year,
+                        confirmed_at=timezone.now(),
+                        confirmed_by=actor,
+                        snapshot={"inPayroll": main.count(), "netTotal": float(net), "clearedNow": cleared_now},
+                    )
+            except IntegrityError:
+                raise MonthLocked(f"{month_label(month, year)} payroll was already confirmed.") from None
+    finally:
+        payroll_progress.end_run()
+
+
+def unconfirm(month: int, year: int, actor: str, reason: str) -> dict:
+    """Undo confirm: the month is open again (generate, hold, add, Excess). Not once it is finalized (Unlock first).
+    The records stay Cleared. Returns what the confirm said (for the audit log). Raises ValueError."""
+    with transaction.atomic():
+        row = PayrollMonthConfirm.objects.select_for_update().filter(month=month, year=year).first()
+        if row is None:
+            raise ValueError(f"{month_label(month, year)} payroll is not confirmed.")
+        if is_locked(month, year):
+            raise ValueError(f"{month_label(month, year)} payroll is finalized: unlock it first.")
+        was = {
+            "confirmedAt": _iso(row.confirmed_at),
+            "confirmedBy": row.confirmed_by or None,
+            "snapshot": row.snapshot or {},
+            "undoneBy": actor,
+            "reason": reason,
+        }
+        row.delete()
+    return was
 
 
 def finalize(month: int, year: int, actor: str) -> PayrollMonthClose:
@@ -384,7 +686,21 @@ def unlock_blocker(month: int, year: int, close: PayrollMonthClose | None) -> st
     ).exists()
     if close.paid_at is not None or paid:
         return UNLOCK_PAID
+    # (2026-12-03) people moved to Missed Payroll after the lock: unlocking would let the regular payroll pay them too
+    moved = missed_entries(month, year)
+    if moved:
+        return (
+            f"{moved} employee(s) of {month_label(month, year)} were moved to Missed Payroll after it was finalized: "
+            "remove them there first, then unlock."
+        )
     return None
+
+
+def missed_entries(month: int, year: int) -> int:
+    """How many staff Missed Payroll entries the month has (any status)."""
+    from .models import MissedPayroll
+
+    return MissedPayroll.objects.filter(kind=MissedPayroll.KIND_STAFF, month=month, year=year).count()
 
 
 def unlock_reason(raw) -> str:
@@ -446,6 +762,12 @@ def release_and_pay(payroll: Payroll, actor: str) -> Payroll:
     Raises ValueError when the month is not finalized or the employee is neither held nor parked."""
     if not is_locked(payroll.month, payroll.year):
         raise ValueError("Release & pay is for after Payroll Done. Before that, use Unhold or Add to payroll instead.")
+    from .models import MissedPayroll
+
+    if MissedPayroll.objects.filter(
+        kind=MissedPayroll.KIND_STAFF, employee_id=payroll.employee_id, month=payroll.month, year=payroll.year
+    ).exists():
+        raise ValueError("This employee was moved to Missed Payroll: their salary is paid there.")
     if payroll.on_hold:
         released = Payroll.RELEASED_FROM_HOLD
     elif payroll.new_joiner_parked:

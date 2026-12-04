@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { lockMutatingControls } from "@/lib/view-only-lock";
 import { BALA, ESHA, NO_RATE, balaPaid, payroll, person } from "./fixtures";
+import { holdRow, joinerRow, notIncludedRow, skippedRow } from "./pages/fixtures";
 import {
   click,
   installBrowserStubs,
@@ -19,10 +20,13 @@ import {
   type World,
 } from "./harness";
 
-// The Payroll tab of a Production Payroll cycle page in jsdom, with a fake server behind customFetch: the dashboard of the
-// period, the views (Records, Skipped, Not included, Rules, Moved: the Issues view went 2026-11-24), the records as a table one department at a time (as on Staff
-// Payroll), the filters, the Export menu (the Report Center's Production Salary Statement), Mark as Cleared, the loaders and
-// the empty and error states, what a View Only role may touch, and the Generate Payroll dialog.
+// The Payroll tab of a Production Payroll cycle page in jsdom, with a fake server behind customFetch: its sub-tabs (This
+// Period | Hold | New Joiners | Skipped | Not Included | Moved out | Rules, owner 2026-12-03) with their counts, and This
+// Period: the records as a table one department at a time (as on Staff Payroll), the filters, the Export menu (the Report
+// Center's Production Salary Statement and the payroll report; the bank file is per payment batch), Mark as Cleared, the
+// loaders and the empty and error states, what a View Only role may touch, and the Generate Payroll dialog. The workflow
+// card, Hold from a row and the payment batches are in this-period/ThisPeriod.render.test.tsx; the other sub-pages in
+// pages/pages.render.test.tsx.
 
 const h = vi.hoisted(() => ({
   fetch: vi.fn(),
@@ -30,6 +34,7 @@ const h = vi.hoisted(() => ({
   toast: vi.fn(),
   download: vi.fn(),
   bank: vi.fn(),
+  report: vi.fn(),
   generating: { current: false },
 }));
 
@@ -56,6 +61,7 @@ vi.mock("@/lib/api-client/custom-fetch", async (original) => ({
 }));
 vi.mock("@/lib/report-download", () => ({ downloadReportFile: h.download }));
 vi.mock("@/lib/payrollExcelExport", () => ({ exportPayrollToExcel: h.bank }));
+vi.mock("@/components/payroll/kit/export-table", () => ({ exportTableToExcel: h.report, exportTableToCsv: vi.fn() }));
 
 let world: World;
 
@@ -77,10 +83,10 @@ afterEach(() => {
 const WEEKLY = "/hr/production-payroll/weekly";
 const WEEK_PARAM = "2026-02-02_2026-02-08";
 
-/** Opens the Payroll tab and waits until the payslips and the roster are in (the views show their counts). */
+/** Opens the Payroll tab and waits until the sub-tabs show their counts. */
 async function openPayroll(url = WEEKLY) {
   mountPage(url);
-  await waitFor(() => !!q("view-records-count") && !!q("view-skipped-count"), "the Payroll tab");
+  await waitFor(() => !!q("view-this_period-count") && !!q("view-skipped-count"), "the Payroll tab");
 }
 
 /** The payslips listed, as "payroll-record-<id>" whether they are cards or table rows. */
@@ -92,15 +98,54 @@ const shownIds = () =>
 /** One payslip of the list: its card, or its table row. */
 const rec = (id: number) => q(`payroll-record-${id}`) ?? q(`payroll-record-row-${id}`);
 
-describe("the counts of the period", () => {
-  it("has no dashboard of tiles and charts (owner 2026-11-16): the views carry the counts", async () => {
+describe("the sub-tabs (owner 2026-12-03)", () => {
+  it("sit directly under the page's tabs, in Staff Payroll's order, each with its count for the period", async () => {
+    world.pages.hold = [holdRow(5, "Hari Worker", "PC-H1")];
+    world.pages.newJoiners = [joinerRow(6, "Devi Worker", "PC-M1"), joinerRow(7, "Gita Worker", "PC-M2")];
+    world.pages.skipped = [skippedRow(3, "Esha Worker", "PC-N1")];
+    world.pages.notIncluded = [
+      notIncludedRow(8, "Kavi Worker", "PC-X1"),
+      notIncludedRow(9, "Lata Worker", "PC-X2", { relevant: false, daysWorked: 0 }),
+    ];
     await openPayroll();
-    expect(q("pcp-dash-root")).toBeNull();
-    expect(q("pcp-dash-kpi-net-value")).toBeNull();
-    // 1 skipped; 1 payslip (no Issues view any more: owner 2026-11-24)
-    expect(q("view-issues")).toBeNull();
+    const tabs = [...must("view-switch").querySelectorAll('[role="tab"]')].map((t) => t.getAttribute("data-testid"));
+    expect(tabs).toEqual([
+      "view-this_period",
+      "view-hold",
+      "view-new_joiners",
+      "view-skipped",
+      "view-not_included",
+      "view-moved",
+      "view-rules",
+    ]);
+    expect(must("view-switch").getAttribute("aria-label")).toBe("Payroll pages");
+    await waitFor(() => text(q("view-hold-count")) === "1", "the counts");
+    expect(text(q("view-this_period-count"))).toBe("1");
+    expect(text(q("view-new_joiners-count"))).toBe("2");
     expect(text(q("view-skipped-count"))).toBe("1");
-    expect(text(q("view-records-count"))).toBe("1");
+    // Not Included counts what it opens on: the inactive workers who worked or were paid in the period
+    expect(text(q("view-not_included-count"))).toBe("1");
+    expect(q("view-rules-count")).toBeNull();
+    expect(q("view-moved-count")).toBeNull();
+    // no dashboard of tiles and charts (owner 2026-11-16), no Issues view (owner 2026-11-24)
+    expect(q("pcp-dash-root")).toBeNull();
+    expect(q("view-issues")).toBeNull();
+    expect(world.requests()).toContain(
+      "/api/payroll/production/period-pages/counts?cycle=weekly&periodStart=2026-02-02&periodEnd=2026-02-08",
+    );
+  });
+
+  it("opens This Period for the old ?view=records and ?view=issues, and keeps each sub-page in the address", async () => {
+    await openPayroll(`${WEEKLY}?view=records`);
+    expect(must("view-this_period").getAttribute("aria-selected")).toBe("true");
+    await waitFor(() => !!rec(11), "the records");
+    click(must("view-hold"));
+    expect(params().view).toBe("hold");
+    await waitFor(() => !!q("pcp-hold-page"), "the Hold page");
+    click(must("view-this_period"));
+    // This Period is the default: it leaves the address
+    expect(params().view).toBeUndefined();
+    await waitFor(() => !!q("pcp-this-period"), "This Period");
   });
 });
 
@@ -135,8 +180,9 @@ describe("the Records view", () => {
     expect(asked).toContain(
       "/api/payroll/production/period-status?cycle=weekly&periodStart=2026-02-02&periodEnd=2026-02-08",
     );
-    // never the heavy dry run: the Skipped view comes from the roster
+    // never the heavy dry run, nor the Skipped page's own check, while This Period is open
     expect(asked.some((r) => r.includes("/skip-check"))).toBe(false);
+    expect(asked.some((r) => r.includes("/period-pages/skipped"))).toBe(false);
   });
 
   it("shows skeleton rows while the payslips load, then the cards", async () => {
@@ -212,9 +258,10 @@ describe("the Records view", () => {
     expect(here()).toBe("/hr/production-payroll/details/11?section=attendance");
   });
 
-  it("an old ?view=issues address opens the Records", async () => {
+  it("an old ?view=issues address opens This Period", async () => {
     await openPayroll(`${WEEKLY}?view=issues`);
     await waitFor(() => !!rec(11), "the records");
+    expect(must("view-this_period").getAttribute("aria-selected")).toBe("true");
     expect(q("issues-list")).toBeNull();
   });
 
@@ -248,7 +295,7 @@ describe("the empty states", () => {
     world.people = [BALA, ESHA];
     await openPayroll();
     await waitFor(() => !!q("pcp-empty-period"), "the note");
-    expect(text(q("pcp-empty-period"))).toContain("No payroll generated for this period yet");
+    expect(text(q("pcp-empty-period"))).toContain("No payroll in This Period yet");
     expect(text(q("pcp-empty-period"))).toContain("2 Feb - 8 Feb 2026");
     click(must("pcp-empty-period").querySelector("button"));
     expect(q("pcp-generate-dialog")).not.toBeNull();
@@ -283,53 +330,17 @@ describe("the empty states", () => {
   });
 });
 
-describe("the Skipped view", () => {
-  it("lists the people the roster says cannot be generated, with the reason, and writes nothing", async () => {
-    await openPayroll();
-    click(must("pcp-skipped-open"));
-    expect(params().view).toBe("skipped");
-    await waitFor(() => !!q("skipped-banner-title"), "the Skipped view");
-    expect(text(q("skipped-banner-title"))).toBe("1 of 3 employees was skipped");
-    expect(text(q("skipped-row-PC-N1"))).toContain("Esha Worker");
-    expect(text(q("skipped-row-PC-N1"))).toContain(NO_RATE);
-    expect(text(q("skipped-row-PC-N1"))).toContain("Weaving");
-    // it explains how to fix it
-    expect(text(q("skipped-fix"))).toContain("salary per shift");
-    expect(world.writes).toEqual([]);
-    expect(world.requests().some((r) => r.includes("/skip-check"))).toBe(false);
-  });
-
-  it("says nobody is skipped when the whole roster can be generated", async () => {
-    world.people = world.people.slice(0, 2);
-    await openPayroll(`${WEEKLY}?view=skipped`);
-    await waitFor(() => !!q("skipped-banner-title"), "the Skipped view");
-    expect(text(q("skipped-banner-title"))).toBe("Nobody is skipped");
-    expect(text(q("skipped-banner-hint"))).toContain("All 2 employees can be paid for 2 Feb - 8 Feb 2026");
-  });
-
-  it("Re-check asks the roster again", async () => {
-    await openPayroll(`${WEEKLY}?view=skipped`);
-    await waitFor(() => !!q("skipped-recheck"), "the Skipped view");
-    const asked = () => world.requests().filter((r) => r.startsWith("/api/payroll/production/period-status")).length;
-    expect(asked()).toBe(1);
-    click(must("skipped-recheck"));
-    await waitFor(() => asked() === 2, "the roster to be asked for again");
-  });
-
-  it("shows a loader while the roster is on its way", async () => {
-    const release = world.hold("/api/payroll/production/period-status");
-    mountPage(`${WEEKLY}?view=skipped`);
-    await waitFor(() => !!q("skipped-loading"), "the loader");
-    expect(q("skipped-banner-title")).toBeNull();
-    release();
-    await waitFor(() => !!q("skipped-banner-title"), "the Skipped view");
-  });
-});
-
-describe("the Rules view", () => {
+describe("the Rules page", () => {
   it("lists the rules of the cycle and the rules assigned to each employee", async () => {
     await openPayroll(`${WEEKLY}?view=rules`);
     await waitFor(() => !!q("rules-table"), "the rules");
+    // Change in Settings opens Settings -> Production Payroll on this cycle
+    expect(must("pcp-rules-settings").getAttribute("href")).toBe(
+      "/hr/settings?tab=production_payroll#weekly-first-period",
+    );
+    // the shared Automatic generation section, as it is
+    await waitFor(() => !!q("rules-section-auto"), "the automatic generation");
+    expect(text(q("pcp-how-it-works"))).toContain("Mark as Paid");
     expect(text(q("rules-settings"))).toContain("Free late days");
     expect(text(q("rules-settings"))).toContain("2 free, then slabs");
     expect(text(q("rules-row-PC-W1"))).toContain("Asha Worker");
@@ -430,30 +441,44 @@ describe("the Export menu", () => {
     expect(text(q("payroll-record-tds-11"))).toBe("TDS (10%)₹350");
   });
 
-  it("the bank transfer file is a button of its own, for the payslips of every department on screen", async () => {
-    world.people = [
-      world.people[0],
-      person(2, "Bala Worker", "PC-W2", {
-        departmentName: "Packing",
-        payroll: payroll(12, 2, "Bala Worker", "PC-W2", { departmentId: 7, departmentName: "Packing" }),
-      }),
-      world.people[2],
-    ];
+  it("has no bank file: it is made per payment batch once the period is paid", async () => {
     await openPayroll();
-    await waitFor(() => !!q("pcp-dept-tabs"), "the department tabs");
-    click(must("pcp-export-bank"));
-    expect(h.bank).toHaveBeenCalledTimes(1);
-    const [rows, label, stem] = h.bank.mock.calls[0];
-    expect(rows.map((r: { id: number }) => r.id).sort()).toEqual([11, 12]);
-    expect(label).toBe("Production");
-    expect(stem).toBe("Weekly_2026-02-02_2026-02-08");
+    await waitFor(() => !!rec(11), "the records");
+    expect(q("pcp-export-bank")).toBeNull();
+    await openMenu();
+    expect(q("pcp-export-bank-file")).toBeNull();
+  });
+
+  it("offers the payroll report of the records shown, as Excel", async () => {
+    await openPayroll();
+    await waitFor(() => !!rec(11), "the records");
+    await openMenu();
+    expect(text(q("pcp-export-report-xlsx"))).toContain("Payroll report (Excel)");
+    click(must("pcp-export-report-xlsx"));
+    await settle();
+    await waitFor(() => h.report.mock.calls.length === 1, "the report");
+    const sent = h.report.mock.calls[0][0];
+    expect(sent.rows.map((r: { id: number }) => r.id)).toEqual([11]);
+    expect(sent.title).toBe("Production payroll report");
+    expect(sent.subtitle).toBe("Weekly 2 Feb - 8 Feb 2026 - This Period");
+    expect(sent.columns.map((c: { key: string }) => c.key)).toEqual([
+      "code",
+      "name",
+      "department",
+      "shifts",
+      "gross",
+      "bonus",
+      "deductions",
+      "net",
+      "cleared",
+      "payment",
+    ]);
   });
 
   it("has nothing to export for a period with no payroll", async () => {
     world.people = [BALA, ESHA];
     await openPayroll();
     await waitFor(() => !!q("pcp-empty-period"), "the note");
-    expect((must("pcp-export-bank") as HTMLButtonElement).disabled).toBe(true);
     await openMenu();
     expect(must("pcp-export-statement-xlsx").getAttribute("aria-disabled")).toBe("true");
     expect(must("pcp-export-statement-pdf").getAttribute("aria-disabled")).toBe("true");
@@ -482,7 +507,7 @@ describe("one department at a time", () => {
     expect(shownIds()).toEqual(["payroll-record-12"]);
     expect(text(q("pcp-dept-summary"))).toContain("Packing · 1 employee");
     expect(text(q("pcp-record-count"))).toBe("2 Feb - 8 Feb 2026 · 2 records");
-    expect(text(q("view-records-count"))).toBe("2");
+    expect(text(q("view-this_period-count"))).toBe("2");
   });
 
   it("switches department with a tab and keeps it in the address", async () => {
@@ -523,19 +548,17 @@ describe("one department at a time", () => {
 });
 
 describe("a View Only role", () => {
-  it("can browse, filter and export, but not generate, pay or write the bank file", async () => {
+  it("can browse, filter, export and move between the sub-pages, but not generate or clear", async () => {
     await openPayroll();
     await waitFor(() => !!q("payroll-record-markpaid-11") && !!q("payroll-record-details-11"), "the card");
     lockMutatingControls(document.body);
     // everything that changes something is locked
     expect((must("pcp-generate-open") as HTMLButtonElement).disabled).toBe(true);
-    expect((must("pcp-export-bank") as HTMLButtonElement).disabled).toBe(true);
     expect((must("payroll-record-markpaid-11") as HTMLButtonElement).disabled).toBe(true);
-    // everything that only reads stays usable
+    // everything that only reads stays usable, the sub-tabs too ("New Joiners" is no "new" button)
     expect((must("pcp-export") as HTMLButtonElement).disabled).toBe(false);
-    expect((must("pcp-skipped-open") as HTMLButtonElement).disabled).toBe(false);
     expect((must("payroll-record-details-11") as HTMLButtonElement).disabled).toBe(false);
-    for (const view of ["records", "skipped", "rules"]) {
+    for (const view of ["this_period", "hold", "new_joiners", "skipped", "not_included", "moved", "rules"]) {
       expect((must(`view-${view}`) as HTMLButtonElement).disabled).toBe(false);
     }
     // the pay-period calendar only chooses what to look at (hidden until shown: its button is not locked either)

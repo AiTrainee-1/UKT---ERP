@@ -1,15 +1,21 @@
-// The Missed Payroll page's rules, as pure functions (tested in logic.test.ts): the state in the address, the views and
-// their pills, the filters, which ticked rows each action may take (and why not), the wording after an action, file names,
-// the paid-on date and the attendance calendar. Nothing here touches React or the network. The month, paging and
-// selection helpers are the Salary Slip page's own (the same page shape).
+// The Missed Payroll page's rules, as pure functions (tested in logic.test.ts): the state in the address, the stage tabs
+// (owner 2026-12-03: Pending -> Generated -> Confirmed -> Finalized -> Paid, on Staff and Production alike; each tab lists
+// every record that reached its stage, the ones waiting there first, the ones that moved on after them) and what each
+// lists, the staff "moved from" filter and production's Pending views and reasons, which rows can be ticked and which
+// actions each stage offers (and why not), the wording after an action, file names, the paid-on date and the attendance
+// calendar. Nothing here touches React or the network. The month, paging and selection helpers are the Salary Slip
+// page's own (the same page shape). The API keeps its own words: Confirm = clear, Finalize = done.
+import { dateTime, inr } from "@/components/payroll/kit/format";
 import { ApiError } from "@/lib/api-client/custom-fetch";
 import {
   MissedPayrollDownloadError,
   type MissedBankCheck,
+  type MissedBatch,
   type MissedCategory,
   type MissedFileRequest,
   type MissedGenerateResult,
   type MissedKind,
+  type MissedMovedFrom,
   type MissedRefusal,
   type MissedRow,
   type MissedStatus,
@@ -21,7 +27,7 @@ export const MISSED_PAYROLL_PATH = "/hr/missed-payroll";
 /** The page's permission key (view = list, figures, files; edit = Generate and every status change). */
 export const MISSED_PAYROLL_MODULE = "missed_payroll";
 
-// ── Tabs, views and pills ───────────────────────────────────────────────────
+// ── Tabs ────────────────────────────────────────────────────────────────────
 
 export const KINDS = ["staff", "production"] as const;
 export const isKind = (v: string): v is MissedKind => (KINDS as readonly string[]).includes(v);
@@ -29,38 +35,91 @@ export const KIND_LABEL: Record<MissedKind, string> = { staff: "Staff", producti
 /** "Staff Payroll" / "Production Payroll": the regular payroll of the tab. */
 export const MAIN_PAYROLL: Record<MissedKind, string> = { staff: "Staff Payroll", production: "Production Payroll" };
 
+// ── Stages ──────────────────────────────────────────────────────────────────
+
+/** The stage tabs under Staff | Production: a record moves to the next one as each step is done. */
+export const STAGES = ["pending", "generated", "confirmed", "finalized", "paid"] as const;
+export type Stage = (typeof STAGES)[number];
+export const isStage = (v: string): v is Stage => (STAGES as readonly string[]).includes(v);
+export const STAGE_LABEL: Record<Stage, string> = {
+  pending: "Pending",
+  generated: "Generated",
+  confirmed: "Confirmed",
+  finalized: "Finalized",
+  paid: "Paid",
+};
+
+/** An entry's status -> its stage (staff "moved" waits in Pending; production rows with no entry are Pending). */
+export function stageOfStatus(status: MissedStatus): Stage {
+  switch (status) {
+    case "moved":
+      return "pending";
+    case "cleared":
+      return "confirmed";
+    case "done":
+      return "finalized";
+    default:
+      return status;
+  }
+}
+
+export const stageOf = (r: Pick<MissedRow, "entry">): Stage => (r.entry ? stageOfStatus(r.entry.status) : "pending");
+
+/** The words of an entry's status (the stage words; someone only moved here is "Waiting to generate"). */
+export const STATUS_LABEL: Record<MissedStatus, string> = {
+  moved: "Waiting to generate",
+  generated: "Generated",
+  cleared: "Confirmed",
+  done: "Finalized",
+  paid: "Paid",
+};
+export const statusLabel = (status: MissedStatus): string => STATUS_LABEL[status] ?? status;
+/** The statuses an old address may name (`st=`): read as their stage. */
+const isStatus = (v: string): v is MissedStatus => v in STATUS_LABEL;
+
+// ── Staff: the page they were moved from ────────────────────────────────────
+
+export const MOVED_FROM = ["hold", "new_joiners", "skipped", "not_included"] as const;
+export type FromPill = "all" | MissedMovedFrom;
+export const isFromPill = (v: string): v is FromPill => v === "all" || (MOVED_FROM as readonly string[]).includes(v);
+export const MOVED_FROM_LABEL: Record<MissedMovedFrom, string> = {
+  hold: "Hold",
+  new_joiners: "New Joiners",
+  skipped: "Skipped",
+  not_included: "Not Included",
+};
+
+/** The Staff Payroll page someone was moved from, in words ("" for an entry made before moving existed). */
+export const movedFromLabel = (r: Pick<MissedRow, "movedFrom" | "movedFromLabel">): string =>
+  r.movedFromLabel || (r.movedFrom ? MOVED_FROM_LABEL[r.movedFrom] : "");
+
+/** Where people are moved from: the Staff Payroll's Hold page of the month (Move to Missed Payroll is offered there and on
+ *  New Joiners, Skipped and Not Included). */
+export const staffPayrollPagePath = (month: number, year: number, view = "hold"): string =>
+  `/hr/payroll?view=${view}&month=${month}&year=${year}`;
+
+// ── Production: Pending's views and reasons ─────────────────────────────────
+
 /**
- * The views of a tab. Missed = active employees the payroll missed (the four reasons); Inactive = inactive employees, never
- * mixed into Missed; Not cleared = in the month's payroll but not marked Cleared (to check, never generated here);
- * Processed = everyone with an entry on this page, by status.
+ * What production's Pending tab lists (a dropdown in that tab): Missed = active workers the payroll missed (the four
+ * reasons); Inactive = inactive workers, never mixed into Missed; Not cleared = in the month's payroll but not marked
+ * Cleared (to check, never generated here).
  */
-export const VIEWS = ["missed", "inactive", "not_cleared", "processed"] as const;
+export const VIEWS = ["missed", "inactive", "not_cleared"] as const;
 export type MissedView = (typeof VIEWS)[number];
 export const isView = (v: string): v is MissedView => (VIEWS as readonly string[]).includes(v);
 export const VIEW_LABEL: Record<MissedView, string> = {
   missed: "Missed",
   inactive: "Inactive",
   not_cleared: "Not cleared",
-  processed: "Processed",
 };
 
-/** The reasons the Missed view lists (its pills, in this order). */
+/** The reasons the Missed view lists (its chooser, in this order). */
 export const MISSED_CATEGORIES = ["not_generated", "no_salary", "on_hold", "new_joiner"] as const;
 export type MissedReason = (typeof MISSED_CATEGORIES)[number];
 export type CategoryPill = "all" | MissedReason;
 export const isCategoryPill = (v: string): v is CategoryPill =>
   v === "all" || (MISSED_CATEGORIES as readonly string[]).includes(v);
-
-export const STATUSES = ["generated", "cleared", "done", "paid"] as const;
-export type StatusPill = "all" | MissedStatus;
-export const isStatusPill = (v: string): v is StatusPill => v === "all" || (STATUSES as readonly string[]).includes(v);
-
-export const STATUS_LABEL: Record<MissedStatus, string> = {
-  generated: "Generated",
-  cleared: "Cleared",
-  done: "Done",
-  paid: "Paid",
-};
 
 /** The server's own labels (lists.py CATEGORY_LABELS); used when the list has not come yet. */
 export const CATEGORY_LABEL: Record<MissedCategory, string> = {
@@ -83,18 +142,25 @@ export function categoryLabels(list: readonly { value: string; label: string }[]
 
 export const ALL = "all";
 
-/** The page's state in the address. A value equal to its default is left out, so a fresh page keeps a clean URL. */
+/** The page's state in the address. A value equal to its default is left out, so a fresh page keeps a clean URL.
+ *  `st` (a status) is the address before the stage tabs: still read, as its stage. */
 export const URL_DEFAULTS: Record<string, string> = {
   month: "",
   year: "",
   tab: "staff",
+  stage: "pending",
   view: "missed",
   cat: ALL,
   st: ALL,
+  from: ALL,
   q: "",
   dept: ALL,
   unit: ALL,
   page: "1",
+  /** "View in <stage>": the employee the list scrolls to and highlights. */
+  focus: "",
+  /** The Paid tab's payment batch (its id), or "all". */
+  batch: ALL,
 };
 
 export type MissedFilters = {
@@ -123,27 +189,66 @@ export function filtersToUrl(f: Partial<MissedFilters>): Record<string, string> 
 export const filtersActive = (f: MissedFilters): boolean =>
   f.search.trim() !== "" || f.department !== ALL || f.unit !== ALL;
 
-/** The tab, view and pills in the address (anything unknown falls back to its default). */
+/**
+ * The tab, the stage, production's Pending view and reason and (staff) the page moved from, in the address; anything
+ * unknown falls back to its default. A stage in the address wins; else an old `st=` status is read as its stage, and an
+ * old production `view=processed` as Generated.
+ */
 export function stateFromUrl(url: Record<string, string>): {
   kind: MissedKind;
+  stage: Stage;
   view: MissedView;
   category: CategoryPill;
-  status: StatusPill;
+  from: FromPill;
 } {
+  const kind: MissedKind = isKind(url.tab ?? "") ? (url.tab as MissedKind) : "staff";
+  const st = url.st ?? "";
+  let stage: Stage = "pending";
+  if (url.stage && url.stage !== "pending" && isStage(url.stage)) stage = url.stage;
+  else if (!url.stage || url.stage === "pending") {
+    if (isStatus(st)) stage = stageOfStatus(st);
+    else if (url.view === "processed") stage = "generated";
+  }
   return {
-    kind: isKind(url.tab ?? "") ? (url.tab as MissedKind) : "staff",
+    kind,
+    stage,
     view: isView(url.view ?? "") ? (url.view as MissedView) : "missed",
     category: isCategoryPill(url.cat ?? "") ? (url.cat as CategoryPill) : ALL,
-    status: isStatusPill(url.st ?? "") ? (url.st as StatusPill) : ALL,
+    from: isFromPill(url.from ?? "") ? (url.from as FromPill) : ALL,
   };
 }
 
-// ── Which rows a view shows ─────────────────────────────────────────────────
+/** The address for a stage tab: the old `st=` is dropped, and the list goes back to page 1. */
+export const stageToUrl = (stage: Stage): Record<string, string> => ({
+  stage,
+  st: ALL,
+  page: "1",
+  focus: "",
+  batch: ALL,
+});
+
+/** The Paid tab's batch in the address: its id, or null for every paid one. */
+export function batchFromUrl(url: Record<string, string>): number | null {
+  const id = Number(url.batch);
+  return url.batch && url.batch !== ALL && Number.isInteger(id) && id > 0 ? id : null;
+}
+
+/** "View batch" after Mark as Paid: the Paid tab with that batch picked. */
+export const batchToUrl = (batchId: number): Record<string, string> => ({
+  stage: "paid",
+  st: ALL,
+  page: "1",
+  focus: "",
+  batch: String(batchId),
+});
+
+// ── Which rows are listed ───────────────────────────────────────────────────
 
 export const isActive = (r: Pick<MissedRow, "status">): boolean => (r.status ?? "").toLowerCase() === "active";
 
 const MISSED_SET: ReadonlySet<string> = new Set(MISSED_CATEGORIES);
 
+/** Production's Pending views (rows with no entry yet). */
 export function inView(r: MissedRow, view: MissedView): boolean {
   switch (view) {
     case "missed":
@@ -152,8 +257,6 @@ export function inView(r: MissedRow, view: MissedView): boolean {
       return r.category === "inactive";
     case "not_cleared":
       return r.category === "not_cleared";
-    case "processed":
-      return r.entry !== null;
   }
 }
 
@@ -162,32 +265,134 @@ const sameName = (a: string | null | undefined, b: string): boolean =>
 
 export function matchesFilters(r: MissedRow, f: MissedFilters): boolean {
   const q = f.search.trim().toLowerCase();
-  if (q && !r.name.toLowerCase().includes(q) && !(r.code ?? "").toLowerCase().includes(q)) return false;
+  if (
+    q &&
+    !r.name.toLowerCase().includes(q) &&
+    !(r.code ?? "").toLowerCase().includes(q) &&
+    !(r.designation ?? "").toLowerCase().includes(q)
+  ) {
+    return false;
+  }
   if (f.department !== ALL && !sameName(r.department, f.department)) return false;
   if (f.unit !== ALL && String(r.branchId ?? "") !== f.unit) return false;
   return true;
 }
 
-const matchesPill = (r: MissedRow, view: MissedView, category: CategoryPill, status: StatusPill): boolean => {
-  if (view === "missed" && category !== ALL) return r.category === category;
-  if (view === "processed" && status !== ALL) return r.entry?.status === status;
-  return true;
+/** What narrows a stage's list besides the stage: the filters, staff's moved-from page, production Pending's view and
+ *  reason. */
+export type StageNarrowing = {
+  filters: MissedFilters;
+  from?: FromPill;
+  view?: MissedView;
+  category?: CategoryPill;
 };
 
-/** The rows of the list: the view, its pill, then the filters, in the server's order. */
-export function visibleRows(
-  rows: readonly MissedRow[],
-  view: MissedView,
-  category: CategoryPill,
-  status: StatusPill,
-  f: MissedFilters,
-): MissedRow[] {
-  return rows.filter((r) => inView(r, view) && matchesPill(r, view, category, status) && matchesFilters(r, f));
+/** Under the filters and (staff) the moved-from page: what every stage's count is made of. */
+const inScope = (r: MissedRow, kind: MissedKind, n: StageNarrowing): boolean =>
+  matchesFilters(r, n.filters) && (kind !== "staff" || !n.from || n.from === ALL || r.movedFrom === n.from);
+
+/** Staff rows always have an entry; a production row is in Pending while it has none. */
+const listedOnStaff = (r: MissedRow): boolean => r.entry !== null;
+
+/** A stage's place in the workflow (Pending 0 ... Paid 4). */
+export const stageRank = (stage: Stage): number => STAGES.indexOf(stage);
+
+/** Still waiting at this stage (its next step is this tab's). */
+export const isWaiting = (r: Pick<MissedRow, "entry">, stage: Stage): boolean => stageOf(r) === stage;
+
+/** Already past this stage (listed in its tab, but processed further on). */
+export const movedOn = (r: Pick<MissedRow, "entry">, stage: Stage): boolean => stageRank(stageOf(r)) > stageRank(stage);
+
+/**
+ * The rows of one stage tab (owner 2026-12-03): every record that REACHED the stage or went beyond it (Pending: everyone,
+ * Paid: the paid ones), never one still before it. The rows waiting at the stage first, then the ones that moved on (by
+ * how far they went), each group in the server's order. Production's Pending view and reason narrow its Pending tab.
+ */
+export function stageRows(rows: readonly MissedRow[], kind: MissedKind, stage: Stage, n: StageNarrowing): MissedRow[] {
+  const rank = stageRank(stage);
+  const listed = rows.filter((r) => {
+    if (kind === "staff" && !listedOnStaff(r)) return false;
+    if (stageRank(stageOf(r)) < rank || !inScope(r, kind, n)) return false;
+    if (kind === "production" && stage === "pending") {
+      const view = n.view ?? "missed";
+      if (!inView(r, view)) return false;
+      if (view === "missed" && n.category && n.category !== ALL && r.category !== n.category) return false;
+    }
+    return true;
+  });
+  // a stable sort: waiting first, then the moved-on ones by how far they went
+  return listed
+    .map((r, i) => ({ r, i, k: stageRank(stageOf(r)) }))
+    .sort((a, b) => a.k - b.k || a.i - b.i)
+    .map((x) => x.r);
 }
 
-/** How many rows each view holds under the current filters (pills aside). */
+/** The page (of PAGE_SIZE rows) a record is on in a list, 1 when it is not in it. */
+export function pageOfRow(rows: readonly { id: number }[], id: number, pageSize: number): number {
+  const at = rows.findIndex((r) => r.id === id);
+  return at < 0 ? 1 : Math.floor(at / pageSize) + 1;
+}
+
+/** "Generated · 2 waiting to confirm · 1 moved on · net ₹15,890": the tab's header line. */
+export const WAITING_TO: Record<Stage, string> = {
+  pending: "waiting to generate",
+  generated: "waiting to confirm",
+  confirmed: "waiting to finalize",
+  finalized: "waiting to be paid",
+  paid: "paid",
+};
+
+export type StageHeadFacts = { waiting: number; movedOn: number; net: number };
+
+/** The header line's numbers: how many wait at the stage, how many moved on, and the net of the waiting ones (Paid:
+ *  every paid one). */
+export function stageHeadFacts(rows: readonly MissedRow[], stage: Stage): StageHeadFacts {
+  const waiting = rows.filter((r) => isWaiting(r, stage));
+  return { waiting: waiting.length, movedOn: rows.length - waiting.length, net: netOf(waiting) };
+}
+
+export type StageTotal = { count: number; net: number };
+
+/** Every stage's count and net under the filters and the moved-from page (production Pending: all its views). */
+export function stageTotals(
+  rows: readonly MissedRow[],
+  kind: MissedKind,
+  n: StageNarrowing,
+): Record<Stage, StageTotal> {
+  const out = Object.fromEntries(STAGES.map((s) => [s, { count: 0, net: 0 }])) as Record<Stage, StageTotal>;
+  for (const r of rows) {
+    if ((kind === "staff" && !listedOnStaff(r)) || !inScope(r, kind, n)) continue;
+    const t = out[stageOf(r)];
+    t.count += 1;
+    t.net += r.entry?.net ?? 0;
+  }
+  return out;
+}
+
+/** The tab's header line: what to do next with the people it lists. */
+export function stageNextStep(kind: MissedKind, stage: Stage): string {
+  switch (stage) {
+    case "pending":
+      return kind === "staff"
+        ? "Next: Generate their pay with the regular payroll's rules."
+        : "Next: Generate the pay of the days no payroll pays yet.";
+    case "generated":
+      return "Next: check the figures, then Confirm.";
+    case "confirmed":
+      return "Next: Finalize (writes the payslip).";
+    case "finalized":
+      return "Next: download the bank file, then Mark as paid.";
+    case "paid":
+      return kind === "staff" ? "Paid separately from the month's payroll." : "Paid from this page.";
+  }
+}
+
+/** The net of a list (its header line). */
+export const netOf = (rows: readonly MissedRow[]): number => rows.reduce((sum, r) => sum + (r.entry?.net ?? 0), 0);
+
+/** Production's Pending: how many rows each view lists under the filters (Pending lists everyone: entries too). */
 export function viewCounts(rows: readonly MissedRow[], f: MissedFilters): Record<MissedView, number> {
-  const out: Record<MissedView, number> = { missed: 0, inactive: 0, not_cleared: 0, processed: 0 };
+  const out: Record<MissedView, number> = { missed: 0, inactive: 0, not_cleared: 0 };
   for (const r of rows) {
     if (!matchesFilters(r, f)) continue;
     for (const v of VIEWS) if (inView(r, v)) out[v] += 1;
@@ -195,7 +400,7 @@ export function viewCounts(rows: readonly MissedRow[], f: MissedFilters): Record
   return out;
 }
 
-/** The Missed view's pills: how many rows of each reason (under the filters). */
+/** Production's Pending, Missed view: how many rows of each reason it lists (under the filters). */
 export function categoryCounts(rows: readonly MissedRow[], f: MissedFilters): Record<CategoryPill, number> {
   const out: Record<CategoryPill, number> = { all: 0, not_generated: 0, no_salary: 0, on_hold: 0, new_joiner: 0 };
   for (const r of rows) {
@@ -206,19 +411,17 @@ export function categoryCounts(rows: readonly MissedRow[], f: MissedFilters): Re
   return out;
 }
 
-/** The Processed view's pills: how many entries in each status (under the filters). */
-export function statusCounts(rows: readonly MissedRow[], f: MissedFilters): Record<StatusPill, number> {
-  const out: Record<StatusPill, number> = { all: 0, generated: 0, cleared: 0, done: 0, paid: 0 };
+/** Staff: how many of a stage tab's rows were moved from each Staff Payroll page, under the filters. */
+export function fromCounts(rows: readonly MissedRow[], f: MissedFilters, stage: Stage) {
+  const out: Record<FromPill, number> = { all: 0, hold: 0, new_joiners: 0, skipped: 0, not_included: 0 };
   for (const r of rows) {
-    if (!r.entry || !matchesFilters(r, f)) continue;
+    // the same rows the tab lists (it reached this stage or went beyond), so the select matches the list below it
+    if (!r.entry || stageRank(stageOf(r)) < stageRank(stage) || !matchesFilters(r, f)) continue;
     out.all += 1;
-    out[r.entry.status] += 1;
+    if (r.movedFrom && r.movedFrom in out) out[r.movedFrom] += 1;
   }
   return out;
 }
-
-/** Not cleared is only a list to check: nothing there is ticked or generated. */
-export const selectable = (view: MissedView): boolean => view !== "not_cleared";
 
 export function departmentOptions(list: readonly { name: string }[]): Option[] {
   const byName = new Map<string, Option>();
@@ -245,36 +448,111 @@ export const ACTION_FROM: Record<MissedStatusAction, MissedStatus> = {
   paid: "done",
 };
 
-export const ACTION_LABEL: Record<MissedAction, string> = {
-  generate: "Generate",
-  clear: "Clear",
-  unclear: "Undo clear",
-  discard: "Remove",
-  done: "Done",
-  paid: "Paid",
+/** The statuses an entry may be in for a status change: staff Remove also takes someone only moved here. */
+export function actionFrom(kind: MissedKind, action: MissedStatusAction): readonly MissedStatus[] {
+  if (kind === "staff" && action === "discard") return ["moved", "generated"];
+  return [ACTION_FROM[action]];
+}
+
+/** Each stage's next steps (the bulk bar of that tab). Paid has none: a paid salary is never processed again. */
+export const STAGE_ACTIONS: Record<MissedKind, Record<Stage, MissedAction[]>> = {
+  staff: {
+    pending: ["generate", "discard"],
+    generated: ["generate", "clear", "discard"],
+    confirmed: ["done", "unclear"],
+    finalized: ["paid"],
+    paid: [],
+  },
+  production: {
+    pending: ["generate"],
+    generated: ["generate", "clear", "discard"],
+    confirmed: ["done", "unclear"],
+    finalized: ["paid"],
+    paid: [],
+  },
 };
 
+/** The actions' words (the stage words; the API keeps clear / done). */
+export const ACTION_LABEL: Record<MissedAction, string> = {
+  generate: "Generate",
+  clear: "Confirm",
+  unclear: "Undo confirm",
+  discard: "Remove",
+  done: "Finalize",
+  paid: "Mark as paid",
+};
+
+/** "Generate again" on Generated; production's Remove drops only the figures. */
+export function actionLabel(action: MissedAction, stage?: Stage, kind?: MissedKind): string {
+  if (action === "generate" && stage === "generated") return "Generate again";
+  if (action === "discard" && kind === "production") return "Remove figures";
+  return ACTION_LABEL[action];
+}
+
 /** The rows an action can take: Generate the rows the server allows; a status change the entries in its starting status. */
-export function eligible(rows: readonly MissedRow[], action: MissedAction): MissedRow[] {
-  if (action === "generate") return rows.filter((r) => r.canGenerate);
-  const from = ACTION_FROM[action];
-  return rows.filter((r) => r.entry?.status === from);
+export function eligible(rows: readonly MissedRow[], action: MissedAction, kind: MissedKind): MissedRow[] {
+  if (action === "generate") return rows.filter((r) => r.canGenerate && r.entry?.status !== "paid");
+  const from = actionFrom(kind, action);
+  return rows.filter((r) => r.entry !== null && from.includes(r.entry.status));
 }
 
-/** Every action's rows at once (the bulk bar's counts). */
-export function actionSplit(rows: readonly MissedRow[]): Record<MissedAction, MissedRow[]> {
-  return {
-    generate: eligible(rows, "generate"),
-    clear: eligible(rows, "clear"),
-    unclear: eligible(rows, "unclear"),
-    discard: eligible(rows, "discard"),
-    done: eligible(rows, "done"),
-    paid: eligible(rows, "paid"),
-  };
+/** May the row be ticked in its own stage: some next step of that stage can take it. Never a paid one. */
+export function canTick(r: MissedRow, kind: MissedKind): boolean {
+  if (r.entry?.status === "paid") return false;
+  return STAGE_ACTIONS[kind][stageOf(r)].some((a) => eligible([r], a, kind).length > 0);
 }
 
-/** The rows that have an entry (what the files are made of). */
-export const withEntries = (rows: readonly MissedRow[]): MissedRow[] => rows.filter((r) => r.entry !== null);
+/**
+ * Why the row cannot be ticked in this tab (null = it can): paid (never processed again), moved on past the tab's
+ * stage (owner 2026-12-03: no duplicate processing from an earlier tab), not at the stage yet, or no next step of the
+ * stage can take it.
+ */
+export function tickBlock(r: MissedRow, kind: MissedKind, stage: Stage): string | null {
+  if (r.entry?.status === "paid") return "Paid: a paid salary is never processed again.";
+  if (movedOn(r, stage)) return `Already moved on to ${STAGE_LABEL[stageOf(r)]}.`;
+  if (stageRank(stageOf(r)) < stageRank(stage)) return `Not at this stage yet: still in ${STAGE_LABEL[stageOf(r)]}.`;
+  if (!canTick(r, kind)) return r.cannotGenerate || "Nothing can be done with this record at this stage.";
+  return null;
+}
+
+/** Selectable in this tab: waiting at its stage, and some next step can take it. */
+export const tickable = (r: MissedRow, kind: MissedKind, stage: Stage): boolean => tickBlock(r, kind, stage) === null;
+
+/** The stage's actions with the rows each can take (the bulk bar's counts). */
+export function actionSplit(
+  rows: readonly MissedRow[],
+  kind: MissedKind,
+  actions: readonly MissedAction[] = ["generate", "clear", "unclear", "discard", "done", "paid"],
+): Partial<Record<MissedAction, MissedRow[]>> {
+  return Object.fromEntries(actions.map((a) => [a, eligible(rows, a, kind)]));
+}
+
+// ── Exports (owner 2026-12-03) ──────────────────────────────────────────────
+
+/** What a stage tab's export is made of: ONLY the rows at its stage (not the ones that moved on), the ticked ones among
+ *  them when some are ticked. */
+export function stageExportRows(rows: readonly MissedRow[], ticked: readonly MissedRow[], stage: Stage): MissedRow[] {
+  return (ticked.length > 0 ? ticked : rows).filter((r) => isWaiting(r, stage));
+}
+
+/** Why a stage tab's export menu is off (null = on): Pending has no figures; nobody at the stage has any. */
+export function exportBlock(stage: Stage, rows: readonly MissedRow[]): string | null {
+  if (stage === "pending") return "Nothing worked out yet: generate first.";
+  if (withFigures(rows).length === 0) return `Nobody is ${STAGE_LABEL[stage].toLowerCase()} yet.`;
+  return null;
+}
+
+/** The Paid tab's rows of one batch (null = every paid one). */
+export const inBatch = (rows: readonly MissedRow[], batchId: number | null): MissedRow[] =>
+  batchId === null ? [...rows] : rows.filter((r) => r.entry?.batchId === batchId);
+
+/** "MPB-S-2026-08-001 · 3 Dec 2026, 15:40 · 2 people · ₹15,890": a batch in the picker. */
+export const batchLabel = (b: MissedBatch): string =>
+  `${b.code} · ${dateTime(b.createdAt)} · ${b.employeeCount} ${b.employeeCount === 1 ? "person" : "people"} · ${inr(b.totalNet)}`;
+
+/** The rows with figures (what the files are made of): someone only moved here has none yet. */
+export const withFigures = (rows: readonly MissedRow[]): MissedRow[] =>
+  rows.filter((r) => r.entry !== null && r.entry.status !== "moved");
 
 export type Rights = {
   /** The page's edit right (the server's canEdit and the role's). */
@@ -290,32 +568,46 @@ export type Rights = {
 };
 
 export const WHOLE_COMPANY_ONLY =
-  "Done and Paid change the month's payroll for the whole company: only a login for all units can do them.";
+  "Finalize and Mark as paid are for the whole company: only a login for all units can do them.";
 
 /** Why this login may not run an action at all (null = it may). */
 export function rightsBlock(action: MissedAction, rights: Rights): string | null {
   if (!rights.canEdit) return "Needs edit rights on Missed Payroll.";
   if ((action === "done" || action === "paid") && !rights.wholeCompany) return WHOLE_COMPANY_ONLY;
-  if (action === "clear" && !rights.mayClear) return "Your account may not mark payroll Cleared.";
-  if (action === "done" && !rights.mayDone) return "Your account may not finalize payroll (Done).";
+  if (action === "clear" && !rights.mayClear) return "Your account may not confirm payroll (Mark as Cleared).";
+  if (action === "done" && !rights.mayDone) return "Your account may not finalize payroll.";
   if (action === "paid" && !rights.mayPay) return "Your account may not mark payroll paid.";
   return null;
 }
 
+const NONE_OF: Record<MissedStatusAction, string> = {
+  clear: "Only generated entries can be confirmed: none of the selected is generated.",
+  unclear: "Only confirmed entries can go back to generated: none of the selected is confirmed.",
+  discard: "Only people waiting to generate or generated can be removed: none of the selected is.",
+  done: "Only confirmed entries can be finalized: none of the selected is confirmed.",
+  paid: "Only finalized entries can be marked paid: none of the selected is finalized.",
+};
+
 /** Why none of the ticked rows can take the action (null = some can). */
-export function selectionBlock(action: MissedAction, rows: readonly MissedRow[]): string | null {
-  if (eligible(rows, action).length > 0) return null;
+export function selectionBlock(action: MissedAction, rows: readonly MissedRow[], kind: MissedKind): string | null {
+  if (eligible(rows, action, kind).length > 0) return null;
   if (action === "generate") {
     const why = rows.find((r) => r.cannotGenerate)?.cannotGenerate;
     return why ? `None of the selected can be generated. ${why}` : "None of the selected can be generated.";
   }
-  const from = STATUS_LABEL[ACTION_FROM[action]];
-  return `Only ${from.toLowerCase()} entries can take ${ACTION_LABEL[action]}: none of the selected is ${from}.`;
+  if (action === "discard" && kind === "production") {
+    return "Only generated (not confirmed) figures can be removed: none of the selected is generated.";
+  }
+  return NONE_OF[action];
 }
 
 /** Why an action's button is off (rights first, then the selection), or null. */
-export const actionBlock = (action: MissedAction, rows: readonly MissedRow[], rights: Rights): string | null =>
-  rightsBlock(action, rights) ?? selectionBlock(action, rows);
+export const actionBlock = (
+  action: MissedAction,
+  rows: readonly MissedRow[],
+  rights: Rights,
+  kind: MissedKind,
+): string | null => rightsBlock(action, rights) ?? selectionBlock(action, rows, kind);
 
 // ── Wording ─────────────────────────────────────────────────────────────────
 
@@ -329,7 +621,7 @@ export function mergeGenerate(a: MissedGenerateResult, b: MissedGenerateResult):
   return { generated: [...a.generated, ...b.generated], skipped: [...a.skipped, ...b.skipped] };
 }
 
-/** The toast after a Generate run (all batches). */
+/** The toast after a Generate run (all batches): "27 moved to Generated". */
 export function generateWording(
   result: MissedGenerateResult,
   requested: number,
@@ -350,22 +642,39 @@ export function generateWording(
     };
   }
   return {
-    title: `${employeeCount(made)} generated for ${period}`,
-    description:
-      parts.length > 0 ? parts.join(". ") : "Check the figures, then Clear them. Done adds them to the payroll.",
+    title: `${made} moved to Generated`,
+    description: parts.length > 0 ? parts.join(". ") : `${period}: check the figures, then Confirm them.`,
     variant: failed ? "destructive" : "default",
   };
 }
 
-const DONE_TEXT: Record<MissedStatusAction, (period: string) => string> = {
-  clear: () => "cleared",
-  unclear: () => "put back to Generated",
-  discard: () => "removed",
-  done: (period) => `added to the ${period} payroll (Done)`,
-  paid: () => "marked paid",
+/** Where each step sends a record (the toast's title after it). */
+const MOVED_TO: Record<MissedKind, Record<MissedStatusAction, string>> = {
+  staff: {
+    clear: "moved to Confirmed",
+    unclear: "moved back to Generated",
+    discard: "removed from Missed Payroll (back on their Staff Payroll page)",
+    done: "moved to Finalized",
+    paid: "moved to Paid",
+  },
+  production: {
+    clear: "moved to Confirmed",
+    unclear: "moved back to Generated",
+    discard: "moved back to Pending (figures removed)",
+    done: "moved to Finalized",
+    paid: "moved to Paid",
+  },
 };
 
-/** The toast after a status change (all batches): how many changed, how many were refused, whether it stopped early. */
+const NOTHING: Record<MissedStatusAction, string> = {
+  clear: "Nothing confirmed",
+  unclear: "Nothing put back to Generated",
+  discard: "Nothing removed",
+  done: "Nothing finalized",
+  paid: "Nothing marked paid",
+};
+
+/** The toast after a status change (all batches): "2 moved to Confirmed", how many were refused, whether it stopped. */
 export function statusWording(
   action: MissedStatusAction,
   changed: number,
@@ -373,6 +682,7 @@ export function statusWording(
   period: string,
   failed: string | null,
   notified = 0,
+  kind: MissedKind = "staff",
 ): Wording {
   const parts: string[] = [];
   if (refused > 0) parts.push(`${refused} not changed (see the list on the page)`);
@@ -380,15 +690,12 @@ export function statusWording(
   if (action === "paid" && notified > 0) {
     parts.push(`${notified} salary-paid notification${notified === 1 ? "" : "s"} on the way`);
   }
+  if (action === "done" && changed > 0 && kind === "staff") parts.push(`Paid separately from the ${period} payroll`);
   if (changed === 0) {
-    return {
-      title: `Nothing ${DONE_TEXT[action](period)}`,
-      description: parts.join(". ") || undefined,
-      variant: "destructive",
-    };
+    return { title: NOTHING[action], description: parts.join(". ") || undefined, variant: "destructive" };
   }
   return {
-    title: `${employeeCount(changed)} ${DONE_TEXT[action](period)}`,
+    title: `${changed} ${MOVED_TO[kind][action]}`,
     description: parts.join(". ") || undefined,
     variant: failed ? "destructive" : "default",
   };
@@ -403,14 +710,14 @@ export type ResultReport = {
   notRun: number;
 };
 
-/** "3 employees not generated" / "2 employees not cleared". */
+/** "3 employees could not be worked out" / "2 employees not confirmed". */
 export function reportTitle(action: MissedAction, count: number): string {
   const what: Record<MissedAction, string> = {
     generate: "could not be worked out",
-    clear: "not cleared",
+    clear: "not confirmed",
     unclear: "not put back to Generated",
     discard: "not removed",
-    done: "not added to the payroll",
+    done: "not finalized",
     paid: "not marked paid",
   };
   return `${employeeCount(count)} ${what[action]}`;
@@ -435,7 +742,7 @@ export function fileLabel(request: MissedFileRequest, count: number): string {
   return `Making the bank file (${employeeCount(count)})`;
 }
 
-/** The bank check grouped by reason: "Not Done yet ... (2)", "No IFSC code (1)". */
+/** The bank check grouped by reason: "Not finalized yet ... (2)", "No IFSC code (1)". */
 export function leftOutByReason(check: MissedBankCheck): { reason: string; count: number }[] {
   const counts = new Map<string, number>();
   for (const row of check.leftOut) counts.set(row.reason, (counts.get(row.reason) ?? 0) + 1);
@@ -487,51 +794,83 @@ export function payrollLink(row: Pick<MissedRow, "payroll" | "payCycle">, kind: 
   return null;
 }
 
-// ── The page's figures ──────────────────────────────────────────────────────
+// ── Empty lists ─────────────────────────────────────────────────────────────
 
-export type EmptyInfo = { title: string; hint: string; action: "clear" | "previous" | null };
+export type EmptyInfo = { title: string; hint: string; action: "clear" | "previous" | "staff-payroll" | null };
 
-/** Why the list is empty, and the way out. */
-export function emptyInfo(
-  view: MissedView,
+const NEXT_HINT: Record<Exclude<Stage, "pending">, (period: string) => { title: string; hint: string }> = {
+  generated: (period) => ({
+    title: `Nothing generated for ${period} yet.`,
+    hint: "Generate people in Pending: they move here, ready to be checked and confirmed.",
+  }),
+  confirmed: (period) => ({
+    title: `Nothing confirmed for ${period} yet.`,
+    hint: "Confirm the figures in Generated: they move here, ready to be finalized.",
+  }),
+  finalized: (period) => ({
+    title: `Nothing finalized for ${period} yet.`,
+    hint: "Finalize confirmed salaries in Confirmed: they move here, ready for the bank file and Mark as paid.",
+  }),
+  paid: (period) => ({
+    title: `Nobody paid yet for ${period}.`,
+    hint: "Mark finalized salaries as paid in Finalized: they move here.",
+  }),
+};
+
+/**
+ * Why a stage tab is empty, and the way out: the filters hide them (Clear filters); staff with nobody moved at all (the way
+ * to the Staff Payroll pages); production with nobody missed at all (the previous month); else the step that fills it.
+ */
+export function stageEmptyInfo(
+  kind: MissedKind,
+  stage: Stage,
   filtered: boolean,
   total: number,
   period: string,
-  kind: MissedKind,
+  view: MissedView = "missed",
 ): EmptyInfo {
   if (filtered) {
     return {
-      title: "No employee matches these filters",
-      hint: "Clear the filters, or try another name or employee code.",
+      title: "Nobody matches these filters",
+      hint: "Clear the filters, or try another name, code or page.",
       action: "clear",
     };
   }
   if (total === 0) {
-    return {
-      title: `Nobody was missed in ${period}`,
-      hint: `The ${MAIN_PAYROLL[kind]} paid everyone it should for ${period}, as far as this list can see.`,
-      action: "previous",
-    };
+    return kind === "staff"
+      ? {
+          title: `Nobody was moved here for ${period}.`,
+          hint: "Move people from Staff Payroll → Hold / New Joiners / Skipped / Not Included once the month is finalized.",
+          action: "staff-payroll",
+        }
+      : {
+          title: `Nobody was missed in ${period}`,
+          hint: `The ${MAIN_PAYROLL[kind]} paid everyone it should for ${period}, as far as this list can see.`,
+          action: "previous",
+        };
   }
-  const text: Record<MissedView, { title: string; hint: string }> = {
-    missed: {
-      title: `No active employee is waiting in ${period}`,
-      hint: "Look at the other views: Inactive, Not cleared and Processed.",
-    },
-    inactive: {
-      title: `No inactive employee to pay for ${period}`,
-      hint: "Inactive employees appear here when they worked in the month or have a payroll of it.",
-    },
-    not_cleared: {
-      title: "Nothing to check",
-      hint: `Everyone in the ${period} payroll is marked Cleared.`,
-    },
-    processed: {
-      title: "Nothing generated here yet",
-      hint: "Tick employees in Missed or Inactive and press Generate.",
-    },
-  };
-  return { ...text[view], action: null };
+  if (stage === "pending") {
+    if (kind === "staff") {
+      return {
+        title: `Nobody is waiting to generate for ${period}.`,
+        hint: "Everyone moved here has been generated: see Generated. Move more people from the Staff Payroll pages.",
+        action: "staff-payroll",
+      };
+    }
+    const byView: Record<MissedView, { title: string; hint: string }> = {
+      missed: {
+        title: `No active worker is waiting in ${period}`,
+        hint: "Look at Inactive and Not cleared, or the next stages.",
+      },
+      inactive: {
+        title: `No inactive worker to pay for ${period}`,
+        hint: "Inactive workers appear here when they worked in the month or have a payroll of it.",
+      },
+      not_cleared: { title: "Nothing to check", hint: `Everyone in the ${period} payroll is marked Cleared.` },
+    };
+    return { ...byView[view], action: null };
+  }
+  return { ...NEXT_HINT[stage](period), action: null };
 }
 
 // ── Errors ──────────────────────────────────────────────────────────────────
@@ -576,15 +915,17 @@ export function monthWeeks<T extends { date: string }>(days: readonly T[]): (T |
 export const dayOfMonth = (iso: string): string => String(Number(iso.slice(8, 10)) || "");
 
 /** What the attendance sheet says about pressing Generate again after an approved change, by the entry's status. */
-export function regenerateNote(status: MissedStatus | null): string {
+export function regenerateNote(status: MissedStatus | null, kind: MissedKind = "staff"): string {
   switch (status) {
     case "generated":
       return "Once the change is approved, press Generate again for this employee: the figures are worked out from the attendance as it then stands.";
     case "cleared":
-      return "The figures are Cleared: to take an approved change in, press Undo clear first, then Generate again.";
+      return "The figures are Confirmed: to take an approved change in, press Undo confirm first, then Generate again.";
     case "done":
     case "paid":
-      return `The figures are ${STATUS_LABEL[status]} and in the month's payroll: an attendance change no longer changes them here.`;
+      return kind === "staff"
+        ? `The figures are ${STATUS_LABEL[status]} and paid separately: an attendance change no longer changes them here.`
+        : `The figures are ${STATUS_LABEL[status]} and in the month's payroll: an attendance change no longer changes them here.`;
     default:
       return "Generate works the pay out from the attendance as it stands then: send any change first and wait for the approval.";
   }

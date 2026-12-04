@@ -22,6 +22,14 @@ The period workflow (owner 2026-11-16, production_period_workflow.py): a period 
 (from the day after its last day: a night shift of the last day is not complete before that); a worker who joined during
 the period, or moved here from another cycle, is parked in its New Joiners until HR adds them; Payroll Done locks the
 period for good (no generate, regenerate, adjust or Cleared on it); Mark as Paid records the day it was paid.
+
+The schedule (owner 2026-12-03, production_schedule.py): the periods follow each cycle's dated rule history, so a rule
+changed after a period was finalized starts the day after the last finalized day. Generate with no period, a period picked
+by hand and the automatic run (payroll_auto_generation.py) share production_schedule.pick_period(): a pick that would leave
+unpaid days after the frontier is refused with those days unless `allowGap`. The cycle's DRAFT payslips after the frontier
+that share days with the period (an earlier rule's periods) are replaced without the replaceDrafts tick; a draft of another
+cycle still needs it. Periods generated or finalized under an earlier rule stay listed (flagged `offSchedule`) and every
+read endpoint accepts them.
 """
 
 from datetime import date
@@ -55,10 +63,10 @@ from .production_coverage import (
     plans_for_employees,
     spans_for_employees,
 )
+from . import production_schedule as schedule
 from .production_cycles import CYCLE_DAYS, CYCLE_LABELS, CYCLES, cycle_config, normalize_cycle
 from .production_period import (
     InvalidPeriodConfig,
-    is_cycle_period,
     next_cycle_period,
     period_ended,
     recent_cycle_periods,
@@ -79,23 +87,34 @@ def _cycle_of(data) -> str:
     return cycle
 
 
-def _period_of(data, ps, cycle: str, branch_id: int | None = None) -> tuple[date, date, bool]:
-    """(period_start, period_end, was_explicit). An explicit period must be exactly one of the cycle's periods."""
+def _requested(data) -> tuple[date, date] | None:
+    """The period a request names (periodStart + periodEnd), or None. Raises ValueError for half of one or a bad date."""
     start_raw, end_raw = data.get("periodStart"), data.get("periodEnd")
-    if start_raw or end_raw:
-        if not start_raw or not end_raw:
-            raise ValueError("periodStart and periodEnd must both be provided together")
-        start, end = date.fromisoformat(start_raw), date.fromisoformat(end_raw)
-        if not is_cycle_period(start, end, ps, cycle):
-            label = CYCLE_LABELS[cycle]
-            found_start, found_end = resolve_cycle_period(start, ps, cycle)
-            raise ValueError(
-                f"{start.isoformat()} to {end.isoformat()} is not a {label} period under the current settings. "
-                f"The {label} period containing {start.isoformat()} is {found_start.isoformat()} to {found_end.isoformat()}."
-            )
+    if not start_raw and not end_raw:
+        return None
+    if not start_raw or not end_raw:
+        raise ValueError("periodStart and periodEnd must both be provided together")
+    return date.fromisoformat(start_raw), date.fromisoformat(end_raw)
+
+
+def _period_of(
+    data, ps, cycle: str, branch_id: int | None = None, *, known_ok: bool = False
+) -> tuple[date, date, bool]:
+    """(period_start, period_end, was_explicit). An explicit period must be exactly one of the cycle's periods (its
+    schedule, production_schedule.py); with `known_ok` (read-only endpoints) a period already generated or finalized on
+    the cycle under an earlier rule is accepted too, so it stays reachable after the rule changed. Without one: the next
+    due period."""
+    requested = _requested(data)
+    if requested is None:
+        start, end = next_cycle_period(ps, cycle, branch_id=branch_id)
+        return start, end, False
+    start, end = requested
+    sched = schedule.schedule_of(ps, cycle)
+    if sched.is_period(start, end):
         return start, end, True
-    start, end = next_cycle_period(ps, cycle, branch_id=branch_id)
-    return start, end, False
+    if known_ok and schedule.is_known_period(cycle, start, end):
+        return start, end, True
+    raise ValueError(schedule.not_a_period_message(sched, start, end))
 
 
 def _ids_of(raw) -> list[int] | None:
@@ -182,10 +201,26 @@ def _classify(
     return "run", None
 
 
-def _plan(employees, start: date, end: date, regenerate: bool, cycle: str, replace_drafts: bool = False):
+def _replace_for(plan, replace_drafts: bool, rule: "schedule.ReplaceRule") -> bool:
+    """Replace this worker's drafts in the way: when asked to, or when they are all THIS cycle's drafts of an earlier
+    period rule after the frontier (drafts are always regenerable, owner 2026-12-03; production_schedule.ReplaceRule)."""
+    return replace_drafts or rule.auto(plan)
+
+
+def _plan(
+    employees,
+    start: date,
+    end: date,
+    regenerate: bool,
+    cycle: str,
+    replace_drafts: bool = False,
+    rule: "schedule.ReplaceRule | None" = None,
+):
     """Sorts a roster into (to_run, already_generated, blocked) for one period. `to_run` holds (employee, plan) pairs:
     the plan says which days to pay (production_coverage.py) and which draft payslips of other periods it replaces.
-    Three queries for the whole roster."""
+    Three queries for the whole roster (and one for the cycle's frontier)."""
+    if rule is None:
+        rule = schedule.replace_rule(cycle)
     ids = [e.id for e in employees]
     has_payroll, paid = set(), set()
     for emp_id, payment in Payroll.objects.filter(employee_id__in=ids, period_start=start, period_end=end).values_list(
@@ -198,7 +233,9 @@ def _plan(employees, start: date, end: date, regenerate: bool, cycle: str, repla
     to_run, existing, blocked = [], [], []
     for emp in employees:
         plan = plan_period(spans[emp.id], start, end, cycle)
-        verdict, why = _classify(plan, emp.id in has_payroll, regenerate, emp.id in paid, replace_drafts)
+        verdict, why = _classify(
+            plan, emp.id in has_payroll, regenerate, emp.id in paid, _replace_for(plan, replace_drafts, rule)
+        )
         if verdict == "run":
             to_run.append((emp, plan))
         elif verdict == "existing":
@@ -348,10 +385,8 @@ def production_next_period(request: Request) -> Response:
 
 
 def _periods_between(ps, cycle: str, span_from, span_to) -> list[tuple[date, date]]:
-    """Every period of the cycle that touches [from, to], newest first. Raises ValueError for unreadable or too wide
-    dates."""
-    from datetime import timedelta
-
+    """Every period of the cycle that touches [from, to], newest first (the schedule's real periods, so a changeover
+    period of another length is one of them). Raises ValueError for unreadable or too wide dates."""
     if not span_from or not span_to:
         raise ValueError("from and to must both be given (YYYY-MM-DD)")
     first, last = date.fromisoformat(str(span_from)[:10]), date.fromisoformat(str(span_to)[:10])
@@ -359,12 +394,17 @@ def _periods_between(ps, cycle: str, span_from, span_to) -> list[tuple[date, dat
         raise ValueError("to cannot be before from")
     if (last - first).days > 400:
         raise ValueError("from and to can be at most 400 days apart")
-    out = []
-    period = resolve_cycle_period(first, ps, cycle)
-    while period[0] <= last:
-        out.append(period)
-        period = resolve_cycle_period(period[1] + timedelta(days=1), ps, cycle)
-    return sorted(out, reverse=True)
+    return sorted(schedule.schedule_of(ps, cycle).between(first, last), reverse=True)
+
+
+def _with_known(cycle: str, periods: list[tuple[date, date]]) -> tuple[list[tuple[date, date]], set]:
+    """The list plus the periods generated or finalized on the cycle under an EARLIER rule inside its dates (so an old
+    finalized week stays reachable, e.g. for Mark as Paid), newest first; and which of them are off the schedule."""
+    if not periods:
+        return periods, set()
+    first, last = min(p[0] for p in periods), max(p[1] for p in periods)
+    off = schedule.known_periods(cycle, first, last) - set(periods)
+    return sorted({*periods, *off}, reverse=True), off
 
 
 @api_view(["GET"])
@@ -392,9 +432,10 @@ def production_periods(request: Request) -> Response:
             held = resolve_cycle_period(date.fromisoformat(around), ps, cycle)
             if held not in periods:
                 periods = sorted([*periods, held], reverse=True)
+        periods, off_schedule = _with_known(cycle, periods)
     except (ValueError, InvalidPeriodConfig) as exc:
         return _error(str(exc))
-    first, last = periods[-1][0], periods[0][1]
+    first, last = min(p[0] for p in periods), max(p[1] for p in periods)
     rows = (
         _cycle_payrolls(request, cycle, include_parked=True)
         .filter(period_start__gte=first, period_end__lte=last)
@@ -422,6 +463,11 @@ def production_periods(request: Request) -> Response:
                 "state": state["state"],
                 "stateLabel": workflow.STATE_LABELS[state["state"]],
                 "parked": state["parked"],
+                # the period's own length (a changeover period after a rule change is longer than the cycle)
+                "days": (end - start).days + 1,
+                # generated or finalized under an earlier period rule: not a period of today's schedule any more, still
+                # reachable (Mark as Paid of an old finalized week, its records)
+                "offSchedule": (start, end) in off_schedule,
             }
         )
     return Response(
@@ -438,7 +484,7 @@ def production_period_status(request: Request) -> Response:
     ps = settings_for(request)
     try:
         cycle = _cycle_of(request.query_params)
-        start, end, _explicit = _period_of(request.query_params, ps, cycle, get_branch_scope(request))
+        start, end, _explicit = _period_of(request.query_params, ps, cycle, get_branch_scope(request), known_ok=True)
     except (ValueError, InvalidPeriodConfig) as exc:
         return _error(str(exc))
 
@@ -486,7 +532,8 @@ def production_period_status(request: Request) -> Response:
         else:
             counts["ready"] += 1
         move = moved.get(emp.id)
-        joined = workflow.joined_in(emp, start, end)
+        # a new joiner of THIS row: joined on a day it pays (not merely inside the period's label, 2026-12-03)
+        joined = schedule.joined_within(emp, payroll_days(payroll) if payroll is not None else plan.paid_ranges)
         counts["movedIn"] += 1 if move else 0
         counts["newJoiners"] += 1 if joined else 0
         # draft payslips of other periods in the way: never a block (FINAL coverage only blocks), replaced on request
@@ -525,7 +572,9 @@ def production_period_status(request: Request) -> Response:
             "periodEnd": end.isoformat(),
             "periodEnded": period_ended(end),
             "locked": close is not None,
-            "state": workflow.state_of(close, len(existing)),
+            # (2026-12-03) Confirm sits between Generated and Payroll Done
+            "confirmed": workflow.is_confirmed(cycle, start, end),
+            "state": workflow.state_of(close, len(existing), workflow.is_confirmed(cycle, start, end)),
             "counts": counts,
             "employees": employees,
         }
@@ -562,24 +611,31 @@ def production_skip_check(request: Request) -> Response:
     ps = settings_for(request)
     try:
         cycle = _cycle_of(request.query_params)
-        start, end, _explicit = _period_of(request.query_params, ps, cycle, get_branch_scope(request))
+        start, end, _explicit = _period_of(request.query_params, ps, cycle, get_branch_scope(request), known_ok=True)
         ids = _ids_of(request.query_params.get("employeeIds"))
     except (ValueError, InvalidPeriodConfig) as exc:
         return _error(str(exc))
     regenerate = _flag(request.query_params.get("regenerate"))
     replace = _flag(request.query_params.get("replaceDrafts"))
-    if workflow.is_locked(cycle, start, end):
-        return _error(workflow.locked_message(cycle, start, end), 409)
+    if workflow.is_frozen(cycle, start, end):
+        return _error(workflow.frozen_message(cycle, start, end), 409)
 
     employees, outside = _select(request, cycle, ids)
-    to_run, already, skipped = _plan(employees, start, end, regenerate, cycle, replace)
+    rule = schedule.replace_rule(cycle)
+    to_run, already, skipped = _plan(employees, start, end, regenerate, cycle, replace, rule)
     skipped = outside + skipped
     prod_config = ProductionShiftConfig.get()  # one config object for the whole loop: the shift rules load once
     for emp, plan in to_run:
         try:
             with transaction.atomic():
                 _generate_production_payroll(
-                    emp, start, end, pay_cycle=cycle, prod_config=prod_config, pay_ranges=plan, replace_drafts=replace
+                    emp,
+                    start,
+                    end,
+                    pay_cycle=cycle,
+                    prod_config=prod_config,
+                    pay_ranges=plan,
+                    replace_drafts=_replace_for(plan, replace, rule),
                 )
                 raise _DryRunAbort()
         except _DryRunAbort:
@@ -639,29 +695,130 @@ def _arrivals(employees, cycle: str, start: date, end: date, plans: dict, existi
         if emp.id in moved:
             moved_in.append({**_who(emp), "move": moved[emp.id], "coverage": plan.json() if plan is not None else None})
             continue
-        joined = workflow.joined_in(emp, start, end)
+        row = (existing or {}).get(emp.id)
+        days = payroll_days(row) if row is not None else (plan.paid_ranges if plan is not None else [(start, end)])
+        joined = schedule.joined_within(emp, days)
         if joined is not None:
             joiners.append({**_who(emp), "joinedOn": joined.isoformat()})
     return {"movedIn": moved_in, "newJoiners": joiners}
 
 
+def payroll_days(payroll: Payroll) -> list[tuple[date, date]]:
+    """The days a stored production payroll pays (its paid_ranges, or its whole period)."""
+    return schedule.paid_days_of(payroll)
+
+
 # ── generate ───────────────────────────────────────────────────────────────────
+
+
+def run_cycle_period(
+    cycle: str,
+    start: date,
+    end: date,
+    employees,
+    *,
+    regenerate: bool,
+    replace: bool,
+    progress: bool = False,
+) -> dict:
+    """Work one period of a cycle out for `employees` (the CALLER holds the payroll run slot and checked the period):
+    the generate endpoint and the automatic run (payroll_auto_generation.py) share it, so both follow the same rules.
+    Returns {generated: [payroll json], already: [employee], skipped: [{..., reason}], partial, replaced, to_run}."""
+    from . import payroll_progress
+    from .production_drafts import left_unpaid
+
+    rule = schedule.replace_rule(cycle)
+    to_run, already, blocked = _plan(employees, start, end, regenerate, cycle, replace, rule)
+    generated, skipped, partial, replaced_rows = [], list(blocked), [], []
+    if progress:
+        payroll_progress.start(len(to_run))
+    prod_config = ProductionShiftConfig.get()  # one config object for the whole loop: the shift rules load once
+    for emp, plan in to_run:
+        emp_name = _name(emp)
+        before = len(generated)
+        try:
+            # one worker at a time, all or nothing: a draft is deleted only together with its replacement
+            with transaction.atomic():
+                result = _generate_production_payroll(
+                    emp,
+                    start,
+                    end,
+                    pay_cycle=cycle,
+                    prod_config=prod_config,
+                    pay_ranges=plan,
+                    replace_drafts=_replace_for(plan, replace, rule),
+                )
+            generated.append(_payroll_json(result["payroll"], emp_name))
+            if not plan.is_plain:
+                partial.append({**_who(emp), "coverage": plan.json()})
+            if result["replaced"]["rows"]:
+                waiting = left_unpaid(emp.id, result["replaced"]["days"], (start, end))
+                replaced_rows.append(
+                    {
+                        **_who(emp),
+                        "drafts": result["replaced"]["rows"],
+                        # days of the replaced drafts outside this period that no payroll pays now: they wait for
+                        # their own period to be generated
+                        "waiting": [{"from": a.isoformat(), "to": b.isoformat()} for a, b in waiting],
+                        "waitingText": fmt_ranges(waiting) if waiting else None,
+                        # their Excess / Detection entries, carried to this period (2026-12-03)
+                        "excessMoved": result["replaced"].get("excessMoved") or [],
+                    }
+                )
+        except PayrollSkip as exc:
+            skipped.append(
+                {"employeeId": emp.id, "employeeCode": emp.employee_code, "name": emp_name, "reason": str(exc)}
+            )
+        except Exception as exc:
+            skipped.append(
+                {"employeeId": emp.id, "employeeCode": emp.employee_code, "name": emp_name, "reason": str(exc)}
+            )
+        if progress:
+            payroll_progress.step(emp_name, len(generated) > before)
+    if progress:
+        payroll_progress.finish()
+    return {
+        "generated": generated,
+        "already": already,
+        "skipped": skipped,
+        "partial": partial,
+        "replaced": replaced_rows,
+        "to_run": to_run,
+    }
+
+
+def replaced_log_values(replaced_rows) -> dict:
+    return {
+        "replacedDrafts": [
+            {
+                "employeeCode": r["employeeCode"],
+                "drafts": r["drafts"],
+                "waiting": r["waiting"],
+                "excessMoved": r.get("excessMoved") or [],
+            }
+            for r in replaced_rows
+        ]
+    }
 
 
 @api_view(["POST"])
 @require_hr
 def production_generate_payroll(request: Request) -> Response:
     """POST /api/payroll/production/generate
-    Body: { cycle, periodStart?, periodEnd?, employeeIds?, regenerate? }
+    Body: { cycle, periodStart?, periodEnd?, employeeIds?, regenerate?, replaceDrafts?, allowGap? }
 
     cycle         weekly | biweekly | monthly -required; only that cycle's assigned employees are ever paid.
-    periodStart/End  one of the cycle's own periods; omit both for the next due one. It must have ENDED: a period can be
-                  generated from the day after its last day (a night shift of the last day is not complete before that).
-                  A period finalized with Payroll Done is locked: 409.
+    periodStart/End  one of the cycle's own periods (its schedule); omit both for the next due one. It must have ENDED: a
+                  period can be generated from the day after its last day (a night shift of the last day is not complete
+                  before that). A period finalized with Payroll Done is locked: 409.
+    allowGap      a period picked after the next due one that would leave days after the last finalized day unpaid is
+                  refused (409, `code` "gap", `gapDays`, `generateFirst`) unless this is true (2026-12-03).
     employeeIds   generate only for these (they must be on the cycle's roster); omit for the whole roster.
     regenerate    recompute the payslip the employee already has for the period ("Generate again"); one marked Cleared
                   stays Cleared, one marked Paid is never recomputed. Without it an employee who already has payroll for
                   the period is left alone.
+    replaceDrafts replace draft payslips of ANOTHER cycle that share the period's days (the worker moved). This cycle's
+                  own drafts after the last finalized day (an earlier rule's periods) are replaced without it (2026-12-03).
 
     Each employee is paid only the days no other payroll paid (production_coverage.py); `partialDetails` lists who was
     paid for part of the period or got catch-up days, and someone with nothing left to pay is skipped with the reason.
@@ -669,10 +826,21 @@ def production_generate_payroll(request: Request) -> Response:
     ps = settings_for(request)
     try:
         cycle = _cycle_of(request.data)
-        start, end, _explicit = _period_of(request.data, ps, cycle, get_branch_scope(request))
+        requested = _requested(request.data)
         ids = _ids_of(request.data.get("employeeIds"))
+        pick = schedule.pick_period(
+            ps,
+            cycle,
+            requested,
+            allow_gap=_flag(request.data.get("allowGap")),
+            today=ist_today(),
+            branch_id=get_branch_scope(request),
+        )
     except (ValueError, InvalidPeriodConfig) as exc:
         return _error(str(exc))
+    except schedule.ScheduleRefused as exc:
+        return Response({"error": str(exc), **exc.details}, status=exc.status)
+    start, end = pick.period
     regenerate = _flag(request.data.get("regenerate"))
     replace = _flag(request.data.get("replaceDrafts"))
     label = CYCLE_LABELS[cycle]
@@ -682,68 +850,26 @@ def production_generate_payroll(request: Request) -> Response:
             f"Period {start.isoformat()} to {end.isoformat()} has not ended yet: it can be generated from "
             f"{fmt_day(workflow.end_plus_one(end))}, once every shift of its last day is complete."
         )
-    if workflow.is_locked(cycle, start, end):
-        return _error(workflow.locked_message(cycle, start, end), 409)
+    if workflow.is_frozen(cycle, start, end):
+        return _error(workflow.frozen_message(cycle, start, end), 409)
 
     employees, outside = _select(request, cycle, ids)
-    to_run, already, blocked = _plan(employees, start, end, regenerate, cycle, replace)
 
     from . import payroll_progress
 
-    generated, skipped, partial, replaced_rows = [], list(outside) + blocked, [], []
     if not payroll_progress.try_begin_run():
         return _error("A payroll run is already in progress. Wait for it to finish, then try again.", 409)
     # Payroll Done also takes the run slot, so a period can never be locked half way through a run: checked again here.
-    if workflow.is_locked(cycle, start, end):
+    if workflow.is_frozen(cycle, start, end):
         payroll_progress.end_run()
-        return _error(workflow.locked_message(cycle, start, end), 409)
+        return _error(workflow.frozen_message(cycle, start, end), 409)
     try:
-        payroll_progress.start(len(to_run))
-        prod_config = ProductionShiftConfig.get()  # one config object for the whole loop: the shift rules load once
-        for emp, plan in to_run:
-            emp_name = _name(emp)
-            before = len(generated)
-            try:
-                # one worker at a time, all or nothing: a draft is deleted only together with its replacement
-                with transaction.atomic():
-                    result = _generate_production_payroll(
-                        emp,
-                        start,
-                        end,
-                        pay_cycle=cycle,
-                        prod_config=prod_config,
-                        pay_ranges=plan,
-                        replace_drafts=replace,
-                    )
-                generated.append(_payroll_json(result["payroll"], emp_name))
-                if not plan.is_plain:
-                    partial.append({**_who(emp), "coverage": plan.json()})
-                if result["replaced"]["rows"]:
-                    from .production_drafts import left_unpaid
-
-                    waiting = left_unpaid(emp.id, result["replaced"]["days"], (start, end))
-                    replaced_rows.append(
-                        {
-                            **_who(emp),
-                            "drafts": result["replaced"]["rows"],
-                            # days of the replaced drafts outside this period that no payroll pays now: they wait for
-                            # their own period to be generated
-                            "waiting": [{"from": a.isoformat(), "to": b.isoformat()} for a, b in waiting],
-                            "waitingText": fmt_ranges(waiting) if waiting else None,
-                        }
-                    )
-            except PayrollSkip as exc:
-                skipped.append(
-                    {"employeeId": emp.id, "employeeCode": emp.employee_code, "name": emp_name, "reason": str(exc)}
-                )
-            except Exception as exc:
-                skipped.append(
-                    {"employeeId": emp.id, "employeeCode": emp.employee_code, "name": emp_name, "reason": str(exc)}
-                )
-            payroll_progress.step(emp_name, len(generated) > before)
-        payroll_progress.finish()
+        outcome = run_cycle_period(cycle, start, end, employees, regenerate=regenerate, replace=replace, progress=True)
     finally:
         payroll_progress.end_run()
+    generated, already = outcome["generated"], outcome["already"]
+    skipped = list(outside) + outcome["skipped"]
+    partial, replaced_rows, to_run = outcome["partial"], outcome["replaced"], outcome["to_run"]
 
     from .audit_utils import log_action as _log
 
@@ -752,9 +878,7 @@ def production_generate_payroll(request: Request) -> Response:
         count = sum(len(r["drafts"]) for r in replaced_rows)
         sample = ", ".join(f"{r['employeeCode']} ({len(r['drafts'])})" for r in replaced_rows[:8])
         more = f" and {len(replaced_rows) - 8} more" if len(replaced_rows) > 8 else ""
-        from .audit_utils import log_action as _log_replace
-
-        _log_replace(
+        _log(
             request,
             "delete",
             "payroll",
@@ -763,12 +887,7 @@ def production_generate_payroll(request: Request) -> Response:
                 f"generating {label} {start.isoformat()}–{end.isoformat()}: they shared days with this period and were "
                 "not finalized or paid"
             ),
-            old_values={
-                "replacedDrafts": [
-                    {"employeeCode": r["employeeCode"], "drafts": r["drafts"], "waiting": r["waiting"]}
-                    for r in replaced_rows
-                ]
-            },
+            old_values=replaced_log_values(replaced_rows),
         )
 
     made = {row["employeeId"] for row in generated}
@@ -780,13 +899,14 @@ def production_generate_payroll(request: Request) -> Response:
     )
     parked = sum(1 for row in generated if row.get("newJoinerParked"))
     scope = f"{len(employees)} {label} employee(s)" if ids is None else f"{len(ids)} selected {label} employee(s)"
+    gap_note = f"; days left unpaid on purpose: {fmt_ranges(pick.gap)}" if pick.gap else ""
     _log(
         request,
         "create",
         "payroll",
         description=(
             f"Generated {label} production payroll {start.isoformat()}–{end.isoformat()} for {scope} -"
-            f"{len(generated)} generated, {len(already)} already had payroll, {len(skipped)} skipped"
+            f"{len(generated)} generated, {len(already)} already had payroll, {len(skipped)} skipped{gap_note}"
         ),
     )
     return Response(
@@ -817,6 +937,8 @@ def production_generate_payroll(request: Request) -> Response:
             # period
             "replacedDetails": replaced_rows,
             "replaced": sum(len(r["drafts"]) for r in replaced_rows),
+            # days between the last finalized day and this period left unpaid on purpose (allowGap); [] otherwise
+            "gapDays": [{"from": a.isoformat(), "to": b.isoformat()} for a, b in pick.gap],
         },
         status=201,
     )

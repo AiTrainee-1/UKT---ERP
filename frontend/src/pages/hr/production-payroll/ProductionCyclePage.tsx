@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { AlertTriangle, Factory, Loader2, RefreshCw, Settings as SettingsIcon, Users } from "lucide-react";
-import { Link, useLocation } from "wouter";
+import { Link, useLocation, useSearch } from "wouter";
 import HrLayout from "@/components/HrLayout";
 import { EmptyNote, PayrollLoader } from "@/components/payroll/kit/parts";
 import { useIsRefreshingPayroll, useRefreshPayroll } from "@/components/payroll/kit/use-payroll-actions";
@@ -31,11 +31,11 @@ import {
   samePeriod,
   type ProductionTab,
 } from "./logic";
-import { PayrollTab } from "./PayrollTab";
+import { PayrollSubTabs, PayrollTab } from "./PayrollTab";
 import { PRODUCTION_PAGE_URL_DEFAULTS } from "./payroll-tab-logic";
 import { PayslipTab } from "./PayslipTab";
 import { periodStateOf } from "./period-workflow";
-import { PeriodStateChip } from "./PeriodStatusButton";
+import { PeriodStateChip } from "./PeriodStateChip";
 import { PeriodPicker } from "./PeriodPicker";
 
 // Each tab's own permission key (the same on every cycle page); a key with no setting follows "production_payroll".
@@ -63,6 +63,10 @@ const TAB_LABEL: Record<ProductionTab, string> = {
 export default function ProductionCyclePage({ cycle }: { cycle: PayCycle }) {
   const info = PAY_CYCLE_INFO[cycle];
   const [url, setUrl] = useUrlParams(PRODUCTION_PAGE_URL_DEFAULTS);
+  // The Payroll tab's sub-pages keep their own (prefixed) filters in the address: they read every key of it, not only the
+  // page's own defaults.
+  const search = useSearch();
+  const pageUrl = useMemo(() => ({ ...Object.fromEntries(new URLSearchParams(search)), ...url }), [search, url]);
   const { user } = useAuth();
   const [location] = useLocation();
   const level = useLevel();
@@ -103,6 +107,17 @@ export default function ProductionCyclePage({ cycle }: { cycle: PayCycle }) {
     if (!urlPeriod || around || wanted || !periods.data || periods.isFetching) return;
     if (!periods.data.periods.some((p) => samePeriod(p, urlPeriod))) setAround(urlPeriod.periodStart);
   }, [urlPeriod, around, wanted, periods.data, periods.isFetching]);
+
+  // ... and when even the list around its first day does not have it, it is no longer a period of this cycle (its dates
+  // were changed in Settings since, 2026-12-04): the page moves onto the period that now holds that day (else the one
+  // due next), so it never keeps asking the server about a period that does not exist any more.
+  useEffect(() => {
+    if (!urlPeriod || around !== urlPeriod.periodStart || wanted || !periods.data || periods.isFetching) return;
+    if (periods.data.periods.some((p) => samePeriod(p, urlPeriod))) return;
+    const day = urlPeriod.periodStart;
+    const holding = periods.data.periods.find((p) => p.periodStart <= day && day <= p.periodEnd);
+    setUrl({ period: holding ? periodParam(holding) : "" });
+  }, [urlPeriod, around, wanted, periods.data, periods.isFetching, setUrl]);
 
   const pickDate = (date: string) => {
     setAround(date);
@@ -157,7 +172,7 @@ export default function ProductionCyclePage({ cycle }: { cycle: PayCycle }) {
       />
     );
   } else if (tab === "payroll") {
-    body = <PayrollTab cycle={cycle} period={period} url={url} setUrl={setUrl} onPeriodChange={changePeriod} />;
+    body = <PayrollTab cycle={cycle} period={period} url={pageUrl} setUrl={setUrl} onPeriodChange={changePeriod} />;
   } else if (tab === "employees") {
     body = <EmployeesTab cycle={cycle} period={period} url={url} setUrl={setUrl} onPeriodChange={changePeriod} />;
   } else if (tab === "payslip") {
@@ -215,16 +230,22 @@ export default function ProductionCyclePage({ cycle }: { cycle: PayCycle }) {
 
         <UnassignedNotice unassigned={cycles.data?.unassigned ?? 0} />
 
-        <PillTabs
-          items={visibleTabs.map((t) => ({
-            value: t,
-            label: TAB_LABEL[t],
-            ...(t === "employees" && summary ? { count: summary.assigned } : {}),
-          }))}
-          value={tab}
-          onChange={changeTab}
-          baseColor="#d97706"
-        />
+        {/* the Payroll tab's own sub-pages sit directly under the page's tabs (owner 2026-12-03, as Staff Payroll's) */}
+        <div className="space-y-3">
+          <PillTabs
+            items={visibleTabs.map((t) => ({
+              value: t,
+              label: TAB_LABEL[t],
+              ...(t === "employees" && summary ? { count: summary.assigned } : {}),
+            }))}
+            value={tab}
+            onChange={changeTab}
+            baseColor="#d97706"
+          />
+          {tab === "payroll" && showPeriodBar && (
+            <PayrollSubTabs cycle={cycle} period={period} url={pageUrl} setUrl={setUrl} />
+          )}
+        </div>
 
         <Separator />
 

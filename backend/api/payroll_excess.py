@@ -46,6 +46,10 @@ MONTHS = [
 ]  # fmt: skip
 KIND_LABELS = {PayrollExcessEntry.KIND_EXCESS: "Excess", PayrollExcessEntry.KIND_DETECTION: "Detection"}
 STAFF, PRODUCTION = "staff", "production"
+# a production entry carried to another pay period of the worker (its draft payslip was replaced after the period rule was
+# changed, production_schedule.py, 2026-12-03): written by the system, the amount is unchanged
+ACTION_MOVED = "moved"
+MOVED_BY = "Production pay period change"
 
 
 class ExcessError(Exception):
@@ -134,15 +138,16 @@ class Scope:
         if self.is_production:
             from . import production_period_workflow as period_workflow
 
-            return period_workflow.is_locked(self.cycle, self.start, self.end)
-        return month_workflow.is_locked(self.month, self.year)
+            return period_workflow.is_frozen(self.cycle, self.start, self.end)  # confirmed or finalized (2026-12-03)
+        # a confirmed staff month is frozen too (2026-12-03): Undo confirm first
+        return month_workflow.is_frozen(self.month, self.year)
 
     def locked_message(self) -> str:
         if self.is_production:
             from . import production_period_workflow as period_workflow
 
-            return period_workflow.locked_message(self.cycle, self.start, self.end)
-        return month_workflow.locked_message(self.month, self.year)
+            return period_workflow.frozen_message(self.cycle, self.start, self.end)
+        return month_workflow.frozen_message(self.month, self.year)
 
 
 def month_end(month: int, year: int) -> date:
@@ -417,6 +422,56 @@ def remove_entries(entries, remark, actor, actor_name: str) -> dict:
         removed += 1
         updated += 1 if net else 0
     return {"removed": removed, "payrollUpdated": updated}
+
+
+def rekey_production_entries(emp_id: int, old: tuple[date, date], cycle: str | None, new: tuple[date, date], why: str):
+    """Carry the worker's ACTIVE Excess / Detection entries of the production period `old` to the period `new` of `cycle`
+    (owner 2026-12-03): the draft payslip of `old` was replaced (an earlier period rule's period, re-cut by the schedule),
+    so its entries go with the days to the period that now pays the worker; they are never lost silently. One history line
+    per entry ("moved", the amount unchanged, `why` as the remark). Returns what moved, for the caller's answer and log.
+    The CALLER is in a transaction and re-works the new period's payroll (the engine reads the entries)."""
+    if old == new:
+        return []
+    entries = list(
+        PayrollExcessEntry.objects.select_for_update().filter(
+            employee_id=emp_id, period_start=old[0], period_end=old[1], status=PayrollExcessEntry.STATUS_ACTIVE
+        )
+    )
+    moved = []
+    for entry in entries:
+        entry.pay_cycle, entry.period_start, entry.period_end = cycle, new[0], new[1]
+        entry.month, entry.year = new[1].month, new[1].year
+        entry.updated_by, entry.updated_by_name = None, MOVED_BY
+        entry.save(
+            update_fields=[
+                "pay_cycle", "period_start", "period_end", "month", "year", "updated_by", "updated_by_name", "updated_at"
+            ]
+        )  # fmt: skip
+        _history(entry, ACTION_MOVED, entry.amount, entry.amount, why[:REMARK_MAX], None, MOVED_BY, None)
+        moved.append(
+            {
+                "entryId": entry.pk,
+                "employeeId": emp_id,
+                "kind": entry.kind,
+                "amount": float(entry.amount),
+                "remark": entry.remark,
+                "fromPeriodStart": old[0].isoformat(),
+                "fromPeriodEnd": old[1].isoformat(),
+                "toPeriodStart": new[0].isoformat(),
+                "toPeriodEnd": new[1].isoformat(),
+            }
+        )
+    return moved
+
+
+def production_entries_of(emp_id: int, period: tuple[date, date]) -> list[dict]:
+    """The worker's active entries of one production period (what a removal leaves keyed to it)."""
+    return [
+        {"entryId": e.pk, "employeeId": emp_id, "kind": e.kind, "amount": float(e.amount), "remark": e.remark}
+        for e in PayrollExcessEntry.objects.filter(
+            employee_id=emp_id, period_start=period[0], period_end=period[1], status=PayrollExcessEntry.STATUS_ACTIVE
+        ).order_by("id")
+    ]
 
 
 # ───────────────────────────── JSON ─────────────────────────────

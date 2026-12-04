@@ -19,7 +19,7 @@ export type DetailsWorkflow = {
   /** A production payroll (2026-11-16): its pay period's lock, New Joiners and payment status (no Hold). */
   production?: boolean;
   onHold: boolean;
-  /** A new joiner not added to the payroll yet (added on Skipped Employees). */
+  /** A new joiner not added to the payroll yet (added on Payroll > New Joiners). */
   parked: boolean;
   releasedFrom: "hold" | "new_joiner" | null;
   paidAt: string | null;
@@ -73,6 +73,8 @@ export function useDetailsWorkflow(details: PayrollDetails, kind: PayrollKind): 
   let holdBlocked = "";
   if (!row || !status.data) holdBlocked = "Loading...";
   else if (locked) holdBlocked = `${status.data.label} is finalized (Payroll Done): holds can no longer be changed`;
+  else if (status.data.frozen)
+    holdBlocked = `${status.data.label} is confirmed: press Undo confirm on This Month before changing a hold`;
   else if (!canHold) holdBlocked = "Your login cannot change holds (it needs payroll edit rights)";
 
   const payrollId = details.payrollId;
@@ -82,8 +84,8 @@ export function useDetailsWorkflow(details: PayrollDetails, kind: PayrollKind): 
       toast({
         title: onHold ? `${name}'s salary is no longer on hold` : `${name}'s salary is on hold`,
         description: onHold
-          ? "Back in the payroll and the bank file."
-          : "Out of the bank file and the records; still on the Salary Statement as HOLD. Listed under Skipped Employees.",
+          ? "Back on This Month and in the bank file, from this month on."
+          : "Held until you press Unhold: off This Month, the statement and the bank file from this month on. Listed on the Hold page.",
       });
     } catch (err) {
       toast({

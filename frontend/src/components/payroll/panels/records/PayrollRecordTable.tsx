@@ -9,6 +9,7 @@ import { anyTds, hasTds, percentText, sumTds, tdsAmount, tdsRate } from "@/compo
 import { cn } from "@/lib/utils";
 import { summarizeRuns } from "../dashboard/dashboard-logic";
 import type { PayrollIssueSummary } from "../filters/filter-logic";
+import { HoldAction } from "./HoldAction";
 import {
   companyMonthText,
   cycleLabelOf,
@@ -36,6 +37,10 @@ type TableProps = {
   markingId?: number | null;
   /** A "Payment" column (Paid / Not paid, the period's Mark as Paid): production pages only. */
   showPayment?: boolean;
+  /** "Hold salary" on each row (Staff Payroll's This Month only): leave out to show none. */
+  onHold?: (run: PayrollRunItem) => void;
+  /** The row whose hold is being saved. */
+  holdingId?: number | null;
 };
 
 const ACCENT_LINK = { indigo: "text-indigo-700", amber: "text-amber-700" } as const;
@@ -93,19 +98,32 @@ export function PayrollRecordTable({
   onMarkPaid,
   markingId,
   showPayment = false,
+  onHold,
+  holdingId = null,
 }: TableProps) {
   const totals = summarizeRuns(allRows);
   const production = rows.some(isProductionRun);
   // The TDS column exists only while some row of the list has TDS (PF and ESI sit inside Deductions as they always did).
   const showTds = anyTds(allRows);
+  // The month / pay period is in the page header and the department in the pills above the table, so these two columns
+  // show only from 2xl and the table fits a 1280 px screen without a sideways scroll (staff 2026-12-03, production
+  // 2026-12-04: its list is always one cycle's one period, and it has the Payment column besides).
+  const wide = "hidden 2xl:table-cell";
   return (
     <div className="overflow-x-auto rounded-2xl border bg-white" data-testid="payroll-record-table">
-      <table className={cn("w-full min-w-[900px] text-sm", showTds && "min-w-[980px]")} aria-label="Payroll register">
+      <table
+        className={cn(
+          "w-full text-sm",
+          production ? "min-w-[760px] 2xl:min-w-[900px]" : "min-w-[720px] 2xl:min-w-[900px]",
+          showTds && (production ? "min-w-[840px] 2xl:min-w-[980px]" : "min-w-[800px] 2xl:min-w-[980px]"),
+        )}
+        aria-label="Payroll register"
+      >
         <thead className="bg-gray-50 text-left text-xs font-semibold uppercase tracking-wide text-gray-500">
           <tr>
             <th className="px-3 py-2.5">Employee</th>
-            <th className="px-3 py-2.5">Department</th>
-            <th className="px-3 py-2.5">{production ? "Cycle / period" : "Period"}</th>
+            <th className={cn("px-3 py-2.5", wide)}>Department</th>
+            <th className={cn("px-3 py-2.5", wide)}>{production ? "Cycle / period" : "Period"}</th>
             <th className="px-3 py-2.5">Attendance</th>
             <th className="px-3 py-2.5 text-right">Gross</th>
             {showTds && (
@@ -136,10 +154,10 @@ export function PayrollRecordTable({
                   <p className="font-semibold text-gray-900">{displayName(run)}</p>
                   <p className="font-mono text-xs text-muted-foreground">{run.employeeCode ?? `#${run.employeeId}`}</p>
                 </td>
-                <td className="px-3 py-2.5 align-middle text-gray-700">
+                <td className={cn("px-3 py-2.5 align-middle text-gray-700", wide)}>
                   {run.departmentName ?? <span className="text-gray-400">—</span>}
                 </td>
-                <td className="px-3 py-2.5 align-middle text-xs text-gray-700">
+                <td className={cn("px-3 py-2.5 align-middle text-xs text-gray-700", wide)}>
                   {cycle && <span className="mr-1.5 font-semibold text-orange-700">{cycle}</span>}
                   {periodText(run)}
                 </td>
@@ -231,6 +249,7 @@ export function PayrollRecordTable({
                         <BusyIcon busy={markingId === run.id} icon={CheckCircle2} size={12} /> Mark as Cleared
                       </Button>
                     )}
+                    {onHold && <HoldAction run={run} busy={holdingId === run.id} onHold={onHold} />}
                   </div>
                 </td>
               </tr>
@@ -239,9 +258,10 @@ export function PayrollRecordTable({
         </tbody>
         <tfoot className="border-t-2 bg-gray-50 text-sm font-bold">
           <tr data-testid="payroll-record-totals">
-            <td className="px-3 py-2.5" colSpan={4}>
-              Total of all {plural(totals.records, "record")}
-            </td>
+            <td className="px-3 py-2.5">Total of all {plural(totals.records, "record")}</td>
+            <td className={wide} />
+            <td className={wide} />
+            <td />
             <td className="px-3 py-2.5 text-right tabular-nums">{inr(totals.gross)}</td>
             {showTds && (
               <td className="px-3 py-2.5 text-right tabular-nums text-red-600" data-testid="payroll-record-totals-tds">

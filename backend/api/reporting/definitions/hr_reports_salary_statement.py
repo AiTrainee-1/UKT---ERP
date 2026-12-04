@@ -537,17 +537,22 @@ def _run(ctx) -> ReportResult:
         # active employees only (owner 2026-11-05): an inactive / deactivated employee is never on the statement
         .filter(employee__status="active")
     )
-    # owner 2026-11-10 (payroll_month_workflow.py; the Remarks come from statement_rows):
-    #   the month's statement (the default) = the main payroll + the held salaries (Remarks HOLD); never a new joiner
-    #   (parked, or released and paid on their own): they are counted in a note instead;
+    # owner 2026-11-10 / 2026-12-03 (payroll_month_workflow.py; the Remarks come from statement_rows):
+    #   the month's statement (the default) = This Month only: never a held salary, a new joiner not added, someone
+    #   released and paid on their own or a Missed Payroll row (2026-12-03: they are counted in notes instead);
     #   section=skipped (Payroll > Skipped Employees > Export) = ONLY the skipped employees that have a payroll: on hold
     #   (HOLD), new joiners not added (NEW JOINER) and those released and paid separately (PAID SEPARATELY dd-mm-yyyy).
     skipped = ctx.params.get("section") == SECTION_SKIPPED
+    left_out = {"held": 0, "parked": 0, "separate": 0}
     if skipped:
-        parked = 0
         qs = qs.filter(SKIPPED_Q)
     else:
-        parked = qs.exclude(ON_STATEMENT_Q).count()
+        out = qs.exclude(ON_STATEMENT_Q)
+        left_out = {
+            "held": out.filter(on_hold=True).count(),
+            "parked": out.filter(on_hold=False, new_joiner_parked=True).count(),
+            "separate": out.filter(on_hold=False, new_joiner_parked=False).count(),
+        }
         qs = qs.filter(ON_STATEMENT_Q)
     payment = ctx.params.get("paymentStatus")
     if payment:
@@ -603,11 +608,20 @@ def _run(ctx) -> ReportResult:
             "Deduction: the payroll was edited after it was generated (the saved net leaves overtime pay out)."
         )
     notes.extend(workflow_notes(payrolls))
-    if parked:
+    if left_out["held"]:
         notes.append(
-            f"{parked} new joiner(s) of this month are not listed: their payroll is worked out but kept aside until HR "
-            "adds them to the payroll (Payroll > Skipped Employees > Add to payroll); they are on the Skipped Employees "
-            "statement."
+            f"{left_out['held']} salary(ies) ON HOLD are not listed: a held salary stays out of the month's statement, "
+            "bank file and reports until HR presses Unhold (Payroll > Hold)."
+        )
+    if left_out["parked"]:
+        notes.append(
+            f"{left_out['parked']} new joiner(s) of this month are not listed: their payroll is worked out but kept "
+            "aside until HR adds them to the payroll (Payroll > New Joiners > Add to Payroll)."
+        )
+    if left_out["separate"]:
+        notes.append(
+            f"{left_out['separate']} salary(ies) paid separately (Missed Payroll, or released after the month was "
+            "finalized) are not listed: they are on the Missed Payroll page's own statement."
         )
     missing = _no_payroll_count(ctx, year, month)
     if missing:

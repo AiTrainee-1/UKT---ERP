@@ -312,6 +312,8 @@ test.describe("Phone width", () => {
     await openAs(page, adminToken, FEB);
     for (const query of [
       "",
+      "&view=hold",
+      "&view=new_joiners",
       "&view=skipped",
       "&view=rules",
       "&view=not_included",
@@ -324,7 +326,7 @@ test.describe("Phone width", () => {
       await expect(page.getByTestId("staff-payroll-page")).toBeVisible();
       await page.waitForTimeout(1500);
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-      expect(overflow, `page-level horizontal scroll at ${query || "records"}`).toBeLessThanOrEqual(1);
+      expect(overflow, `page-level horizontal scroll at ${query || "this month"}`).toBeLessThanOrEqual(1);
     }
   });
 });
@@ -345,7 +347,7 @@ test.describe("Who may see what", () => {
     await expect(card(page, "Asha Kumar")).toHaveCount(0);
     await page.getByTestId("view-skipped").click();
     await expect(page.getByText("Meena Nosalary")).toBeVisible();
-    await page.getByTestId("view-records").click();
+    await page.getByTestId("view-this_month").click();
     await expect(page.getByTestId("staff-export")).toBeEnabled();
 
     // the statement is still the Payroll tab's export

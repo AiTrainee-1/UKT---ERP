@@ -42,6 +42,10 @@ export type PayrollRecordListProps = {
   markingId?: number | null;
   /** Show the payment status (Paid / Not paid) of each row: production pages only (staff's look is unchanged). */
   showPayment?: boolean;
+  /** "Hold salary" on each row (Staff Payroll's This Month only, owner 2026-12-03): leave out to show none. */
+  onHold?: (run: PayrollRunItem) => void;
+  /** The row whose hold is being saved. */
+  holdingId?: number | null;
   /** Shown instead of the list when there are no rows (the page knows whether a filter or no payroll is the reason). */
   empty: ReactNode;
   /** Cards or Table. Leave out to let the list keep it (it starts on Cards); give it to keep it in the address. */
@@ -106,6 +110,8 @@ export function PayrollRecordList({
   onMarkPaid,
   markingId = null,
   showPayment = false,
+  onHold,
+  holdingId = null,
   empty,
   layout: layoutProp,
   onLayoutChange,
@@ -162,6 +168,8 @@ export function PayrollRecordList({
           onMarkPaid={onMarkPaid}
           markingId={markingId}
           showPayment={showPayment}
+          onHold={onHold}
+          holdingId={holdingId}
         />
       ) : (
         <div className="space-y-3" data-testid="payroll-record-cards">
@@ -183,6 +191,8 @@ export function PayrollRecordList({
                 onMarkPaid={onMarkPaid}
                 marking={markingId === run.id}
                 showPayment={showPayment}
+                onHold={onHold}
+                holding={holdingId === run.id}
               />
             );
           })}

@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { ArrowRight, CalendarCheck2, CalendarClock, CalendarDays, CircleAlert, Scale } from "lucide-react";
 import type { PayCycle } from "@/lib/api-client/custom-hooks";
+import type { SchedulePeriod } from "@/lib/api-client/custom-hooks/production-schedule";
 import { cn } from "@/lib/utils";
 import {
   addDays,
@@ -8,6 +9,9 @@ import {
   dayOfPeriodText,
   FACTOR_WORDS,
   formatDayLong,
+  forwardToWeekStart,
+  holds,
+  compareDays,
   formatPeriodLong,
   LENGTH_WORDS,
   nextCyclePeriod,
@@ -15,6 +19,7 @@ import {
   parseIsoDay,
   periodStrip,
   resolveCyclePeriod,
+  samePeriod,
   snapToWeekStart,
   weekRunsArrow,
   WEEK_START_NAME,
@@ -122,6 +127,39 @@ export function PeriodStrip({ items, testId }: { items: StripItem[]; testId?: st
   );
 }
 
+/** The server's answer for a cycle (production_schedule.py): the period holding today, the next one and those after it. */
+export type ServerCycleView = {
+  current: SchedulePeriod | null;
+  next: SchedulePeriod | null;
+  then: SchedulePeriod[];
+};
+
+const toPeriod = (p: SchedulePeriod | null | undefined): Period | null => {
+  const start = parseIsoDay(p?.periodStart);
+  const end = parseIsoDay(p?.periodEnd);
+  return start && end ? { start, end } : null;
+};
+
+/** The strip from the server's periods: the latest generated (when it is not the next one), the next and the ones after. */
+function serverStrip(server: ServerCycleView, lastGenerated: Period | null, today: Day): StripItem[] | null {
+  const next = toPeriod(server.next);
+  if (!next) return null;
+  const tagged = (period: Period, tags: StripItem["tags"]): StripItem => ({
+    period,
+    tags: holds(period, today) ? [...tags, "today"] : tags,
+  });
+  const nextIsGenerated = lastGenerated !== null && samePeriod(lastGenerated, next);
+  const items: StripItem[] = [];
+  if (lastGenerated && !nextIsGenerated) items.push(tagged(lastGenerated, ["generated"]));
+  items.push(tagged(next, nextIsGenerated ? ["generated", "next"] : ["next"]));
+  for (const p of server.then) {
+    const period = toPeriod(p);
+    if (period) items.push(tagged(period, []));
+  }
+  // in date order: the latest generated period can lie after the next one to generate (2026-12-04)
+  return items.sort((a, b) => compareDays(a.period.start, b.period.start));
+}
+
 /**
  * One pay cycle at a glance, from the values on screen: which weekday its weeks run from and to, how long a period is, the
  * first period start, the PF / ESI monthly estimate factor, the period holding today, the next period to generate and a
@@ -136,6 +174,8 @@ export function CycleAtAGlance({
   branchLogin = false,
   checking = false,
   open = null,
+  server = null,
+  anchorForward = false,
 }: {
   cycle: PayCycle;
   rule: CycleRule;
@@ -146,14 +186,42 @@ export function CycleAtAGlance({
   checking?: boolean;
   /** The latest generated period when it is still open (Payroll Done not pressed): it stays the next one. */
   open?: Period | null;
+  /**
+   * The SERVER's periods for the rule on screen (2026-12-03: the saved schedule, or its preview of the values typed). When
+   * given, the current period, the next one and the strip are the server's, never worked out here: after a rule change
+   * the schedule has a longer changeover period that only the server knows.
+   */
+  server?: ServerCycleView | null;
+  /** The first period start on screen was changed: it is saved moved FORWARD to the start weekday. */
+  anchorForward?: boolean;
 }) {
   const info = CYCLE_INFO[cycle];
   const weekStart = normalizeWeekStart(rule.weekStart);
   const typed = parseIsoDay(rule.anchorDate);
-  const anchor = typed ? snapToWeekStart(typed, weekStart) : null;
-  const current = resolveCyclePeriod(today, cycle, rule);
-  const next = nextCyclePeriod(cycle, rule, lastGenerated?.end ?? null, today, open);
-  const strip = periodStrip(cycle, rule, lastGenerated ?? null, today, 3, open);
+  const anchor = typed
+    ? anchorForward
+      ? forwardToWeekStart(typed, weekStart)
+      : snapToWeekStart(typed, weekStart)
+    : null;
+  const serverCurrent = toPeriod(server?.current);
+  const serverNext = toPeriod(server?.next);
+  const current: { period: Period } | { error: string } = serverCurrent
+    ? { period: serverCurrent }
+    : resolveCyclePeriod(today, cycle, rule);
+  const localNext = nextCyclePeriod(cycle, rule, lastGenerated?.end ?? null, today, open);
+  const next: ReturnType<typeof nextCyclePeriod> = serverNext
+    ? {
+        period: serverNext,
+        then: [],
+        overlap: null,
+        generateFrom: addDays(serverNext.end, 1),
+        ended: !!server?.next?.periodEnded,
+        stillOpen: lastGenerated !== null && lastGenerated !== undefined && samePeriod(lastGenerated, serverNext),
+      }
+    : localNext;
+  const strip =
+    (server && serverStrip(server, lastGenerated ?? null, today)) ??
+    periodStrip(cycle, rule, lastGenerated ?? null, today, 3, open);
 
   return (
     <div className="space-y-3 pt-3" data-testid={`${cycle}-cycle-card`}>
@@ -180,7 +248,7 @@ export function CycleAtAGlance({
           sub={
             anchor
               ? typed && (typed.day !== anchor.day || typed.month !== anchor.month)
-                ? `${formatDayLong(typed)} as typed, moved back to the start weekday.`
+                ? `${formatDayLong(typed)} as typed, moved ${anchorForward ? "forward" : "back"} to the start weekday.`
                 : "Every period is counted from this date."
               : info.needsDate
                 ? `${info.label} payroll cannot be generated until it is set.`
@@ -229,9 +297,11 @@ export function CycleAtAGlance({
                     ? checking
                       ? "Checking the latest generated period..."
                       : "The latest generated period could not be read, so this is counted as a first run."
-                    : lastGenerated
-                      ? `It follows the latest ${info.label} period generated${branchLogin ? " for your branch" : ""}.`
-                      : `No ${info.label} period has been generated yet${branchLogin ? " for your branch" : ""}.`}
+                    : lastGenerated && compareDays(lastGenerated.start, next.period.start) > 0
+                      ? `A later ${info.label} period is generated already: periods are paid in order, the earliest one not finalized first.`
+                      : lastGenerated
+                        ? `It follows the latest ${info.label} period generated${branchLogin ? " for your branch" : ""}.`
+                        : `No ${info.label} period has been generated yet${branchLogin ? " for your branch" : ""}.`}
                 {next.overlap && (
                   <span className="mt-1 flex items-start gap-1 font-semibold text-red-800">
                     <CircleAlert size={12} className="mt-0.5 shrink-0" />

@@ -25,6 +25,8 @@ const backendEnv = {
   // A page that fires a burst of API calls then piles up past Postgres's connection limit, shared with the dev
   // database, and random tests get a 503 "database unavailable". Close each connection when its request ends.
   DB_CONN_MAX_AGE: "0",
+  // the seeded employees have no Staff Payroll standing rows: count them as added to the payroll (2026-12-03)
+  PAYROLL_STANDING_DEFAULT_ADDED: "true",
   DEBUG: "true",
   // The per-IP throttles (api/throttles.py) are flood guards sized for a factory behind one NAT address; this stack signs
   // in hundreds of times from 127.0.0.1, so every rate is lifted to 100000/min. Never set it on a real server.

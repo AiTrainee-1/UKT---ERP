@@ -1,6 +1,6 @@
 import type { PayrollMonthStatus, PayrollRunItem } from "@/lib/api-client/custom-hooks";
 
-// Test data for the Staff Payroll month workflow (2026-11-10): a month's status and a payroll row.
+// Test data for the Staff Payroll month workflow (2026-11-10; Confirm 2026-12-03): a month's status and a payroll row.
 
 export function monthStatus(over: Partial<PayrollMonthStatus> = {}): PayrollMonthStatus {
   return {
@@ -9,6 +9,10 @@ export function monthStatus(over: Partial<PayrollMonthStatus> = {}): PayrollMont
     label: "October 2026",
     state: "open",
     locked: false,
+    confirmed: false,
+    frozen: false,
+    confirmedAt: null,
+    confirmedBy: null,
     monthEnded: true,
     finalizedAt: null,
     finalizedBy: null,
@@ -20,7 +24,18 @@ export function monthStatus(over: Partial<PayrollMonthStatus> = {}): PayrollMont
     counts: { inPayroll: 120, notCleared: 0, onHold: 0, newJoiners: 0, paidSeparately: 0, paid: 0, notPaid: 120 },
     snapshot: null,
     wholeCompany: true,
-    can: { finalize: true, markPaid: false, hold: true, addToPayroll: true, releaseAndPay: false },
+    can: {
+      confirm: true,
+      unconfirm: false,
+      finalize: false,
+      markPaid: false,
+      hold: true,
+      unhold: true,
+      addToPayroll: true,
+      releaseAndPay: false,
+      markCleared: true,
+      unlock: false,
+    },
     ...over,
   };
 }

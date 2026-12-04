@@ -52,6 +52,10 @@ LEGACY_WEEK_STARTS: dict[str, str] = {"mon_sat": "monday", "sun_sat": "sunday"}
 
 # The keys one cycle may carry in PayrollSettings.prod_cycles.
 CYCLE_SETTING_KEYS: tuple[str, ...] = ("weekStart", "anchorDate", "lateFreeAllowance", "lateSlabs")
+# The period rule (the SCHEDULE, production_schedule.py) of a cycle: one company-wide answer since 2026-12-03, never a
+# branch's private value (user_settings._SettingsOverlay). "history" is written by the server only.
+SCHEDULE_KEYS: tuple[str, ...] = ("weekStart", "anchorDate", "history")
+LATE_KEYS: tuple[str, ...] = ("lateFreeAllowance", "lateSlabs")
 LATE_ALLOWANCE_MAX = 366
 LATE_SLAB_MAX_SHIFTS = 31
 # A number typed as text: plain digits only. float() / int() would also take "1_0", "1e1", "inf" and Unicode digits.
@@ -98,6 +102,13 @@ def _stored(ps, cycle: str) -> dict:
     return entry if isinstance(entry, dict) else {}
 
 
+def cycle_history(ps, cycle: str) -> list:
+    """The cycle's dated period rules (production_schedule.py), as stored: a list, oldest first; [] when never changed
+    after a period was finalized."""
+    history = _stored(ps, cycle).get("history")
+    return history if isinstance(history, list) else []
+
+
 def _parse_date(value) -> date | None:
     if isinstance(value, date):
         return value
@@ -139,7 +150,11 @@ def cycle_late_rules(ps, cycle: str | None) -> tuple[int, list]:
 
 
 def prod_cycles_response(ps) -> dict:
-    """PayrollSettings.prod_cycles as the settings API returns it: every cycle, every key, shared values filled in."""
+    """PayrollSettings.prod_cycles as the settings API returns it: every cycle, every key, shared values filled in, plus
+    the read-only schedule history (production_schedule.py: the period rule in force from each date; empty when the rule
+    was never changed after a period was finalized) and its one-line summary."""
+    from .production_schedule import history_json, history_line
+
     out = {}
     for cycle in CYCLES:
         cfg = cycle_config(ps, cycle)
@@ -149,6 +164,8 @@ def prod_cycles_response(ps) -> dict:
             "lateFreeAllowance": cfg.late_free_allowance,
             "lateSlabs": cfg.late_slabs,
             "ownLateRules": cfg.own_late_rules,
+            "history": history_json(ps, cycle),
+            "historyText": history_line(ps, cycle),
         }
     return out
 
@@ -196,6 +213,8 @@ def merge_prod_cycles(stored, patch) -> tuple[dict | None, str | None]:
     if not isinstance(patch, dict):
         return None, "prodCycles must be an object with a weekly, biweekly or monthly entry."
     merged: dict = {c: dict(v) for c, v in (stored or {}).items() if c in CYCLES and isinstance(v, dict)}
+    # keys that are not a cycle (the production automatic generation switch, payroll_auto_generation.py) are kept as they are
+    extra = {k: v for k, v in (stored or {}).items() if k not in CYCLES} if isinstance(stored, dict) else {}
     for name, changes in patch.items():
         cycle = normalize_cycle(name)
         if cycle is None:
@@ -250,4 +269,4 @@ def merge_prod_cycles(stored, patch) -> tuple[dict | None, str | None]:
                 if problem:
                     return None, f"{label}: {problem}"
                 entry["lateSlabs"] = slabs
-    return {c: v for c, v in merged.items() if v}, None
+    return {**extra, **{c: v for c, v in merged.items() if v}}, None

@@ -323,7 +323,15 @@ test("Generate Payroll pays the rest of the cycle and leaves existing payroll al
   // Asha's payslip was left alone
   const ashaNow = (await payrollRows(page, "weekly")).find((r) => r.employeeCode === "PC-W1")!;
   expect(ashaNow.id).toBe(asha.id);
-  await page.getByTestId("pcp-nj-add-PC-W2").click({ timeout: 30_000 });
+  // New Joiners is a sub-page of its own (2026-12-03): Add to Payroll there, then back to This Period
+  await page.getByTestId("view-new_joiners").click();
+  const bala = page.locator('[data-testid^="pcp-nj-row-"]', { hasText: "Bala Worker" });
+  await bala.getByRole("button", { name: "Add Bala Worker to the payroll" }).click({ timeout: 30_000 });
+  await page.getByTestId("pcp-nj-confirm-add-confirm").click();
+  await expect(page.getByTestId("pcp-nj-result-title")).toHaveText("1 worker added to the payroll", {
+    timeout: 30_000,
+  });
+  await page.getByTestId("view-this_period").click();
   await expect(page.getByTestId("pcp-records")).toContainText("Bala Worker", { timeout: 30_000 });
   await expect(page.getByTestId("pcp-records")).toContainText("Asha Worker");
   // the period it was started for is kept in the address
@@ -335,11 +343,11 @@ test("Generate Payroll pays the rest of the cycle and leaves existing payroll al
   expect((await payrollRows(page, "biweekly", FORTNIGHT1)).map((r) => r.employeeCode)).toEqual([]);
 });
 
-test("the views of the period count the payslips and the employee who was skipped", async ({ page }) => {
+test("the sub-pages of the period count the payslips and the employee who was skipped", async ({ page }) => {
   await loginAsHr(page);
   await page.goto(`/hr/production-payroll/weekly?period=${WEEK1_PARAM}&layout=cards`);
   // two payslips of the three people on the cycle; Esha has no rate per shift, so she is the one skipped
-  await expect(page.getByTestId("view-records-count")).toHaveText("2", { timeout: 30_000 });
+  await expect(page.getByTestId("view-this_period-count")).toHaveText("2", { timeout: 30_000 });
   await expect(page.getByTestId("view-skipped-count")).toHaveText("1");
   // there is no Issues view any more (owner 2026-11-24)
   await expect(page.getByTestId("view-issues")).toHaveCount(0);
@@ -417,25 +425,25 @@ test("the tab and the pay period live in the address, so a reload lands on the s
   await expect(page.getByTestId("excess-title")).toContainText(/Weekly .*2 Feb.*8 Feb 2026/);
 });
 
-test("an old Issues address opens Records: the Issues view was taken off the page", async ({ page }) => {
+test("an old Issues address opens This Period: the Issues view was taken off the page", async ({ page }) => {
   await loginAsHr(page);
   await page.goto(`/hr/production-payroll/weekly?period=${WEEK1_PARAM}&view=issues`);
-  await expect(page.getByTestId("view-records")).toHaveAttribute("aria-selected", "true", { timeout: 30_000 });
+  await expect(page.getByTestId("view-this_period")).toHaveAttribute("aria-selected", "true", { timeout: 30_000 });
   await expect(page.getByTestId("view-issues")).toHaveCount(0);
   await expect(page.getByTestId("issues-panel")).toHaveCount(0);
 });
 
-test("Skipped Employees explains who cannot be paid, from the roster, and writes nothing", async ({ page }) => {
+test("Skipped explains who cannot be paid, and how to fix it, and writes nothing", async ({ page }) => {
   await loginAsHr(page);
   await page.goto("/hr/production-payroll/weekly");
   await openPeriodHolding(page, "2026-02-04", /2 Feb - 8 Feb 2026/);
-  await page.getByTestId("pcp-skipped-open").click();
+  // a sub-page of its own since 2026-12-03, with the server's check of each worker
+  await page.getByTestId("view-skipped").click();
   await expect(page).toHaveURL(/view=skipped/);
-  const panel = page.getByTestId("skipped-panel");
+  const panel = page.getByTestId("pcp-skipped-page");
   await expect(panel).toContainText("Esha Worker", { timeout: 30_000 });
-  await expect(panel).toContainText(/No Salary Per Shift/);
-  await expect(page.getByTestId("skipped-banner-title")).toHaveText(/1 of 3 employees was skipped/);
-  // the count is on the Skipped view's own tab (the cycle pages have no dashboard of tiles since 2026-11-16)
+  await expect(panel).toContainText(/No salary per shift/i);
+  await expect(page.getByTestId("pcp-skipped-count")).toHaveText("1");
   await expect(page.getByTestId("view-skipped-count")).toHaveText("1");
   expect(await payrollRows(page, "weekly")).toHaveLength(2);
 });
@@ -590,10 +598,8 @@ test("the Payroll tab is a table, one department at a time, and exports the Prod
     .map((r) => r.code);
   expect(codes.sort()).toEqual(["PC-W1", "PC-W2"]);
 
-  // the bank transfer file is a button of its own
-  const bank = page.waitForEvent("download");
-  await page.getByTestId("pcp-export-bank").click();
-  expect((await bank).suggestedFilename()).toMatch(/^Payroll_Production_Weekly_.*\.xlsx$/);
+  // the bank file is made per payment batch once the period is paid (2026-12-03): never on This Period itself
+  await expect(page.getByTestId("pcp-export-bank")).toHaveCount(0);
 });
 
 test("Excess is the period's Excess & Detection for the cycle's workers, and Payslip shows only the period's slips of the cycle", async ({
@@ -695,12 +701,13 @@ test("Settings -> Production Payroll sets a cycle's first period start, and that
   await expect(date).toBeVisible({ timeout: 30_000 });
   await expect(page.getByText("Not set: Monthly payroll cannot be generated until you choose it.")).toBeVisible();
 
-  // a Wednesday: the weeks are counted from the Monday of that week (2 Feb)
-  await date.fill("2026-02-04");
+  // a Wednesday: since 2026-12-03 a first period start is moved FORWARD to the start weekday (never earlier than chosen),
+  // so the weeks are counted from the next Monday, 2 Feb
+  await date.fill("2026-01-28");
   await page.getByRole("button", { name: "Save Monthly settings" }).click();
   await expect(page.getByText("Monthly settings saved").first()).toBeVisible();
   const saved = (await api(page, "GET", "/api/payroll-settings")).body.prodCycles.monthly;
-  expect(saved.anchorDate).toMatch(/^2026-02-0[24]$/);
+  expect(saved.anchorDate).toBe("2026-02-02");
 
   await page.goto("/hr/production-payroll/monthly");
   await expect(page.getByTestId("pcp-setup-needed")).toHaveCount(0);
@@ -780,9 +787,7 @@ test("a read-only login can look but not generate or assign", async ({ page }) =
     await expect(page.getByTestId("view-skipped")).toBeEnabled();
     await expect(page.getByTestId("pcp-export")).toBeEnabled();
     await expect(card(page, "Asha Worker").getByRole("button", { name: /^details/i })).toBeEnabled();
-    // ... writing is: the bank transfer file and Mark as Cleared
-    await expect(page.getByTestId("pcp-export-bank")).toBeDisabled();
-    // (Mark as Cleared is an approval of its own: a login without it gets no button at all)
+    // ... writing is: Mark as Cleared (an approval of its own: a login without it gets no button at all)
     await expect(card(page, "Asha Worker").getByRole("button", { name: /mark as cleared/i })).toHaveCount(0);
     // the Excess tab: the period's figures are there to read, but nothing can be added
     await page.goto(`/hr/production-payroll/weekly?tab=salary&period=${WEEK1_PARAM}`);

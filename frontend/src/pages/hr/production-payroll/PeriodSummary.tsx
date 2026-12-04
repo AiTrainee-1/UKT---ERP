@@ -216,7 +216,7 @@ export function PeriodSummary({
             >
               <span aria-hidden>To</span>
               <span
-                className="px-1 text-sm font-semibold tabular-nums text-gray-900"
+                className="whitespace-nowrap px-1 text-sm font-semibold tabular-nums text-gray-900"
                 aria-label={`To: ${period ? dateShort(period.periodEnd) : "none"} (the period's last day, set by the cycle)`}
                 data-testid="pcp-period-to"
                 role="note"

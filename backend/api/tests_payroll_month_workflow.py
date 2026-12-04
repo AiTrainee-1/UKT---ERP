@@ -3,6 +3,11 @@
 saying Paid only after that, and the release-and-pay of a held / new employee after the lock. No payroll figure ever
 changes because of any of it.
 
+Since 2026-12-03 (tests_staff_payroll_pages.py has the new rules' own tests): Finalize needs Confirm first (the
+`finalize` helper confirms), a hold lasts until Unhold, a new joiner is an employee NOT ADDED to the payroll (a
+StaffPayrollStanding with no added_at: `staff(..., added=False)`; under `manage.py test` an employee with no standing row
+counts as added), and the month's statement is This Month only (no held salary on it any more).
+
 Run via: python manage.py test api.tests_payroll_month_workflow
 """
 
@@ -27,10 +32,12 @@ from .models import (
     Notification,
     Payroll,
     PayrollMonthClose,
+    PayrollMonthConfirm,
     PayrollSettings,
     PushToken,
     Role,
     SalarySlip,
+    StaffPayrollStanding,
 )
 from .payroll_views import _build_working_days, _generate_staff_payroll
 
@@ -86,7 +93,7 @@ class WorkflowBase(TestCase):
         self.addCleanup(expo.stop)
 
     # ── data ──────────────────────────────────────────────────────────────
-    def staff(self, code, salary="30000.00", branch=None, join=None, present=True, **kw):
+    def staff(self, code, salary="30000.00", branch=None, join=None, present=True, added=True, **kw):
         emp = Employee.objects.create(
             employee_code=code,
             first_name=code,
@@ -103,6 +110,8 @@ class WorkflowBase(TestCase):
             bank_name="HDFC",
             **kw,
         )
+        if not added:  # a new joiner: not added to the regular payroll yet (2026-12-03)
+            StaffPayrollStanding.objects.create(employee=emp, added_at=None)
         if present:
             for d in DAYS:
                 AttendanceDayRecord.objects.create(
@@ -128,7 +137,13 @@ class WorkflowBase(TestCase):
     def hold(self, p, hold=True, user=None):
         return self.post(f"/api/payroll/{p.pk}/hold", {"hold": hold}, user)
 
+    def confirm(self, user=None):
+        return self.post("/api/payroll/month-confirm", {"month": MONTH, "year": YEAR}, user)
+
     def finalize(self, user=None):
+        # Finalize needs Confirm first (2026-12-03)
+        if not PayrollMonthConfirm.objects.filter(month=MONTH, year=YEAR).exists():
+            self.confirm(user)
         return self.post("/api/payroll/month-finalize", {"month": MONTH, "year": YEAR}, user)
 
     def mark_paid(self, user=None):
@@ -175,7 +190,7 @@ class HoldTests(WorkflowBase):
         self.assertEqual(self.generate().status_code, 201)
         self.p = self.payroll(self.asha)
 
-    def test_hold_moves_the_salary_out_of_the_records_and_bank_file_but_keeps_it_on_the_statement(self):
+    def test_hold_moves_the_salary_out_of_the_records_bank_file_and_statement(self):
         before = _figures(self.p)
         r = self.hold(self.p)
         self.assertEqual(r.status_code, 200, r.content)
@@ -183,12 +198,12 @@ class HoldTests(WorkflowBase):
         self.assertEqual(r.json()["holdChangedBy"], "HR")
         # the records, their totals and the bank file are built from /api/payroll: the held salary is not there
         self.assertEqual(self.listed(), {"WF_RAVI"})
-        # the Salary Statement (screen and Report Center) still lists it, with HOLD in Remarks
-        self.assertEqual(self.statement()["WF_ASHA"]["remarks"], "HOLD")
+        # ... nor on the Salary Statement (screen and Report Center) since 2026-12-03: a note counts it
+        self.assertNotIn("WF_ASHA", self.statement())
         self.assertEqual(self.statement()["WF_RAVI"]["remarks"], "")
         report = self.report()
-        self.assertEqual(report["rows"]["WF_ASHA"]["remarks"], "HOLD")
-        self.assertTrue(any("ON HOLD" in n for n in report["notes"]))
+        self.assertNotIn("WF_ASHA", report["rows"])
+        self.assertTrue(any("ON HOLD" in n for n in report["notes"]), report["notes"])
         # Skipped Employees lists it under On hold, with its figures
         self.assertEqual(self.skipped()["onHold"], ["WF_ASHA"])
         row = self.get(f"/api/payroll/month-skipped?month={MONTH}&year={YEAR}").json()["onHold"][0]
@@ -247,16 +262,16 @@ class NewJoinerTests(WorkflowBase):
     def setUp(self):
         super().setUp()
         self.old = self.staff("WF_OLD", join="2025-04-01")
-        self.new = self.staff("WF_NEW", join="2026-09-14")
+        self.new = self.staff("WF_NEW", join="2026-09-14", added=False)
         self.assertEqual(self.generate().status_code, 201)
         self.p = self.payroll(self.new)
 
-    def test_a_join_date_in_the_month_parks_the_payroll_calculated_as_usual(self):
+    def test_a_new_joiner_s_payroll_is_parked_and_calculated_as_usual(self):
         self.assertTrue(self.p.new_joiner_parked)
         self.assertFalse(self.payroll(self.old).new_joiner_parked)
         # calculated exactly as the engine always did: the same as a straight engine run for the same employee
         figures = _figures(self.p)
-        with mock.patch.object(wf, "park_if_new_joiner"):
+        with mock.patch.object(wf, "apply_standing"):
             _generate_staff_payroll(self.new, MONTH, YEAR)
         self.assertEqual(_figures(self.p), figures)
         self.assertTrue(SalarySlip.objects.filter(employee=self.new, month=MONTH, year=YEAR).exists())
@@ -320,7 +335,11 @@ class FinalizeTests(WorkflowBase):
         self.assertFalse(PayrollMonthClose.objects.exists())
         unit = self.status(self.unit_editor)
         self.assertFalse(unit["can"]["finalize"])
+        self.assertFalse(unit["can"]["confirm"])
         self.assertFalse(unit["wholeCompany"])
+        # 2026-12-03: Confirm comes first; Finalize only once confirmed
+        self.assertEqual((self.status()["can"]["confirm"], self.status()["can"]["finalize"]), (True, False))
+        self.assertEqual(self.confirm().status_code, 201)
         self.assertTrue(self.status()["can"]["finalize"])
         self.assertFalse(self.status(self.viewer)["can"]["finalize"])
 
@@ -355,7 +374,7 @@ class LockTests(WorkflowBase):
     def setUp(self):
         super().setUp()
         self.asha, self.held = self.staff("WF_ASHA"), self.staff("WF_HELD")
-        self.new = self.staff("WF_NEW", join="2026-09-20")
+        self.new = self.staff("WF_NEW", join="2026-09-20", added=False)
         self.generate()
         self.p, self.h, self.n = self.payroll(self.asha), self.payroll(self.held), self.payroll(self.new)
         self.hold(self.h)
@@ -384,7 +403,8 @@ class LockTests(WorkflowBase):
             )
             self.assertLocked(r)
         self.p.refresh_from_db()
-        self.assertEqual(self.p.status, Payroll.STATUS_PENDING)
+        # Confirm marked it Cleared before Finalize (2026-12-03); nothing after that changed it
+        self.assertEqual(self.p.status, Payroll.STATUS_PAID)
 
     def test_hold_unhold_and_add_to_payroll_are_refused(self):
         self.assertLocked(self.hold(self.p))
@@ -438,12 +458,17 @@ class LockTests(WorkflowBase):
     def test_the_month_status_says_locked_and_what_can_still_be_done(self):
         s = self.status()
         self.assertEqual(s["state"], "finalized")
+        self.assertTrue(s["confirmed"])
         self.assertEqual(
             s["can"],
             {
+                "confirm": False,  # added 2026-12-03 (Confirm / Undo confirm; not once finalized)
+                "unconfirm": False,
                 "finalize": False,
                 "markPaid": True,
                 "hold": False,
+                # 2026-12-03: only while the month is open; a finalized month's salaries go through Missed Payroll
+                "unhold": False,
                 "addToPayroll": False,
                 "releaseAndPay": True,
                 "markCleared": False,  # added 2026-11-11 (a finalized month refuses Mark as Cleared: 409)
@@ -468,7 +493,7 @@ class MarkPaidTests(WorkflowBase):
     def setUp(self):
         super().setUp()
         self.asha, self.ravi = self.staff("WF_ASHA"), self.staff("WF_RAVI", "24000.00")
-        self.held, self.new = self.staff("WF_HELD"), self.staff("WF_NEW", join="2026-09-10")
+        self.held, self.new = self.staff("WF_HELD"), self.staff("WF_NEW", join="2026-09-10", added=False)
         self.gone = self.staff("WF_GONE")
         self.generate()
         self.hold(self.payroll(self.held))
@@ -495,7 +520,7 @@ class MarkPaidTests(WorkflowBase):
         self.assertEqual((body["state"], body["employeesPaid"], body["daysToPay"]), ("paid", 2, 0))
         paid = {p.employee.employee_code: p.payment_status for p in Payroll.objects.select_related("employee")}
         self.assertEqual(paid["WF_ASHA"], "paid")
-        self.assertEqual(paid["WF_RAVI"], "paid")  # not Cleared, still paid: paying does not need Cleared
+        self.assertEqual(paid["WF_RAVI"], "paid")
         self.assertEqual(paid["WF_HELD"], "not_paid")
         self.assertEqual(paid["WF_NEW"], "not_paid")
         self.assertEqual(paid["WF_GONE"], "not_paid")
@@ -623,7 +648,7 @@ class ReleaseAndPayTests(WorkflowBase):
     def setUp(self):
         super().setUp()
         self.asha, self.held = self.staff("WF_ASHA"), self.staff("WF_HELD")
-        self.new = self.staff("WF_NEW", join="2026-09-21")
+        self.new = self.staff("WF_NEW", join="2026-09-21", added=False)
         self.generate()
         self.h, self.n = self.payroll(self.held), self.payroll(self.new)
         self.hold(self.h)
@@ -650,7 +675,7 @@ class ReleaseAndPayTests(WorkflowBase):
         # not back in the month's records / bank file: paid with a file of its own, listed under Paid separately
         self.assertEqual(self.listed(), {"WF_ASHA"})
         self.assertEqual(self.skipped(), {"onHold": [], "newJoiners": ["WF_NEW"], "paidSeparately": ["WF_HELD"]})
-        self.assertTrue(self.statement()["WF_HELD"]["remarks"].startswith("PAID SEPARATELY "))
+        self.assertNotIn("WF_HELD", self.statement())  # This Month's statement only (2026-12-03)
         self.assertEqual(self.release(self.h).status_code, 409)  # only once
         self.assertEqual(_figures(self.h), self.figures[self.h.pk])
 
@@ -693,13 +718,14 @@ class ReleaseAndPayTests(WorkflowBase):
 
 class SkippedStatementTests(WorkflowBase):
     """Payroll > Skipped Employees > Export: the Report Center's own Salary Statement (same columns, files and rounding)
-    with ONLY the skipped employees that have a payroll; the month's statement is the main payroll + the held salaries."""
+    with ONLY the skipped employees that have a payroll; the month's statement is This Month only (2026-12-03)."""
 
     def setUp(self):
         super().setUp()
         self.asha, self.ravi = self.staff("WF_ASHA"), self.staff("WF_RAVI", "24000.00")
         self.held, self.held2 = self.staff("WF_HELD"), self.staff("WF_HELD2")
-        self.new, self.new2 = self.staff("WF_NEW", join="2026-09-10"), self.staff("WF_NEW2", join="2026-09-25")
+        self.new = self.staff("WF_NEW", join="2026-09-10", added=False)
+        self.new2 = self.staff("WF_NEW2", join="2026-09-25", added=False)
         self.generate()
         self.hold(self.payroll(self.held))
         self.hold(self.payroll(self.held2))
@@ -709,18 +735,17 @@ class SkippedStatementTests(WorkflowBase):
         self.assertEqual(sorted(rows), ["WF_HELD", "WF_HELD2", "WF_NEW", "WF_NEW2"])
         self.assertEqual(rows["WF_HELD"]["remarks"], "HOLD")
         self.assertEqual(rows["WF_NEW"]["remarks"], "NEW JOINER, JOINED 10-09")
-        # the figures are the payroll's own, as on the month's statement
-        main = self.report()["rows"]
-        self.assertEqual(rows["WF_HELD"]["net"], main["WF_HELD"]["net"])
+        # the figures are the payroll's own
         self.assertEqual(rows["WF_HELD"]["net"], float(self.payroll(self.held).final_salary))
 
-    def test_the_months_statement_is_unchanged_main_payroll_and_held_never_a_new_joiner(self):
+    def test_the_months_statement_is_this_month_only(self):
         body = self.report()
-        self.assertEqual(sorted(body["rows"]), ["WF_ASHA", "WF_HELD", "WF_HELD2", "WF_RAVI"])
+        self.assertEqual(sorted(body["rows"]), ["WF_ASHA", "WF_RAVI"])
         self.assertTrue(any("2 new joiner(s)" in n for n in body["notes"]), body["notes"])
-        # the two never share a row except a held salary (owner: held people are on the month's statement with HOLD)
+        self.assertTrue(any("2 salary(ies) ON HOLD" in n for n in body["notes"]), body["notes"])
+        # the two never share a row (2026-12-03: a held salary is no longer on the month's statement)
         skipped = set(self.report("skipped")["rows"])
-        self.assertEqual(skipped & set(body["rows"]), {"WF_HELD", "WF_HELD2"})
+        self.assertEqual(skipped & set(body["rows"]), set())
 
     def test_after_the_lock_the_released_are_paid_separately_on_the_skipped_statement(self):
         self.finalize()
@@ -734,7 +759,7 @@ class SkippedStatementTests(WorkflowBase):
         self.assertEqual(rows["WF_HELD2"]["remarks"], "HOLD")
         self.assertEqual(rows["WF_NEW2"]["remarks"], "NEW JOINER, JOINED 25-09")
         main = self.report()["rows"]
-        self.assertEqual(sorted(main), ["WF_ASHA", "WF_HELD", "WF_HELD2", "WF_RAVI"])
+        self.assertEqual(sorted(main), ["WF_ASHA", "WF_RAVI"])
 
     def test_the_skipped_statement_files_download_and_say_which_list_they_are(self):
         for fmt in ("xlsx", "pdf"):

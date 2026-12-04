@@ -22,6 +22,7 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 
 from . import hr_access
+from . import payroll_month_lists as lists
 from . import payroll_month_workflow as wf
 from .audit_utils import log_action
 from .auth import require_hr
@@ -233,8 +234,11 @@ def payroll_month_finalize(request: Request) -> Response:
     label = wf.month_label(month, year)
     if wf.is_locked(month, year):
         return _error(f"{label} payroll was already finalized.", 409)
-    if not wf.staff_month(month, year).filter(new_joiner_parked=False).exists():
+    if not wf.staff_month(month, year).filter(wf.MAIN_PAYROLL_Q).exists():
         return _error(f"There is no staff payroll for {label} yet: generate it before pressing Payroll Done.", 409)
+    # Confirm first (owner 2026-12-03: Generate -> Confirm -> Finalize -> Paid)
+    if not wf.is_confirmed(month, year):
+        return _error(f"Confirm the {label} payroll first (This Month): Finalize locks a confirmed month.", 409)
 
     from . import payroll_progress
 
@@ -331,3 +335,193 @@ def payroll_month_paid(request: Request) -> Response:
     status = wf.month_status(request, month, year)
     status["employeesPaid"] = len(ids)
     return Response(status)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  Staff Payroll pages (owner 2026-12-03): This Month / Hold / New Joiners / Skipped / Not Included, Confirm
+# ─────────────────────────────────────────────────────────────────────────────
+
+LIST_BUILDERS = {
+    "hold": lists.hold_list,
+    "new-joiners": lists.new_joiner_list,
+    "skipped": lists.skipped_list,
+    "not-included": lists.not_included_list,
+}
+
+
+@api_view(["GET"])
+@require_hr
+def payroll_pages_counts(request: Request) -> Response:
+    """GET /api/payroll/pages/counts?month=&year=  the sub-tabs' counts (no dry run: cheap)."""
+    period = _period(request.query_params)
+    if period is None:
+        return _error("month (1-12) and year are required")
+    return Response(lists.counts(request, *period))
+
+
+def _page_view(page: str):
+    @api_view(["GET"])
+    @require_hr
+    def view(request: Request) -> Response:
+        period = _period(request.query_params)
+        if period is None:
+            return _error("month (1-12) and year are required")
+        return Response(LIST_BUILDERS[page](request, *period))
+
+    view.__name__ = f"payroll_pages_{page.replace('-', '_')}"
+    return view
+
+
+payroll_pages_hold = _page_view("hold")
+payroll_pages_new_joiners = _page_view("new-joiners")
+payroll_pages_skipped = _page_view("skipped")
+payroll_pages_not_included = _page_view("not-included")
+
+
+def _ids(raw) -> list[int] | None:
+    if not isinstance(raw, (list, tuple)) or not raw:
+        return None
+    try:
+        return list(dict.fromkeys(int(v) for v in raw))
+    except (TypeError, ValueError):
+        return None
+
+
+def _picked_staff(request: Request, data) -> tuple[list, tuple[int, int]] | Response:
+    """(employees in the caller's scope, (month, year)) of a bulk action's body, or the error response."""
+    period = _period(data)
+    if period is None:
+        return _error("month (1-12) and year are required")
+    ids = _ids(data.get("employeeIds"))
+    if ids is None:
+        return _error("Select at least one employee.")
+    found = {e.id: e for e in lists.staff_employees(request).filter(id__in=ids)}
+    emps = [found[i] for i in ids if i in found]
+    if not emps:
+        return _error("None of these employees is in your list.", 404)
+    return emps, period
+
+
+@api_view(["POST"])
+@require_hr
+def payroll_hold_employees(request: Request) -> Response:
+    """POST /api/payroll/hold-employees {month, year, employeeIds, hold, reason}: Hold (until Unhold) / Unhold."""
+    if refused := hr_access.approval_refusal(request, "payroll_hold"):
+        return refused
+    picked = _picked_staff(request, request.data)
+    if isinstance(picked, Response):
+        return picked
+    emps, (month, year) = picked
+    hold = request.data.get("hold")
+    if not isinstance(hold, bool):
+        return _error("hold must be true (Hold) or false (Unhold)")
+    reason = " ".join(str(request.data.get("reason") or "").split())[:500]
+    try:
+        out = wf.hold_employees(emps, month, year, hold, wf.actor_name(request), reason)
+    except wf.MonthLocked as exc:
+        return _error(str(exc), 409)
+    label = wf.month_label(month, year)
+    names = ", ".join(_emp_name(e) for e in emps[:10]) + (f" and {len(emps) - 10} more" if len(emps) > 10 else "")
+    log_action(
+        request,
+        "update",
+        "payroll",
+        description=(
+            f"{'Held' if hold else 'Unheld'} the salary of {names} from {label} on"
+            + (f". Reason: {reason}" if reason else "")
+        ),
+        new_values={"employeeIds": [e.id for e in emps], "hold": hold, "month": month, "year": year, **out},
+    )
+    return Response({**out, "hold": hold, "month": month, "year": year})
+
+
+@api_view(["POST"])
+@require_hr
+def payroll_add_employees(request: Request) -> Response:
+    """POST /api/payroll/add-employees {month, year, employeeIds}: Add to Payroll (New Joiners)."""
+    if refused := hr_access.approval_refusal(request, "payroll_add"):
+        return refused
+    picked = _picked_staff(request, request.data)
+    if isinstance(picked, Response):
+        return picked
+    emps, (month, year) = picked
+    try:
+        out = wf.add_employees(emps, month, year, wf.actor_name(request))
+    except wf.MonthLocked as exc:
+        return _error(str(exc), 409)
+    if out["added"]:
+        log_action(
+            request,
+            "update",
+            "payroll",
+            description=(
+                f"Added {len(out['added'])} new joiner(s) to the regular staff payroll from {wf.month_label(month, year)}: "
+                + ", ".join(a["name"] for a in out["added"][:10])
+            ),
+            new_values={"month": month, "year": year, **out},
+        )
+    return Response({**out, "month": month, "year": year})
+
+
+@api_view(["POST"])
+@require_hr
+def payroll_month_confirm(request: Request) -> Response:
+    """POST /api/payroll/month-confirm {month, year}: HR checked the month (every record Cleared, the month frozen)."""
+    if not (wf.can_edit_payroll(request) and wf.is_whole_company(request)):
+        return _error(WHOLE_COMPANY_ONLY, 403)
+    if refused := hr_access.approval_refusal(request, "payroll_mark_cleared"):
+        return refused
+    period = _period(request.data)
+    if period is None:
+        return _error("month (1-12) and year are required")
+    month, year = period
+    try:
+        row = wf.confirm(month, year, wf.actor_name(request))
+    except wf.MonthLocked as exc:
+        return _error(str(exc), 409)
+    except ValueError as exc:
+        return _error(str(exc), 409)
+    snap = row.snapshot or {}
+    log_action(
+        request,
+        "update",
+        "payroll",
+        record_id=row.pk,
+        description=(
+            f"Confirmed the {wf.month_label(month, year)} staff payroll ({snap.get('inPayroll', 0)} in This Month, "
+            f"{snap.get('clearedNow', 0)} marked Cleared now)"
+        ),
+        new_values={"confirmedAt": row.confirmed_at.isoformat(), **snap},
+    )
+    return Response(wf.month_status(request, month, year), status=201)
+
+
+@api_view(["POST"])
+@require_hr
+def payroll_month_unconfirm(request: Request) -> Response:
+    """POST /api/payroll/month-unconfirm {month, year, reason}: Undo confirm (not once finalized)."""
+    if not (wf.can_edit_payroll(request) and wf.is_whole_company(request)):
+        return _error(WHOLE_COMPANY_ONLY, 403)
+    if refused := hr_access.approval_refusal(request, "payroll_mark_cleared"):
+        return refused
+    period = _period(request.data)
+    if period is None:
+        return _error("month (1-12) and year are required")
+    month, year = period
+    try:
+        reason = wf.unlock_reason(request.data.get("reason"))
+        was = wf.unconfirm(month, year, wf.actor_name(request), reason)
+    except ValueError as exc:
+        return _error(str(exc), 409)
+    log_action(
+        request,
+        "update",
+        "payroll",
+        description=f"Undid Confirm of the {wf.month_label(month, year)} staff payroll (open again). Reason: {reason}",
+        old_values=was,
+    )
+    return Response(wf.month_status(request, month, year))
+
+
+def _emp_name(emp) -> str:
+    return f"{emp.first_name or ''} {emp.last_name or ''}".strip() or emp.employee_code

@@ -40,11 +40,17 @@ export * from "./payroll";
 export * from "./pf-esi";
 export * from "./pf-esi-settings";
 export * from "./production-cycles";
+// The Production Payroll pages (2026-12-03): Confirm, Hold / New Joiners / Skipped / Not Included, payment batches
+export * from "./production-payroll-pages";
 export * from "./production-shift-rules";
 export * from "./production-shifts";
 export * from "./shared-endpoints";
 export * from "./payroll-insights";
 export * from "./payroll-month";
+// The Staff Payroll pages (2026-12-03): Hold / New Joiners / Skipped / Not Included lists, bulk Hold / Add / Move
+export * from "./staff-payroll-pages";
+// Staff Payroll -> Payroll -> Rules: Automatic Payroll Generation (2026-12-03): settings, run history, Run now
+export * from "./payroll-auto-generation";
 // Staff Payroll's "Not included" view (2026-11-20): every employee not in the month's payroll, with the reason
 export * from "./payroll-not-included";
 // Staff Payroll's Payslip tab (2026-11-20): the month's payroll employees only, with the full payslip breakdown

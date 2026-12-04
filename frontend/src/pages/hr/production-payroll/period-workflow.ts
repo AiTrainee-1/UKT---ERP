@@ -1,23 +1,15 @@
 /**
  * The Production Payroll period workflow as the cycle pages show it (owner 2026-11-16, backend
- * production_period_workflow.py): the status of a pay period (Not generated / Generated / Payroll Done / Paid), the
- * header button (Payroll Done -> Payment pending with a live timer -> Paid), the timeline, the New Joiners rows (workers
- * who joined during the period or moved here from another cycle) and the Moved out rows, in plain words. Pure functions
- * only: the components draw what these say, and logic tests cover them.
+ * production_period_workflow.py): the status of a pay period (Not generated / Generated / Confirmed / Payroll Done /
+ * Paid), the owner's questions, the paid day, the New Joiners rows (workers who joined during the period or moved here
+ * from another cycle) and the Moved out rows, in plain words. The workflow card itself (Confirm -> Finalize -> Mark as
+ * Paid, 2026-12-03) is This Period's: this-period/logic.ts. Pure functions only: the components draw what these say, and
+ * logic tests cover them.
  */
 
-import { dateShort, dateTime, inr, plural } from "@/components/payroll/kit/format";
+import { dateShort, inr, plural } from "@/components/payroll/kit/format";
 import type { Tone } from "@/lib/statusTones";
-import type {
-  CycleMove,
-  DraftPayslip,
-  MovedOutRow,
-  NewJoinerRow,
-  PeriodState,
-  ProductionPayrollItem,
-  ProductionPeriodWorkflow,
-} from "@/lib/api-client/custom-hooks";
-import { daysAfterFinalizing, elapsedLabel, elapsedShort } from "../staff-payroll/month-workflow/logic";
+import type { CycleMove, DraftPayslip, MovedOutRow, NewJoinerRow, PeriodState } from "@/lib/api-client/custom-hooks";
 
 // ── the period's state ─────────────────────────────────────────────────────────
 
@@ -32,6 +24,11 @@ export const PERIOD_STATE_META: Record<PeriodState, { label: string; tone: Tone;
     tone: "info",
     hint: "Generated and still open: it can be generated again, adjusted and cleared until Payroll Done.",
   },
+  confirmed: {
+    label: "Confirmed",
+    tone: "accent",
+    hint: "Checked by HR: every payroll of This Period is Cleared and the period is frozen until Undo confirm.",
+  },
   finalized: {
     label: "Payroll Done",
     tone: "warning",
@@ -41,9 +38,9 @@ export const PERIOD_STATE_META: Record<PeriodState, { label: string; tone: Tone;
 };
 
 export const periodStateOf = (state: string | null | undefined): PeriodState =>
-  state === "generated" || state === "finalized" || state === "paid" ? state : "not_generated";
+  state === "generated" || state === "confirmed" || state === "finalized" || state === "paid" ? state : "not_generated";
 
-/** The owner's question for Payroll Done, for a pay period. */
+/** The owner's question for Finalize (Payroll Done), for a pay period. */
 export const FINALIZE_QUESTION =
   "Are you sure you want to finalize this pay period's payroll? Once confirmed, payroll generation and recomputation will be permanently locked for this period.";
 
@@ -52,103 +49,6 @@ export const MARK_PAID_QUESTION =
 
 export const WHOLE_COMPANY_ONLY =
   "Only a whole-company login can do this: a pay period is one schedule for every unit. A unit login sees the status but cannot change it.";
-
-// ── the header button ──────────────────────────────────────────────────────────
-
-export type PeriodButton = {
-  kind: "done" | "pending" | "paid";
-  label: string;
-  /** The second line: the timer, or the paid day. */
-  detail: string;
-  /** Why Payroll Done cannot be pressed for this login / now ("" = it can). */
-  blockedReason: string;
-};
-
-export function periodButton(wf: ProductionPeriodWorkflow | undefined, now: Date = new Date()): PeriodButton | null {
-  if (!wf) return null;
-  if (wf.state === "paid") {
-    const day = wf.paidOn ?? wf.paidAt?.slice(0, 10) ?? null;
-    return {
-      kind: "paid",
-      label: "Paid",
-      detail: `${dateShort(day)}${wf.daysToPay !== null ? ` · ${daysAfterFinalizing(wf.daysToPay)}` : ""}`,
-      blockedReason: "",
-    };
-  }
-  if (wf.state === "finalized") {
-    return { kind: "pending", label: "Payment Pending", detail: elapsedShort(wf.finalizedAt, now), blockedReason: "" };
-  }
-  let blockedReason = "";
-  if (!wf.can.finalize) {
-    blockedReason = !wf.wholeCompany
-      ? WHOLE_COMPANY_ONLY
-      : wf.finalizeBlockers.length > 0
-        ? wf.finalizeBlockers.join(" ")
-        : "Your role cannot finalize production payroll (Production Payroll -> Payroll Done needs Edit).";
-  }
-  return { kind: "done", label: "Payroll Done", detail: "", blockedReason };
-}
-
-/** What the Payroll Done popup says will happen, before HR confirms. */
-export function finalizeSummary(wf: ProductionPeriodWorkflow): string {
-  const c = wf.counts;
-  const parts = [`${plural(c.inPayroll, "worker")} in the payroll, total NET ${inr(c.mainNet)}`];
-  if (c.notCleared > 0) parts.push(`${c.notCleared} not marked Cleared yet`);
-  return `${parts.join(", ")}. After this nothing in ${wf.periodLabel} can be generated, recomputed, adjusted or cleared, and no move between cycles changes it.`;
-}
-
-// ── the timeline ───────────────────────────────────────────────────────────────
-
-export type TimelineStep = {
-  key: "generated" | "finalized" | "paid";
-  title: string;
-  when: string | null;
-  detail: string;
-  done: boolean;
-};
-
-export function periodTimeline(wf: ProductionPeriodWorkflow | undefined, now: Date = new Date()): TimelineStep[] {
-  const generated = !!wf?.firstGeneratedAt;
-  const regenerated = !!wf?.lastComputedAt && wf.lastComputedAt !== wf.firstGeneratedAt;
-  const backfill = !!wf?.snapshot?.backfill;
-  return [
-    {
-      key: "generated",
-      title: "Generated",
-      when: generated ? dateTime(wf!.firstGeneratedAt) : null,
-      detail: generated
-        ? regenerated
-          ? `Last computed ${dateTime(wf!.lastComputedAt)}`
-          : "Computed once"
-        : "Not generated yet",
-      done: generated || !!wf?.finalizedAt,
-    },
-    {
-      key: "finalized",
-      title: "Payroll Done",
-      when: wf?.finalizedAt ? dateTime(wf.finalizedAt) : null,
-      detail: wf?.finalizedAt
-        ? backfill
-          ? "Every payroll was Cleared before the period workflow existed"
-          : `By ${wf.finalizedBy || "HR"} · locked for good`
-        : "Not finalized yet",
-      done: !!wf?.finalizedAt,
-    },
-    {
-      key: "paid",
-      title: "Paid",
-      when: wf?.paidOn ? dateShort(wf.paidOn) : wf?.paidAt ? dateTime(wf.paidAt) : null,
-      detail: wf?.paidAt
-        ? backfill
-          ? "Counted as paid: Cleared before the period workflow"
-          : `Recorded by ${wf.paidBy || "HR"} ${dateTime(wf.paidAt)} · ${daysAfterFinalizing(wf.daysToPay)}`
-        : wf?.finalizedAt
-          ? `Waiting for payment: ${elapsedLabel(wf.finalizedAt, now)} so far`
-          : "Not paid yet",
-      done: !!wf?.paidAt,
-    },
-  ];
-}
 
 /** Today in the browser's calendar as YYYY-MM-DD (the default "paid on" day). */
 export function todayIso(now: Date = new Date()): string {
@@ -212,16 +112,6 @@ export function movedOutPaid(row: Pick<MovedOutRow, "lastPaidThrough" | "paidPer
   const upTo = row.lastPaidThrough ? ` up to ${dateShort(row.lastPaidThrough)}` : "";
   return `Paid here${upTo}: ${plural(row.paidPeriods, "pay period")}, ${inr(row.paidNet)} net`;
 }
-
-// ── the bank file ──────────────────────────────────────────────────────────────
-
-/**
- * The rows the period's bank file pays (owner 2026-11-16, staff's rules): every row in the period's payroll, whatever
- * the filters on screen show, never a worker waiting in New Joiners.
- */
-export const periodBankRows = <T extends Pick<ProductionPayrollItem, "newJoinerParked"> & { source?: string | null }>(
-  runs: readonly T[],
-): T[] => runs.filter((r) => !r.newJoinerParked && r.source !== "missed_payroll"); // Missed Payroll pays its own rows
 
 // ── draft payslips of other periods (owner 2026-11-16: a Generated payslip is a draft) ──
 

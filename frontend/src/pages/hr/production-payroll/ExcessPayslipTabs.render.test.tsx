@@ -70,7 +70,6 @@ afterEach(() => {
 const WEEKLY = "/hr/production-payroll/weekly";
 const EXCESS = `${WEEKLY}?tab=salary`;
 const PAYSLIP = `${WEEKLY}?tab=payslip`;
-const NOT_INCLUDED = `${WEEKLY}?view=not_included`;
 const PERIOD_QUERY = "cycle=weekly&periodStart=2026-02-02&periodEnd=2026-02-08";
 
 /** Types into an input or a textarea the way React sees it. */
@@ -378,53 +377,5 @@ describe("the Payslip tab", () => {
     mountPage(PAYSLIP);
     await waitFor(() => !!q("ps-row-11"), "the payslips");
     expect(text(q("pcp-payslip-tab"))).toContain("Finalized: locked");
-  });
-});
-
-// ── the Not included view ─────────────────────────────────────────────────────
-
-describe("the Not included view of the Payroll tab", () => {
-  it("lists the production employees not in the period's payroll, with the reason, Production first", async () => {
-    mountPage(NOT_INCLUDED);
-    await waitFor(() => !!q("ni-row-2"), "the list");
-    expect(world.requests()).toContain(`/api/payroll/production/not-included?${PERIOD_QUERY}`);
-    expect(q("not-included-view")!.dataset.kind).toBe("production");
-    expect(text(q("ni-category"))).toBe("Production");
-    // Bala would be paid, Esha has no rate, Banu is on another cycle; Siva is staff (not listed by default)
-    expect(text(q("ni-row-2-reason"))).toContain("Would be paid");
-    expect(q("ni-row-3")!.dataset.reason).toBe("no_salary");
-    expect(text(q("ni-row-3"))).toContain("No rate per shift");
-    expect(q("ni-row-91")!.dataset.reason).toBe("other_cycle");
-    expect(q("ni-row-90")).toBeNull();
-    expect(text(q("ni-count"))).toBe("3 production employees not in the payroll");
-    expect(text(q("view-not_included-count"))).toBe("3");
-    // the payroll exists and Bala is not in it: generate again
-    expect(text(q("ni-generate-again"))).toContain("1 worker would be paid but is not in the payroll.");
-  });
-
-  it("the Staff chip shows the staff employees, and the category follows it", async () => {
-    mountPage(NOT_INCLUDED);
-    await waitFor(() => !!q("ni-reason-chip-staff"), "the chips");
-    click(must("ni-reason-chip-staff"));
-    await waitFor(() => !!q("ni-row-90"), "the staff employee");
-    expect(params()).toMatchObject({ view: "not_included", nicat: "staff", nireason: "staff" });
-    expect(q("ni-row-2")).toBeNull();
-    click(must("ni-clear"));
-    await waitFor(() => !!q("ni-row-2"), "the production list again");
-    expect(params()).toEqual({ view: "not_included" });
-  });
-
-  it("opens the Generate dialog from the banner", async () => {
-    mountPage(NOT_INCLUDED);
-    await waitFor(() => !!q("ni-generate-again-button"), "the banner");
-    click(must("ni-generate-again-button"));
-    await waitFor(() => !!q("pcp-generate-dialog"), "the Generate dialog");
-  });
-
-  it("has no Generate button on a period finalized with Payroll Done", async () => {
-    world.workflow = { state: "finalized", locked: true };
-    mountPage(NOT_INCLUDED);
-    await waitFor(() => !!q("ni-generate-again"), "the banner");
-    expect(q("ni-generate-again-button")).toBeNull();
   });
 });

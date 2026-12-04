@@ -18,8 +18,9 @@ export type TableColumn<Row> = {
   label: string;
   /** Excel column width in characters. */
   width?: number;
-  /** "money" cells get the Indian two-decimal number format, "date" cells are written as real dates. */
-  type?: "text" | "int" | "money" | "date";
+  /** "money" cells get the Indian two-decimal number format, "date" cells are written as real dates, "number" cells
+   *  keep their own decimals (days: 25.5), right-aligned. */
+  type?: "text" | "int" | "number" | "money" | "date";
   /** How to read the cell from a row (defaults to row[key]). */
   value?: (row: Row) => string | number | null | undefined;
 };
@@ -86,7 +87,7 @@ export async function exportTableToExcel<Row>({
       cell.alignment = {
         vertical: "middle",
         wrapText: true,
-        horizontal: c.type === "money" || c.type === "int" ? "right" : "left",
+        horizontal: c.type === "money" || c.type === "int" || c.type === "number" ? "right" : "left",
       };
       if (r % 2 === 1) cell.fill = solidFill("FFF7F9FC");
     });

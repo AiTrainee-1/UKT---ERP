@@ -34,7 +34,8 @@ export function names(rows: readonly MissedRow[], shown = 3): string {
 
 const netOf = (rows: readonly MissedRow[]): number => rows.reduce((sum, r) => sum + (r.entry?.net ?? 0), 0);
 
-/** Done: the cleared figures go into the month's payroll. Cannot be undone here. */
+/** Done (staff: Finalize): the cleared figures are written to the month's Payroll + SalarySlip. Cannot be undone here.
+ *  Staff: paid separately, never in the month's regular lists (owner 2026-12-03). */
 export function DoneDialog({
   rows,
   kind,
@@ -53,23 +54,69 @@ export function DoneDialog({
 }) {
   const open = rows !== null && rows.length > 0;
   const count = rows?.length ?? 0;
+  if (kind === "staff") {
+    return (
+      <AlertDialog open={open} onOpenChange={(next) => !next && !pending && onClose()}>
+        <AlertDialogContent className="max-w-lg" data-testid="mp-done-dialog">
+          <AlertDialogHeader>
+            <AlertDialogTitle className="flex items-center gap-2">
+              <BadgeCheck size={18} className="text-emerald-600" /> Finalize{" "}
+              {count === 1 ? "1 salary" : `${count} salaries`} for {period}?
+            </AlertDialogTitle>
+            <AlertDialogDescription asChild>
+              <div className="space-y-2 text-sm text-muted-foreground">
+                <p>
+                  {rows && names(rows)} (net {inr(netOf(rows ?? []))}): the confirmed figures become their {period}{" "}
+                  payslip, which the employee app shows. They are paid separately from this page.
+                </p>
+                <ul className="list-disc space-y-1 pl-5 text-xs">
+                  <li>This cannot be undone here.</li>
+                  <li>
+                    They are never added to the {period} This Month list, its totals, salary statement or bank file:
+                    download their salary statement and bank file here, then mark them paid here.
+                  </li>
+                  <li>A held salary or a waiting new joiner is worked out again and replaced, never paid twice.</li>
+                </ul>
+              </div>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={pending}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-emerald-600 text-white hover:bg-emerald-700"
+              onClick={(e) => {
+                e.preventDefault();
+                onConfirm();
+              }}
+              disabled={pending}
+              data-testid="mp-done-confirm"
+            >
+              {pending && <Loader2 size={14} className="mr-1.5 animate-spin" />}
+              Finalize {employeeCount(count)}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    );
+  }
   return (
     <AlertDialog open={open} onOpenChange={(next) => !next && !pending && onClose()}>
       <AlertDialogContent className="max-w-lg" data-testid="mp-done-dialog">
         <AlertDialogHeader>
           <AlertDialogTitle className="flex items-center gap-2">
-            <BadgeCheck size={18} className="text-emerald-600" /> Add {employeeCount(count)} to the {period} payroll?
+            <BadgeCheck size={18} className="text-emerald-600" /> Finalize {employeeCount(count)} for {period}?
           </AlertDialogTitle>
           <AlertDialogDescription asChild>
             <div className="space-y-2 text-sm text-muted-foreground">
               <p>
                 {rows && names(rows)} (net {inr(netOf(rows ?? []))}) will be written into the {period}{" "}
-                {MAIN_PAYROLL[kind]} records and salary statement, marked Cleared, with the remark MISSED PAYROLL.
+                {MAIN_PAYROLL[kind]} records and salary statement, marked Cleared, with the remark MISSED PAYROLL
+                (Finalize).
               </p>
               <ul className="list-disc space-y-1 pl-5 text-xs">
                 <li>This cannot be undone here.</li>
                 <li>
-                  They are paid from this page: download their bank file here, then mark them Paid here. The{" "}
+                  They are paid from this page: download their bank file here, then mark them paid here. The{" "}
                   {MAIN_PAYROLL[kind]} bank file never includes them.
                 </li>
                 <li>
@@ -91,7 +138,7 @@ export function DoneDialog({
             data-testid="mp-done-confirm"
           >
             {pending && <Loader2 size={14} className="mr-1.5 animate-spin" />}
-            Done: add {employeeCount(count)}
+            Finalize {employeeCount(count)}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>
@@ -182,30 +229,47 @@ export function PaidDialog({
   );
 }
 
-/** Remove: the generated figures are dropped (nothing was written anywhere); they can be generated again. */
+/** Remove: production drops the generated figures (they can be generated again); staff (2026-12-03) takes the person off
+ *  this page, back to their Staff Payroll page (nothing was written anywhere). */
 export function RemoveDialog({
   rows,
   pending,
   onConfirm,
   onClose,
+  kind = "production",
 }: {
   rows: MissedRow[] | null;
   pending: boolean;
   onConfirm: () => void;
   onClose: () => void;
+  kind?: MissedKind;
 }) {
   const open = rows !== null && rows.length > 0;
   const count = rows?.length ?? 0;
+  const staff = kind === "staff";
   return (
     <AlertDialog open={open} onOpenChange={(next) => !next && !pending && onClose()}>
       <AlertDialogContent className="max-w-md" data-testid="mp-remove-dialog">
         <AlertDialogHeader>
           <AlertDialogTitle className="flex items-center gap-2">
-            <Trash2 size={18} className="text-red-600" /> Remove the figures of {employeeCount(count)}?
+            <Trash2 size={18} className="text-red-600" />{" "}
+            {staff
+              ? `Remove ${employeeCount(count)} from Missed Payroll?`
+              : `Remove the figures of ${employeeCount(count)}?`}
           </AlertDialogTitle>
           <AlertDialogDescription>
-            {rows && names(rows)}: their generated figures are dropped. Nothing was written to the payroll yet, and they
-            stay in the list, so they can be generated again.
+            {staff ? (
+              <>
+                {rows && names(rows)} go back to their Staff Payroll page (Hold, New Joiners, Skipped or Not Included);
+                any generated figures are dropped. Nothing was paid or written to the payroll, and they can be moved
+                here again.
+              </>
+            ) : (
+              <>
+                {rows && names(rows)}: their generated figures are dropped. Nothing was written to the payroll yet, and
+                they stay in the list, so they can be generated again.
+              </>
+            )}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>

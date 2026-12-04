@@ -5,6 +5,15 @@ The statement rows come from the Salary Statement's OWN row builder (payroll_sta
 _production_values) fed with the saved figures, so a missed payroll reads exactly like the month's statement row it
 becomes on Done. The bank file pays only entries marked Done and not yet paid, with a bank account and an IFSC code, at the
 NET (a whole rupee already, the engines round it up).
+
+Payment batches (2026-12-03): the bank file is made ONLY per payment batch (the entries one Mark as Paid paid
+together, batches.py), so the same salary can never be in two bank files; the statements can be of a batch, or of the
+rows of one stage (the page sends their ids).
+
+Staff (2026-12-03): these files are the ONLY statement / report / bank file of a missed staff salary (the month's regular
+ones leave every Missed Payroll row out: "separate only"). They say Confirmed / Finalized for Cleared / Done (the page's
+words) and the Staff Payroll page the employee was moved from; a staff entry only moved here (no figures yet) is never in
+them. Production reads as before.
 """
 
 from __future__ import annotations
@@ -26,6 +35,23 @@ STATUS_TEXT = {
     MissedPayroll.STATUS_PAID: "PAID",
 }
 CATEGORY_TEXT = {k: v.upper() for k, v in lists.CATEGORY_LABELS.items()}
+
+
+def status_text(entry: MissedPayroll) -> str:
+    """The Status column: GENERATED / CLEARED / DONE / PAID; staff CONFIRMED / FINALIZED for Cleared / Done."""
+    if entry.kind == engine.KIND_STAFF:
+        return lists.status_word(entry).upper()
+    return STATUS_TEXT.get(entry.status, entry.status.upper())
+
+
+def why_text(entry: MissedPayroll) -> str:
+    """The "Why missed" column: the reason; a staff entry moved here says the Staff Payroll page it came from."""
+    if entry.kind == engine.KIND_STAFF and entry.moved_from:
+        origin = lists.MOVED_FROM_LABELS.get(entry.moved_from, entry.moved_from)
+        if entry.category == "no_salary":
+            return f"{origin} (salary not fixed)"
+        return origin
+    return lists.CATEGORY_LABELS.get(entry.category, entry.category)
 
 
 def objects(entry: MissedPayroll) -> tuple[Payroll, SalarySlip]:
@@ -88,8 +114,8 @@ def statement_values(entries: list[MissedPayroll]) -> dict[int, dict]:
             )
         else:
             values = _production_values(payroll, slip, bd, start, end)
-        values["status"] = STATUS_TEXT.get(entry.status, entry.status.upper())
-        values["category"] = CATEGORY_TEXT.get(entry.category, entry.category.upper())
+        values["status"] = status_text(entry)
+        values["category"] = why_text(entry).upper()
         out[entry.id] = values
     return out
 
@@ -145,7 +171,15 @@ def _company() -> str:
     return (name or "UK TEXTILES").upper()
 
 
-def build_statement_xlsx(entries: list[MissedPayroll], kind: str, month: int, year: int) -> bytes:
+def batch_line(batch) -> str:
+    """ " - Batch MPB-S-2026-08-001 (paid on 03-12-2026)" under a title, or ""."""
+    if batch is None:
+        return ""
+    paid = f" (paid on {batch.paid_on:%d-%m-%Y})" if batch.paid_on else ""
+    return f" - Batch {batch.code}{paid}"
+
+
+def build_statement_xlsx(entries: list[MissedPayroll], kind: str, month: int, year: int, batch=None) -> bytes:
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
 
@@ -156,7 +190,10 @@ def build_statement_xlsx(entries: list[MissedPayroll], kind: str, month: int, ye
     ws.title = "Salary Statement"
     period = engine.label(month, year)
     ws.append(
-        [f"{_company()} - Missed Payroll Salary Statement ({'Staff' if kind == 'staff' else 'Production'}) {period}"]
+        [
+            f"{_company()} - Missed Payroll Salary Statement ({'Staff' if kind == 'staff' else 'Production'}) "
+            f"{period}{batch_line(batch)}"
+        ]
     )
     ws["A1"].font = Font(bold=True, size=13)
     ws.append([f"Printed {datetime.now():%d-%m-%Y %H:%M}. Amounts in Rs."])
@@ -204,7 +241,7 @@ def build_statement_xlsx(entries: list[MissedPayroll], kind: str, month: int, ye
     return out.getvalue()
 
 
-def build_statement_pdf(entries: list[MissedPayroll], kind: str, month: int, year: int) -> bytes:
+def build_statement_pdf(entries: list[MissedPayroll], kind: str, month: int, year: int, batch=None) -> bytes:
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A3, landscape
     from reportlab.lib.styles import ParagraphStyle
@@ -233,13 +270,18 @@ def build_statement_pdf(entries: list[MissedPayroll], kind: str, month: int, yea
     head = ParagraphStyle("H", fontName=FONT_BODY_BOLD, fontSize=7, leading=8.5, textColor=colors.white)
     band = colors.HexColor("#0E4B3A")
     kind_label = "Staff" if kind == engine.KIND_STAFF else "Production"
+    about = (
+        "Staff the regular payroll did not pay, moved to and worked out on the Missed Payroll page. Paid separately: "
+        "none of them is in the month's regular salary statement or bank file."
+        if kind == engine.KIND_STAFF
+        else "Employees the regular payroll missed, worked out on the Missed Payroll page. Status DONE / PAID: in the "
+        "month's payroll."
+    )
     story = [
-        Paragraph(f"{_company()} - Missed Payroll Salary Statement ({kind_label}) {period}", title_style),
         Paragraph(
-            "Employees the regular payroll missed, worked out on the Missed Payroll page. Status DONE / PAID: in the "
-            f"month's payroll. Amounts in Rs. Printed {datetime.now():%d-%m-%Y %H:%M}.",
-            sub_style,
+            f"{_company()} - Missed Payroll Salary Statement ({kind_label}) {period}{batch_line(batch)}", title_style
         ),
+        Paragraph(f"{about} Amounts in Rs. Printed {datetime.now():%d-%m-%Y %H:%M}.", sub_style),
         Spacer(1, 0.35 * cm),
     ]
     usable = page[0] - 2 * cm
@@ -347,20 +389,34 @@ REPORT_HEADERS = [
 ]
 
 
-def build_report_xlsx(entries: list[MissedPayroll], kind: str, month: int, year: int) -> bytes:
+def report_headers(kind: str) -> list[str]:
+    """The report's columns; staff say Moved from / Confirmed / Finalized (the page's words)."""
+    if kind != engine.KIND_STAFF:
+        return list(REPORT_HEADERS)
+    words = {"Why missed": "Moved from", "Cleared": "Confirmed", "Done": "Finalized"}
+    return [words.get(h, h) for h in REPORT_HEADERS]
+
+
+def build_report_xlsx(entries: list[MissedPayroll], kind: str, month: int, year: int, batch=None) -> bytes:
+    """The Missed Payroll statement (Excel; the page's "payroll report" before 2026-12-03): one line per entry with
+    its figures, status and who did what."""
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
 
     wb = Workbook()
     ws = wb.active
-    ws.title = "Missed Payroll"
+    ws.title = "Missed Payroll Statement"
     ws.append(
-        [f"Missed Payroll ({'Staff' if kind == 'staff' else 'Production'}) {engine.label(month, year)} - {_company()}"]
+        [
+            f"Missed Payroll Statement ({'Staff' if kind == 'staff' else 'Production'}) {engine.label(month, year)}"
+            f"{batch_line(batch)} - {_company()}"
+        ]
     )
     ws["A1"].font = Font(bold=True, size=13)
     ws.append([f"Printed {datetime.now():%d-%m-%Y %H:%M}. Amounts in Rs."])
     ws.append([])
-    ws.append(REPORT_HEADERS)
+    headers = report_headers(kind)
+    ws.append(headers)
     for c in ws[4]:
         c.font = Font(bold=True, color="FFFFFF")
         c.fill = PatternFill("solid", fgColor="0E4B3A")
@@ -383,8 +439,8 @@ def build_report_xlsx(entries: list[MissedPayroll], kind: str, month: int, year:
                 emp.designation.title if emp.designation_id and emp.designation else "",
                 lists._unit(emp),
                 (emp.status or "").title(),
-                lists.CATEGORY_LABELS.get(e.category, e.category),
-                e.get_status_display(),
+                why_text(e),
+                status_text(e).capitalize(),
                 coverage.day_count(pay_days) if kind == engine.KIND_PRODUCTION else payroll.total_working_days,
                 float(payroll.present_days),
                 float(payroll.absent_days),
@@ -405,8 +461,10 @@ def build_report_xlsx(entries: list[MissedPayroll], kind: str, month: int, year:
                 f"{e.paid_on:%d-%m-%Y}" if e.paid_on else "",
             ]
         )
-    for i, h in enumerate(REPORT_HEADERS, start=1):
-        ws.column_dimensions[ws.cell(row=4, column=i).column_letter].width = 26 if h in ("Name", "Why missed") else 14
+    for i, h in enumerate(headers, start=1):
+        ws.column_dimensions[ws.cell(row=4, column=i).column_letter].width = (
+            26 if h in ("Name", "Why missed", "Moved from") else 14
+        )
     for row in ws.iter_rows(min_row=5, min_col=12, max_col=21):
         for c in row:
             c.number_format = "#,##0.00"
@@ -416,20 +474,20 @@ def build_report_xlsx(entries: list[MissedPayroll], kind: str, month: int, year:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-#  Bank file (only Done and not yet paid)
+#  Bank file (one payment batch only)
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-def bank_check(entries: list[MissedPayroll]) -> dict:
+def bank_check(entries: list[MissedPayroll], batch) -> dict:
+    """Who a payment batch's bank file pays (its paid entries with a bank account and an IFSC code, at the NET) and who
+    it leaves out, and why."""
     included, left_out = [], []
     total = Decimal("0")
     for e in sorted(entries, key=lambda x: x.employee.employee_code):
         emp = e.employee
         base = {"employeeId": emp.id, "code": emp.employee_code, "name": lists._name(emp)}
-        if e.status == MissedPayroll.STATUS_PAID:
-            reason = "Already marked paid"
-        elif e.status != MissedPayroll.STATUS_DONE:
-            reason = "Not Done yet: only a payroll marked Done is paid"
+        if e.batch_id != batch.id or e.status != MissedPayroll.STATUS_PAID:
+            reason = f"Not paid in batch {batch.code}"
         elif lists._bank_issue(emp):
             reason = lists._bank_issue(emp)
         elif e.net <= 0:
@@ -444,12 +502,12 @@ def bank_check(entries: list[MissedPayroll]) -> dict:
     return {"included": included, "total": float(total), "leftOut": left_out}
 
 
-def build_bank_xlsx(entries: list[MissedPayroll], sheet: str) -> bytes:
+def build_bank_xlsx(entries: list[MissedPayroll], sheet: str, batch) -> bytes:
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
     from openpyxl.utils import get_column_letter
 
-    result = bank_check(entries)
+    result = bank_check(entries, batch)
     paying = {row["employeeId"] for row in result["included"]}
     wb = Workbook()
     ws = wb.active

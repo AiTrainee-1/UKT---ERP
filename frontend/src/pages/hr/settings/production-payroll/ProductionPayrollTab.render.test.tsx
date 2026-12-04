@@ -5,9 +5,10 @@ import ProductionPayrollTab from "../ProductionPayrollTab";
 import { PRODUCTION_PAYROLL_SETTINGS } from "../ProductionPayrollTab.meta";
 
 // jsdom render checks of Settings -> Production Payroll with a fake server: the five sub-tabs (the read-only Overview, one per
-// pay cycle, Pay & Bonus), the live next-period example of each cycle worked out from what is typed (and the server's answer for
-// the saved rule), the "Not set" warning of a cycle without a first period start, each cycle's Save sending only its period
-// keys (never a late value, so it can never overwrite what Late Detection saved), and Pay & Bonus sending only what changed.
+// pay cycle, Pay & Bonus), the next periods of each cycle as the SERVER answers them (2026-12-03: the saved schedule, or the
+// server's preview of what is typed, never the page's own maths), the "Not set" warning of a cycle without a first period
+// start, each cycle's Save sending only its period keys (never a late value, so it can never overwrite what Late Detection
+// saved), the schedule tools (history, Reset, Remove generated payroll), and Pay & Bonus sending only what changed.
 
 const { toast } = vi.hoisted(() => ({ toast: vi.fn() }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast }), toast }));
@@ -76,6 +77,153 @@ const RUNS: Record<string, unknown[]> = {
   biweekly: [],
   monthly: [],
 };
+type Period = { periodStart: string; periodEnd: string; days: number; label: string; periodEnded?: boolean };
+const per = (periodStart: string, periodEnd: string, days: number, label: string, periodEnded = false): Period => ({
+  periodStart,
+  periodEnd,
+  days,
+  label,
+  periodEnded,
+});
+/** The server's schedule of each saved rule (production_schedule_views.production_schedule), today Mon 12 Oct 2026. */
+const SCHEDULE_VIEW: Record<string, { current: Period; next: Period; then: Period[] } | null> = {
+  weekly: {
+    current: per("2026-10-12", "2026-10-18", 7, "12 Oct – 18 Oct 2026"),
+    next: per("2026-10-05", "2026-10-11", 7, "5 Oct – 11 Oct 2026", true),
+    then: [
+      per("2026-10-12", "2026-10-18", 7, "12 Oct – 18 Oct 2026"),
+      per("2026-10-19", "2026-10-25", 7, "19 Oct – 25 Oct 2026"),
+      per("2026-10-26", "2026-11-01", 7, "26 Oct – 1 Nov 2026"),
+    ],
+  },
+  biweekly: {
+    current: per("2026-10-05", "2026-10-18", 14, "5 Oct – 18 Oct 2026"),
+    next: per("2026-09-21", "2026-10-04", 14, "21 Sep – 4 Oct 2026", true),
+    then: [
+      per("2026-10-05", "2026-10-18", 14, "5 Oct – 18 Oct 2026"),
+      per("2026-10-19", "2026-11-01", 14, "19 Oct – 1 Nov 2026"),
+      per("2026-11-02", "2026-11-15", 14, "2 Nov – 15 Nov 2026"),
+    ],
+  },
+  monthly: null,
+};
+const DRAFTS = [
+  {
+    ...per("2026-09-28", "2026-10-04", 7, "28 Sep – 4 Oct 2026", true),
+    people: 2,
+    inactive: 1,
+    net: 7000,
+    onSchedule: true,
+  },
+];
+function scheduleFor(cycle: string, frontier: string | null) {
+  const view = SCHEDULE_VIEW[cycle];
+  const label = { weekly: "Weekly", biweekly: "BiWeekly", monthly: "Monthly" }[cycle];
+  return {
+    cycle,
+    label,
+    frontier,
+    history: [],
+    historyText: frontier ? "Monday weeks." : null,
+    configError: view
+      ? null
+      : `Set the first period start date for ${label} in Settings -> Production Payroll -> ${label}.`,
+    aligned: true,
+    current: view?.current ?? null,
+    next: view?.next ?? null,
+    then: view?.then ?? [],
+    generatedPeriods: cycle === "weekly" ? DRAFTS : [],
+    reset: {
+      cycle,
+      label,
+      frontier,
+      effectiveFrom: frontier ? "2026-09-28" : null,
+      after: view,
+      drafts: cycle === "weekly" ? DRAFTS : [],
+      people: cycle === "weekly" ? 2 : 0,
+      net: cycle === "weekly" ? 7000 : 0,
+      problem: null,
+    },
+    wholeCompany: true,
+    can: { reset: true, remove: true },
+    why: { reset: null, remove: null },
+  };
+}
+/**
+ * The server's preview of the values typed (production_schedule_views.production_schedule_preview), for the values these
+ * tests type. Weekly is finalized up to Sun 4 Oct, so a new week start applies from Mon 5 Oct with one longer period.
+ */
+function previewFor(params: URLSearchParams) {
+  const cycle = params.get("cycle") ?? "";
+  const weekStart = params.get("weekStart") ?? "monday";
+  const anchorDate = params.get("anchorDate") ?? "";
+  const label = { weekly: "Weekly", biweekly: "BiWeekly", monthly: "Monthly" }[cycle];
+  const base = { cycle, label, problem: null, current: null, draftsReplaced: [], gapDays: [] };
+  const view = (next: Period, then: Period[], extra: Record<string, unknown> = {}) => ({
+    current: next,
+    next,
+    then,
+    history: [],
+    historyText: null,
+    aligned: true,
+    weekStart,
+    anchorDate: anchorDate || null,
+    firstPeriod: null,
+    effectiveFrom: null,
+    ...extra,
+  });
+  if (cycle === "weekly" && weekStart === "sunday") {
+    const first = per("2026-10-05", "2026-10-17", 13, "5 Oct – 17 Oct 2026");
+    return {
+      ...base,
+      frontier: "2026-10-04",
+      proposed: view(first, [per("2026-10-18", "2026-10-24", 7, "18 Oct – 24 Oct 2026")], {
+        firstPeriod: first,
+        effectiveFrom: "2026-10-05",
+        historyText: "Sunday weeks from 5 Oct 2026; Monday weeks before.",
+      }),
+      change: { anchorMoved: false, effectiveFrom: "2026-10-05", firstPeriod: first },
+    };
+  }
+  if (cycle === "weekly") {
+    // no frontier in this answer: the rule replaces the old one, and the Monday-week drafts are replaced when generated
+    return {
+      ...base,
+      frontier: null,
+      proposed: view(per("2026-09-30", "2026-10-06", 7, "30 Sep – 6 Oct 2026", true), []),
+      change: { anchorMoved: false, effectiveFrom: null, firstPeriod: null },
+      draftsReplaced: DRAFTS,
+    };
+  }
+  if (cycle === "monthly" && anchorDate === "2026-10-07") {
+    return {
+      ...base,
+      frontier: null,
+      proposed: view(
+        per("2026-10-12", "2026-11-08", 28, "12 Oct – 8 Nov 2026"),
+        [per("2026-11-09", "2026-12-06", 28, "9 Nov – 6 Dec 2026")],
+        { anchorDate: "2026-10-12" },
+      ),
+      change: { anchorMoved: true, effectiveFrom: null, firstPeriod: null },
+    };
+  }
+  if (cycle === "monthly" && anchorDate === "2026-08-31") {
+    return {
+      ...base,
+      frontier: "2026-09-27",
+      problem: "Monthly first period start Mon 31 Aug 2026 is inside a finalized period.",
+      proposed: null,
+      change: null,
+    };
+  }
+  return {
+    ...base,
+    frontier: null,
+    proposed: view(per("2026-10-05", "2026-11-01", 28, "5 Oct – 1 Nov 2026"), []),
+    change: { anchorMoved: false, effectiveFrom: null, firstPeriod: null },
+  };
+}
+
 const SHIFTS = [
   {
     id: 1,
@@ -103,10 +251,12 @@ const SHIFTS = [
 
 let page: RenderedPage | undefined;
 let puts: Record<string, unknown>[];
+let posts: { path: string; body: Record<string, unknown> }[];
 let stored: Record<string, Stored>;
 
 beforeEach(() => {
   puts = [];
+  posts = [];
   toast.mockClear();
   vi.setSystemTime(new Date(2026, 9, 12, 10, 0, 0)); // Mon 12 Oct 2026
 });
@@ -122,7 +272,12 @@ afterEach(() => {
  * keys sent change, null clears a key) and answers the way it does (every cycle, every key, shared values filled in).
  */
 async function open(
-  options: { saved?: Record<string, unknown>; stored?: Record<string, Stored>; readOnly?: boolean } = {},
+  options: {
+    saved?: Record<string, unknown>;
+    stored?: Record<string, Stored>;
+    readOnly?: boolean;
+    frontier?: string | null;
+  } = {},
 ) {
   let base: Record<string, unknown> = { ...SAVED, ...options.saved };
   stored = JSON.parse(JSON.stringify(options.stored ?? STORED));
@@ -164,6 +319,67 @@ async function open(
         return { ...base, prodCycles: respond() };
       },
       "/api/payroll/production/next-period": (params) => NEXT[params.get("cycle") ?? ""] as object,
+      // the schedule (2026-12-03): the saved rule's periods, the server's preview of what is typed, Reset and Remove
+      "/api/payroll/production/schedule": (params) => scheduleFor(params.get("cycle") ?? "", options.frontier ?? null),
+      "/api/payroll/production/schedule/preview": (params) => previewFor(params),
+      "/api/payroll/production/schedule/reset": (_params, init) => {
+        posts.push({ path: "reset", body: JSON.parse(String(init?.body)) as Record<string, unknown> });
+        const view = SCHEDULE_VIEW.weekly!;
+        return {
+          cycle: "weekly",
+          label: "Weekly",
+          frontier: null,
+          effectiveFrom: null,
+          after: { ...view, history: [], historyText: null, aligned: true },
+          removed: DRAFTS,
+          people: 2,
+          net: 7000,
+        };
+      },
+      "/api/payroll/production/schedule/remove-preview": (params) => ({
+        ...DRAFTS[0],
+        cycle: params.get("cycle"),
+        label: "28 Sep – 4 Oct 2026",
+        rows: [
+          {
+            payrollId: 1,
+            employeeId: 1,
+            employeeCode: "W1",
+            name: "Asha K",
+            employeeStatus: "active",
+            net: 3500,
+            cleared: false,
+            parked: false,
+          },
+          {
+            payrollId: 2,
+            employeeId: 2,
+            employeeCode: "W2",
+            name: "Ravi M",
+            employeeStatus: "inactive",
+            net: 3500,
+            cleared: false,
+            parked: false,
+          },
+        ],
+        kept: [],
+        excess: [],
+        refusal: null,
+        can: true,
+        why: null,
+      }),
+      "/api/payroll/production/schedule/remove": (_params, init) => {
+        posts.push({ path: "remove", body: JSON.parse(String(init?.body)) as Record<string, unknown> });
+        return {
+          ...DRAFTS[0],
+          label: "28 Sep – 4 Oct 2026",
+          rows: [],
+          kept: [],
+          excess: [],
+          refusal: null,
+          reason: "x",
+        };
+      },
       // the Overview's cards: one request for all three cycles (production_cycles_summary), as the server answers it
       "/api/payroll/production/cycles": () => ({
         cycles: (["weekly", "biweekly", "monthly"] as const).map((cycle) => {
@@ -312,34 +528,42 @@ describe("Settings -> Production Payroll", () => {
     expect(q('[data-testid="weekly-late-pointer"] a')?.getAttribute("href")).toBe(
       "/hr/settings?tab=late_detection#weekly-late-allowance",
     );
-    // worked out from the values on screen and the latest WEEKLY period generated (28 Sep - 4 Oct; the later row
-    // without a stamped cycle does not count)
+    // the server's schedule of the saved rule (2026-12-03), never this page's own maths
     const preview = text('[data-testid="weekly-next-period-preview"]');
-    expect(preview).toContain("Latest Weekly period generated: 28 Sep - 4 Oct 2026");
-    expect(preview).toContain("5 Oct - 11 Oct 2026 (7 days)");
+    expect(preview).toContain("With the saved settings. Nothing is finalized or paid on Weekly yet.");
+    expect(preview).toContain("5 Oct – 11 Oct 2026 (7 days)");
     expect(preview).toContain("now (it has ended)");
-    expect(preview).toContain("12 Oct - 18 Oct 2026, 19 Oct - 25 Oct 2026");
+    expect(preview).toContain("12 Oct – 18 Oct 2026, 19 Oct – 25 Oct 2026");
     expect(preview).toContain("2026-10-05 to 2026-10-11 (ended)");
+    expect(requestsTo("/api/payroll/production/schedule?cycle=weekly")).toHaveLength(1);
+    expect(requestsTo("/api/payroll/production/schedule/preview")).toHaveLength(0); // nothing typed: no preview asked
     expect(text('[data-testid="weekly-current"]')).toContain("Mon 12 Oct – Sun 18 Oct 2026");
     // only the open cycle's rows and next period are asked for
     expect(requestsTo("/api/payroll/production?cycle=weekly&limit=20")).toHaveLength(1);
     expect(requestsTo("/api/payroll/production?cycle=biweekly")).toHaveLength(0);
   });
 
-  it("warns when a new week start covers days already generated, and the Weekly save sends only that cycle's period rule", async () => {
-    await open();
+  it("after a finalized period a new week start applies from the next day: the server's first period, confirmed before the save", async () => {
+    await open({ frontier: "2026-10-04" });
     await openSubTab("Weekly");
     await choose("#weekly-week-start-input", "sunday");
-    expect(text('[data-testid="weekly-current"]')).toContain("Sun 11 Oct – Sat 17 Oct 2026");
-    // Sunday weeks: the period holding Mon 5 Oct is 4-10 Oct, and Sun 4 Oct is already in a Weekly payslip
+    // the server's preview of the values typed: from Mon 5 Oct (the day after the last finalized day) to the end of the
+    // first Sunday week starting on or after it
+    expect(requestsTo("/api/payroll/production/schedule/preview?cycle=weekly&weekStart=sunday")).toHaveLength(1);
     const preview = text('[data-testid="weekly-next-period-preview"]');
-    expect(preview).toContain("4 Oct - 10 Oct 2026 (7 days)");
-    expect(preview).toContain("4 Oct - 4 Oct 2026 is already generated");
+    expect(preview).toContain("Worked out by the server from the values on screen");
+    expect(preview).toContain("Mon 5 Oct 2026 (the day after the last finalized day, Sun 4 Oct 2026)");
+    expect(preview).toContain("First period after the change5 Oct – 17 Oct 2026 (13 days)");
+    expect(preview).toContain("Sunday weeks from 5 Oct 2026; Monday weeks before.");
+    expect(text('[data-testid="weekly-next"]')).toContain("Mon 5 Oct – Sat 17 Oct 2026");
     await press("Save Weekly settings");
-    expect(text('[data-testid="confirm-settings-save"]')).toContain("Save anyway");
+    expect(text('[data-testid="confirm-settings-save"]')).toContain("Save");
     expect(text('[role="alertdialog"]')).toContain("Monday -> Sunday");
+    expect(text('[data-testid="weekly-confirm-server"]')).toContain(
+      "First period after the change: 5 Oct – 17 Oct 2026 (13 days)",
+    );
     expect(puts).toHaveLength(0);
-    await press("Save anyway");
+    await press("Save");
     expect(puts).toEqual([{ prodCycles: { weekly: { weekStart: "sunday", anchorDate: null } } }]);
     expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Weekly settings saved" }));
     // the server's next period for the cycle is asked again after the save
@@ -363,20 +587,22 @@ describe("Settings -> Production Payroll", () => {
     expect([...select.options].map((o) => o.textContent)).toContain("Wednesday (weeks run Wednesday to Tuesday)");
 
     await choose("#weekly-week-start-input", "wednesday");
-    // Wednesday weeks: the one holding Mon 12 Oct runs Wed 7 Oct to Tue 13 Oct
-    expect(text('[data-testid="weekly-current"]')).toContain("Wed 7 Oct – Tue 13 Oct 2026");
-    // and the one holding Mon 5 Oct (the day after the latest generated Weekly period) starts inside that period
+    // nothing finalized yet: the new rule replaces the old one, and the server lists the drafts the new weeks replace
     const preview = text('[data-testid="weekly-next-period-preview"]');
-    expect(preview).toContain("30 Sep - 6 Oct 2026 (7 days)");
-    expect(preview).toContain("30 Sep - 4 Oct 2026 is already generated");
+    expect(preview).toContain("30 Sep – 6 Oct 2026 (7 days)");
+    expect(preview).toContain("every Weekly period (nothing finalized or paid yet)");
+    expect(text('[data-testid="weekly-preview-drafts"]')).toContain(
+      "28 Sep – 4 Oct 2026 (7 days)2 payslips (1 inactive)",
+    );
     await press("Save Weekly settings");
-    await press("Save anyway");
+    expect(text('[data-testid="weekly-confirm-server"]')).toContain("28 Sep – 4 Oct 2026");
+    await press("Save");
     expect(puts).toEqual([{ prodCycles: { weekly: { weekStart: "wednesday", anchorDate: null } } }]);
     await openSubTab("Overview");
     expect(text('[data-testid="production-cycle-summary-weekly"]')).toContain("Week runsWednesday → Tuesday");
   });
 
-  it("Monthly says it cannot be generated until a first period start is chosen, and moves any date back to the start weekday", async () => {
+  it("Monthly says it cannot be generated until a first period start is chosen, and the server moves a date forward to the start weekday", async () => {
     await open();
     await openSubTab("Monthly");
     expect(text('[data-testid="monthly-date-missing"]')).toBe(
@@ -393,19 +619,27 @@ describe("Settings -> Production Payroll", () => {
     await page!.type("#monthly-first-period-input", "2026-10-07"); // a Wednesday
     expect(q('[data-testid="monthly-date-missing"]')).toBeNull();
     preview = text('[data-testid="monthly-next-period-preview"]');
-    expect(preview).toContain("First period start Wed 7 Oct 2026moved back to Mon 5 Oct 2026");
-    // no Monthly period generated yet; the four weeks holding today (5 Oct - 1 Nov) have not ended, so the one before
-    expect(preview).toContain("7 Sep - 4 Oct 2026 (28 days)");
-    expect(preview).toContain("now (it has ended)");
-    expect(preview).toContain("5 Oct - 1 Nov 2026, 2 Nov - 29 Nov 2026");
-    expect(text('[data-testid="monthly-current"]')).toContain("Mon 5 Oct – Sun 1 Nov 2026");
+    // the server's answer: never earlier than chosen, so the first period starts on Mon 12 Oct and has not ended yet
+    expect(preview).toContain("First period startmoved forward to Mon 12 Oct 2026");
+    expect(preview).toContain("12 Oct – 8 Nov 2026 (28 days)");
+    expect(preview).toContain("from Mon 9 Nov 2026, the day after its last day");
+    expect(text('[data-testid="monthly-first-start"]')).toContain("Mon 12 Oct 2026");
+    expect(text('[data-testid="monthly-first-start"]')).toContain("moved forward to the start weekday");
+    expect(page!.text()).toContain("Saved as Mon 12 Oct 2026: a date is moved forward to the start weekday.");
 
     await press("Save Monthly settings");
     expect(q('[role="alertdialog"]')).toBeNull();
     expect(puts).toEqual([{ prodCycles: { monthly: { weekStart: "monday", anchorDate: "2026-10-07" } } }]);
     expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Monthly settings saved" }));
-    await openSubTab("Overview");
-    expect(text('[data-testid="production-cycle-summary-monthly"]')).toContain("First periodMon 5 Oct 2026");
+  });
+
+  it("a value the server refuses cannot be saved, and says why", async () => {
+    await open();
+    await openSubTab("Monthly");
+    await page!.type("#monthly-first-period-input", "2026-08-31");
+    expect(text('[data-testid="monthly-preview-problem"]')).toContain("is inside a finalized period");
+    expect(buttonNamed("Save Monthly settings")?.disabled).toBe(true);
+    expect(puts).toHaveLength(0);
   });
 
   it("a cycle's period save never carries a late value, so it cannot overwrite what Late Detection saved", async () => {
@@ -440,22 +674,16 @@ describe("Settings -> Production Payroll", () => {
     expect(page!.text()).not.toContain("Not saved yet");
   });
 
-  it("tells a branch login its next period follows its own branch's latest generated one, and locks nothing by itself", async () => {
-    // the server counts the latest generated period per branch (production_period.py last_generated_cycle_end), and the
-    // payroll list a branch login reads is its own branch's: so its own latest period is shown, not hidden
+  it("tells a branch login the pay periods are one company-wide schedule, which it sees but cannot change", async () => {
+    // 2026-12-03: the server refuses a branch's week start / first period start (company_wide_rule)
     await open({ saved: { companyWideRulesEditable: false } });
     const notice = text('[data-testid="settings-branch-notice"]');
-    expect(notice).toContain("continues from the latest period generated for your branch's own employees");
-    expect(notice).not.toContain("company-wide");
+    expect(notice).toContain("one schedule for the whole company");
     await openSubTab("Weekly");
-    expect(text('[data-testid="weekly-next-period-preview"]')).toContain(
-      "Latest Weekly period generated for your branch: 28 Sep - 4 Oct 2026",
-    );
-    expect(text('[data-testid="weekly-next"]')).toContain(
-      "It follows the latest Weekly period generated for your branch.",
-    );
-    expect(requestsTo("/api/payroll/production?cycle=weekly&limit=20")).toHaveLength(1);
-    expect(input("#weekly-week-start-input").disabled).toBe(false);
+    expect(text('[data-testid="weekly-company-wide"]')).toContain("only an administrator can change them");
+    expect(input("#weekly-week-start-input").disabled).toBe(true);
+    expect(input("#weekly-first-period-input").disabled).toBe(true);
+    expect(text('[data-testid="weekly-next"]')).toContain("Mon 5 Oct – Sun 11 Oct 2026");
   });
 
   it("shows each cycle at a glance: the week, the length, the first period, the PF / ESI factor and the periods ahead", async () => {
@@ -480,7 +708,7 @@ describe("Settings -> Production Payroll", () => {
     await choose("#biweekly-week-start-input", "wednesday");
     expect(text('[data-testid="biweekly-week-runs"]')).toContain("Wednesday → Tuesday");
     expect(text('[data-testid="biweekly-week-runs-line"]')).toBe("Week runs Wednesday → Tuesday");
-    expect(text('[data-testid="biweekly-first-start"]')).toContain("Wed 16 Sep 2026");
+    expect(text('[data-testid="biweekly-first-start"]')).toContain("Wed 23 Sep 2026"); // 21 Sep moved FORWARD
     expect(q('[data-testid="biweekly-card-unsaved"]')).not.toBeNull();
 
     await openSubTab("Monthly");
@@ -496,6 +724,48 @@ describe("Settings -> Production Payroll", () => {
     expect(
       [...document.body.querySelectorAll<HTMLElement>('[data-testid="weekly-strip"] li')].map((li) => li.dataset.tags),
     ).toEqual(["generated", "next", "today", "", ""]);
+  });
+
+  it("shows the schedule's history and frontier, and Reset lists the drafts it removes before it does anything", async () => {
+    await open({ frontier: "2026-09-27" });
+    await openSubTab("Weekly");
+    expect(text('[data-testid="weekly-schedule-history"]')).toContain("Monday weeks.");
+    expect(text('[data-testid="weekly-schedule-frontier"]')).toContain("Last finalized or paid day: Sun 27 Sep 2026.");
+    await press("Reset");
+    const dialog = text('[data-testid="weekly-reset-dialog"]');
+    expect(dialog).toContain("applies from Mon 28 Sep 2026");
+    expect(dialog).toContain("The next period becomes 5 Oct – 11 Oct 2026 (7 days).");
+    expect(text('[data-testid="weekly-reset-drafts"]')).toContain(
+      "28 Sep – 4 Oct 2026 (7 days)2 payslips (1 inactive) · net ₹7,000.00",
+    );
+    expect(posts).toHaveLength(0);
+    await press("Reset and remove 2 draft payslips");
+    expect(posts).toEqual([{ path: "reset", body: { cycle: "weekly", confirm: true } }]);
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Weekly periods reset" }));
+  });
+
+  it("Remove generated payroll shows what goes and needs a reason", async () => {
+    await open();
+    await openSubTab("Weekly");
+    await press("See what goes");
+    const rows = text('[data-testid="weekly-remove-rows"]');
+    expect(rows).toContain("Asha K W1₹3,500.00");
+    expect(rows).toContain("Ravi M W2inactive₹3,500.00");
+    expect(buttonNamed("Remove 2 draft payslips")?.disabled).toBe(true); // no reason yet
+    await page!.type("#weekly-remove-reason", "generated too early");
+    await press("Remove 2 draft payslips");
+    expect(posts).toEqual([
+      {
+        path: "remove",
+        body: {
+          cycle: "weekly",
+          periodStart: "2026-09-28",
+          periodEnd: "2026-10-04",
+          reason: "generated too early",
+          confirm: true,
+        },
+      },
+    ]);
   });
 
   it("view only: every field and every Save button is disabled", async () => {
@@ -521,7 +791,7 @@ describe("Settings -> Production Payroll", () => {
     await open();
     expect(tabNamed("BiWeekly")?.getAttribute("aria-selected")).toBe("true");
     expect(q('[data-setting-id="biweekly-first-period"]')).not.toBeNull();
-    expect(text('[data-testid="biweekly-next-period-preview"]')).toContain("21 Sep - 4 Oct 2026 (14 days)");
+    expect(text('[data-testid="biweekly-next-period-preview"]')).toContain("21 Sep – 4 Oct 2026 (14 days)");
     page!.unmount();
     window.history.replaceState(null, "", "/hr/settings?tab=production_payroll#default-salary-per-shift");
     await open();

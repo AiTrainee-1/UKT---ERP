@@ -32,6 +32,7 @@ export function ViewSwitch<T extends string>({
   accent,
   ariaLabel = "Payroll views",
   className,
+  wrap = false,
 }: {
   options: ViewOption<T>[];
   value: T;
@@ -39,12 +40,18 @@ export function ViewSwitch<T extends string>({
   accent: "indigo" | "amber";
   ariaLabel?: string;
   className?: string;
+  /** Wrap onto a second line on a narrow screen instead of scrolling sideways (Staff Payroll's sub-pages, 2026-12-03). */
+  wrap?: boolean;
 }) {
   return (
     <div
       role="tablist"
       aria-label={ariaLabel}
-      className={cn("inline-flex max-w-full gap-1 overflow-x-auto rounded-2xl bg-slate-100/80 p-1", className)}
+      className={cn(
+        "max-w-full gap-1 rounded-2xl bg-slate-100/80 p-1",
+        wrap ? "inline-flex flex-wrap" : "inline-flex overflow-x-auto",
+        className,
+      )}
       data-testid="view-switch"
     >
       {options.map((o) => {

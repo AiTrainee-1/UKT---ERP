@@ -181,9 +181,15 @@ export type CycleRule = {
 export const missingDateError = (cycle: PayCycle): string =>
   `Set the first period start date for ${CYCLE_INFO[cycle].label} in Settings -> Production Payroll -> ${CYCLE_INFO[cycle].label}.`;
 
-/** `day` moved back to the cycle's start weekday (it stays put when already on it). */
+/** `day` moved back to the cycle's start weekday (it stays put when already on it): how a SAVED first period start
+ * from before 2026-12-03 is read. */
 export const snapToWeekStart = (day: Day, weekStart: string): Day =>
   addDays(day, -((weekdayOf(day) - START_WEEKDAY[normalizeWeekStart(weekStart)] + 7) % 7));
+
+/** `day` moved FORWARD to the cycle's start weekday: how a changed first period start is saved since 2026-12-03 (a first
+ * period never starts before the date chosen; production_schedule.forward_to). */
+export const forwardToWeekStart = (day: Day, weekStart: string): Day =>
+  addDays(day, (START_WEEKDAY[normalizeWeekStart(weekStart)] - weekdayOf(day) + 7) % 7);
 
 /**
  * The date a cycle's periods are counted from: the first period start moved back to the start weekday. Weekly needs no
@@ -347,7 +353,9 @@ export function periodStrip(
   for (let k = 1; k <= after; k += 1) {
     items.push(tagged({ start: addDays(next.period.start, k * days), end: addDays(next.period.end, k * days) }, []));
   }
-  return items;
+  // in date order (2026-12-04): the latest generated period can lie AFTER the next one to generate (an earlier period
+  // is still open), and then it belongs further down the strip, not first
+  return items.sort((a, b) => compareDays(a.period.start, b.period.start));
 }
 
 /** A saved rule in words: "Monday weeks", "Monday weeks counted from Mon 2 Feb 2026", "first period start not set". */

@@ -62,7 +62,7 @@ function cycleBlocks(cycle: PayCycle): ProductionSettingMeta[] {
       purpose:
         cycle === "weekly"
           ? "Optional for Weekly: every week starts on the weekday above whatever date is here, so Weekly periods are the same with or without it. It is kept so the three cycles are set up the same way."
-          : `The date the ${label} periods are counted from, forwards and backwards: it decides which week a ${weeks}-week period begins on. Any date works, it is moved back to the start weekday. Without it, ${label} payroll cannot be generated.`,
+          : `The date the ${label} periods are counted from, forwards and backwards: it decides which week a ${weeks}-week period begins on. Any date works, it is moved forward to the start weekday; a date inside a finalized period is refused. Without it, ${label} payroll cannot be generated.`,
       keywords: [...words, "anchor", "start date", "first period", "counted from"],
     },
   ];

@@ -180,8 +180,11 @@ def scope_payrolls(request: Request, scope: Scope):
             salary_mode=Payroll.SALARY_MODE_SHIFT, period_start=scope.period_start, period_end=scope.period_end
         ).filter(Q(pay_cycle=scope.cycle) | Q(pay_cycle__isnull=True, employee__production_pay_cycle=scope.cycle))
         # a worker parked in the period's New Joiners (joined during it, or moved here from another cycle) is not in the
-        # payroll until HR adds them (owner 2026-11-16): not on the statement, the issues or the rules, as on staff
-        qs = qs.filter(new_joiner_parked=False)
+        # payroll until HR adds them (owner 2026-11-16): not on the statement, the issues or the rules, as on staff; nor
+        # is a held worker or a Missed Payroll row (2026-12-03: This Period = production_period_workflow.MAIN_Q)
+        from .production_period_workflow import MAIN_Q as PRODUCTION_MAIN_Q
+
+        qs = qs.filter(PRODUCTION_MAIN_Q)
     qs = scope_to_branch(qs, request, field="employee__branch_id")
     # active employees only (owner 2026-11-10): the issues, rules and Salary Statement of the payroll pages never list a
     # deactivated employee's payroll, as the Payroll list and the exports do not
@@ -261,7 +264,12 @@ def _rules_response(request: Request, kind: str) -> Response:
     # The Settings page as the caller sees it: a branch login sees its branch's values, everyone else the company's.
     caller = resolver.for_branch(get_branch_scope(request))
     entries = []
+    policies = None
     if kind == KIND_STAFF:
+        # the Staff Payroll Rules page's own rules: who is paid, the workflow, pay days, advances ... (2026-12-03)
+        from .payroll_rules_overview import staff_policy_groups
+
+        policies = staff_policy_groups(scope.month, scope.year, resolver.base)
         assigned = assignments_on(
             [e.id for e in employees], date(scope.year, scope.month, 15)
         )  # the engine's reference day
@@ -313,7 +321,10 @@ def _rules_response(request: Request, kind: str) -> Response:
                     production_flags(emp, inp),
                 )
             )
-    return Response({"scope": scope.period_info(), "settings": settings_groups, "employees": entries})
+    body = {"scope": scope.period_info(), "settings": settings_groups, "employees": entries}
+    if policies is not None:
+        body["policies"] = policies
+    return Response(body)
 
 
 @api_view(["GET"])

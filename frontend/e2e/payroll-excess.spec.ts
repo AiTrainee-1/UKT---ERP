@@ -652,16 +652,15 @@ test("production: Not included gives the inactive worker's reason; the Payslip t
   expect(byCode["PX-W1"]).toBeUndefined();
   expect(byCode.E2E001).toMatchObject({ reasonCode: "staff" });
 
-  await openAs(page, `${WEEKLY}&view=not_included`);
-  const view = page.getByTestId("not-included-view");
+  // Not Included is a sub-page of its own since 2026-12-03: the inactive workers of the cycle ("all", not only the ones
+  // who worked or were paid in the period)
+  await openAs(page, `${WEEKLY}&view=not_included&ni2show=all`);
+  const view = page.getByTestId("pcp-not-included-page");
   await expect(view).toBeVisible({ timeout: 30_000 });
-  await expect(page.getByTestId("ni-category")).toContainText("Production");
-  await page.getByTestId("ni-search").fill("PX-W");
-  await expect(view.locator('li[data-testid^="ni-row-"]')).toHaveCount(1);
-  await expect(page.getByTestId(`ni-row-${ids.inactiveWorker}`)).toHaveAttribute("data-reason", "inactive");
-  await expect(page.getByTestId(`ni-row-${ids.inactiveWorker}-reason`)).toHaveText(
-    "Inactive employee: inactive workers are left out of the payroll.",
-  );
+  await page.getByTestId("pcp-ni2-filter-search").fill("PX-W");
+  await expect(view.locator('[data-testid^="pcp-ni2-row-"]')).toHaveCount(1);
+  await expect(page.getByTestId(`pcp-ni2-row-${ids.inactiveWorker}`)).toBeVisible();
+  await expect(page.getByTestId(`pcp-ni2-reason-${ids.inactiveWorker}`)).toHaveText(/^Inactive/);
 
   const slips = await api(
     request,

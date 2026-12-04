@@ -196,11 +196,28 @@ export type EmployeeRules = {
   flags: string[];
 };
 
+/**
+ * One group of the Staff Payroll Rules page's own rules (backend/api/payroll_rules_overview.py): who is paid, the month's
+ * workflow, pay days, leaving early, paid leave, advances and loans, Excess / Detection, rounding. `key` is stable
+ * ("eligibility", "workflow", "pay_days", "early_exit", "leave", "advances", "excess", "rounding"). An item's
+ * `settingsPath` is a Settings deep link (or null); `pagePath` the page that manages a rule that is not a setting.
+ */
+export type PolicyItem = RuleItem & {
+  /** Holidays, Manage Shifts, Missed Payroll, Employees; null for a setting or a rule of how payroll works. */
+  pagePath?: string | null;
+  /** "Open Holidays" */
+  pageLabel?: string | null;
+};
+
+export type PolicyGroup = { key: string; group: string; items: PolicyItem[] };
+
 export type PayrollRulesResponse = {
   scope: PayrollPeriodInfo;
   /** Rules configured on the Settings page that this payroll uses, grouped, each with its Settings link. */
   settings: RuleGroup[];
   employees: EmployeeRules[];
+  /** Staff only (2026-12-03): the Rules page's own rules. */
+  policies?: PolicyGroup[];
 };
 
 export const getPayrollRulesQueryKey = (scope: PayrollScope, filters?: PayrollListFilters) =>

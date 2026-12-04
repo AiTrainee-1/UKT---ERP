@@ -650,6 +650,10 @@ def statement_world() -> SimpleNamespace:
     ]
     for emp in admin_rows:
         _present(emp, w)
+    # 2234 is not added to the regular payroll yet (Staff Payroll -> New Joiners, 2026-12-03)
+    from .models import StaffPayrollStanding
+
+    StaffPayrollStanding.objects.create(employee=admin_rows[2], added_at=None)
 
     payrolls = {}
     for emp in (meena, lokesh, sriram, *admin_rows):
@@ -3459,6 +3463,9 @@ _META_FILES = {
     "compensation": "CompensationTab.meta.ts",
     "production_payroll": "ProductionPayrollTab.meta.ts",
     "pf_esi": "PfEsiTab.meta.ts",
+    # the Staff Payroll Rules page's own rules link here too (payroll_rules_overview.py, 2026-12-03)
+    "casual_leave": "CasualLeaveTab.meta.ts",
+    "settlement": "SettlementTab.meta.ts",
 }
 
 

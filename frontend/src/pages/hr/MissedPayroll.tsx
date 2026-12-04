@@ -4,12 +4,12 @@ import { URL_DEFAULTS } from "./missed-payroll/logic";
 import { Workspace } from "./missed-payroll/Workspace";
 
 /**
- * Missed Payroll (/hr/missed-payroll, owner 2026-11-23): the employees the Staff / Production Payroll missed for a month
- * (salary not fixed, on hold, new joiners, not generated; inactive employees in their own view; payroll rows not marked
- * Cleared only to check). Their pay is worked out here (Generate), checked (Clear), added to the month's payroll (Done,
- * remark MISSED PAYROLL) and paid from this page (its bank file, then Paid), with its own payroll report and salary
- * statement and the attendance editor inside the page. Separate from the Staff and Production Payroll pages. The month,
- * tab, view and filters live in the address. Backend: /api/missed-payroll/*.
+ * Missed Payroll (/hr/missed-payroll, owner 2026-11-23; Staff reworked 2026-12-03): salaries the regular payroll did not
+ * pay, processed on their own. Staff: the people moved here from Staff Payroll -> Hold / New Joiners / Skipped / Not
+ * Included once the month is finalized, month-wise; each is generated with the regular engine, confirmed, finalized and
+ * marked paid here, with this page's own salary statement, payroll report and bank file (never in the month's regular
+ * lists). Production: the workers the Production Payroll missed, Generate -> Clear -> Done -> Paid as before. The month,
+ * tab and filters live in the address. Backend: /api/missed-payroll/*.
  */
 export default function MissedPayroll() {
   const [url, setUrl] = useUrlParams(URL_DEFAULTS);

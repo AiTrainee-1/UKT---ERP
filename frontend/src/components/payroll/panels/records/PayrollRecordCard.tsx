@@ -9,6 +9,7 @@ import { Avatar, BusyIcon, Chip, IssueChip, PayStatusChip, PaymentChip } from "@
 import { hasTds, tdsAmount, tdsLabel } from "@/components/payroll/kit/statutory";
 import { cn } from "@/lib/utils";
 import type { PayrollIssueSummary } from "../filters/filter-logic";
+import { HoldAction } from "./HoldAction";
 import {
   companyMonthText,
   cycleLabelOf,
@@ -42,6 +43,10 @@ export type PayrollRecordCardProps = {
   marking?: boolean;
   /** Show Paid / Not paid (the period's Mark as Paid) beside the status: production pages only. */
   showPayment?: boolean;
+  /** "Hold salary" (Staff Payroll's This Month only): leave out to show none. */
+  onHold?: (run: PayrollRunItem) => void;
+  /** This row's hold is being saved. */
+  holding?: boolean;
   testId?: string;
 };
 
@@ -110,6 +115,8 @@ function PayrollRecordCardImpl({
   onMarkPaid,
   marking = false,
   showPayment = false,
+  onHold,
+  holding = false,
   testId,
 }: PayrollRecordCardProps) {
   const name = displayName(run);
@@ -262,6 +269,7 @@ function PayrollRecordCardImpl({
                 <BusyIcon busy={marking} icon={CheckCircle2} size={13} /> Mark as Cleared
               </Button>
             )}
+            {onHold && <HoldAction run={run} busy={holding} onHold={onHold} size="md" />}
           </div>
         </div>
       </div>

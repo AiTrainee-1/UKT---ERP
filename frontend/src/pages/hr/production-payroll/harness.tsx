@@ -11,14 +11,22 @@ import type {
   PayCycle,
   PayrollIssue,
   PeriodEmployee,
+  ProductionBankCheck,
+  ProductionBatchDetail,
   ProductionCyclesSummary,
+  ProductionHoldRow,
   ProductionMovedOut,
+  ProductionNewJoinerPageRow,
   ProductionNewJoiners,
+  ProductionNotIncludedRow,
+  ProductionPageCounts,
+  ProductionPaymentBatch,
   ProductionPayrollItem,
+  ProductionPeriodPagesStatus,
   ProductionPeriodStatus,
-  ProductionPeriodWorkflow,
   ProductionPeriods,
   ProductionSkipCheck,
+  ProductionSkippedRow,
   SalarySlipItem,
 } from "@/lib/api-client/custom-hooks";
 import {
@@ -44,6 +52,20 @@ import ProductionCyclePage from "./ProductionCyclePage";
 // real address, and the small DOM helpers the other render tests of the repo use. (The `vi.mock` calls stay in each test
 // file: vitest only hoists them there.)
 
+/** What a test may set of the period's status: any field, and only the `can` / `counts` keys it cares about. */
+export type WorkflowOver = Omit<Partial<ProductionPeriodPagesStatus>, "can" | "counts"> & {
+  can?: Partial<ProductionPeriodPagesStatus["can"]>;
+  counts?: Partial<ProductionPeriodPagesStatus["counts"]>;
+};
+
+/** The sub-pages' lists (2026-12-03): nobody on any of them unless a test puts someone there. */
+export type PageRows = {
+  hold: ProductionHoldRow[];
+  newJoiners: ProductionNewJoinerPageRow[];
+  skipped: ProductionSkippedRow[];
+  notIncluded: ProductionNotIncludedRow[];
+};
+
 export type World = {
   cycles: ProductionCyclesSummary;
   /** The roster of the Weekly cycle; a person's payslip belongs to WEEK, so any other period has none yet. */
@@ -56,8 +78,17 @@ export type World = {
   pfEsi: Record<string, unknown>;
   departments: { id: number; name: string }[];
   skipCheck: ProductionSkipCheck;
-  /** The period workflow's answer (Payroll Done / Mark as Paid): derived from the payrolls of the period unless set. */
-  workflow: Partial<ProductionPeriodWorkflow> | null;
+  /** The period workflow's answer (Confirm / Payroll Done / Mark as Paid): derived from the payrolls of the period unless
+   *  set; `can` and `counts` are merged over the derived ones. */
+  workflow: WorkflowOver | null;
+  /** The Hold / New Joiners / Skipped / Not Included pages' rows (2026-12-03). */
+  pages: PageRows;
+  /** Employees whose salary is held (out of This Period's list and counts). */
+  held: number[];
+  /** The period's payment batches (one per Mark as Paid), newest first; a batch's detail and bank check. */
+  batches: ProductionPaymentBatch[];
+  batchDetail: Partial<ProductionBatchDetail> | null;
+  bankCheck: Partial<ProductionBankCheck> | null;
   /** The period's New Joiners (nobody by default) and the cycle's Moved out list (nobody by default). */
   newJoiners: Partial<ProductionNewJoiners> | null;
   movedOut: Partial<ProductionMovedOut> | null;
@@ -96,6 +127,105 @@ function weekHolding(date: string): { periodStart: string; periodEnd: string } {
 
 const payrollsOf = (people: PeriodEmployee[]): ProductionPayrollItem[] =>
   people.flatMap((p) => (p.payroll ? [p.payroll as ProductionPayrollItem] : []));
+
+/** A payment batch of the Weekly WEEK (one per Mark as Paid). */
+export const batchOf = (over: Partial<ProductionPaymentBatch> = {}): ProductionPaymentBatch => ({
+  id: 70,
+  code: `PPB-W-2026-02-${String(over.seq ?? 1).padStart(3, "0")}`,
+  cycle: "weekly",
+  periodStart: "2026-02-02",
+  periodEnd: "2026-02-08",
+  periodLabel: "2 Feb – 8 Feb 2026",
+  month: 2,
+  year: 2026,
+  seq: 1,
+  createdAt: "2026-02-11T10:00:00+05:30",
+  createdBy: "Priya",
+  paidOn: "2026-02-11",
+  employeeCount: 1,
+  totalNet: 3000,
+  bankExports: 0,
+  lastBankExportAt: null,
+  ...over,
+});
+
+/** The period's status as the server answers it: derived from the period's payrolls, the test's own fields over it. */
+function workflowOf(
+  world: World,
+  period: { periodStart: string; periodEnd: string },
+  regular: ProductionPayrollItem[],
+): ProductionPeriodPagesStatus {
+  const rows = regular.filter((p) => p.periodStart === period.periodStart && p.periodEnd === period.periodEnd);
+  const over = world.workflow ?? {};
+  const locked = !!over.locked;
+  const confirmed = !!over.confirmed;
+  const frozen = over.frozen ?? (locked || confirmed);
+  const base: ProductionPeriodPagesStatus = {
+    cycle: "weekly",
+    label: "Weekly",
+    ...period,
+    periodLabel: period.periodStart,
+    state: rows.length ? "generated" : "not_generated",
+    stateLabel: rows.length ? "Generated" : "Not generated",
+    locked: false,
+    confirmed: false,
+    frozen: false,
+    confirmedAt: null,
+    confirmedBy: null,
+    confirmSnapshot: null,
+    periodEnded: period.periodEnd <= world.today,
+    finalizedAt: null,
+    finalizedBy: null,
+    paidAt: null,
+    paidBy: null,
+    paidOn: null,
+    daysToPay: null,
+    firstGeneratedAt: rows.length ? "2026-02-09T10:00:00+05:30" : null,
+    lastComputedAt: rows.length ? "2026-02-09T10:00:00+05:30" : null,
+    counts: {
+      generated: rows.length,
+      inPayroll: rows.length,
+      notCleared: rows.filter((r) => r.status !== "paid").length,
+      parked: 0,
+      newJoiners: 0,
+      movedIn: 0,
+      addedToPayroll: 0,
+      paid: 0,
+      notPaid: rows.length,
+      mainNet: rows.reduce((sum, r) => sum + r.finalSalary, 0),
+      onHold: world.held.length,
+      missedPayroll: 0,
+    },
+    snapshot: null,
+    confirmBlockers: rows.length ? [] : ["Weekly has no payroll in This Period yet: generate it first."],
+    finalizeBlockers: [],
+    batches: [],
+    wholeCompany: true,
+    can: {
+      confirm: rows.length > 0 && !frozen,
+      unconfirm: confirmed && !locked,
+      finalize: confirmed && !locked,
+      markPaid: false,
+      addToPayroll: !frozen,
+      hold: !frozen,
+      unhold: !frozen,
+      adjust: !frozen,
+      markCleared: !frozen,
+      generate: !frozen,
+      unlock: false,
+      moveToMissed: locked,
+      batches: true,
+    },
+  };
+  return copy({
+    ...base,
+    ...over,
+    frozen,
+    can: { ...base.can, ...(over.can ?? {}) },
+    counts: { ...base.counts, ...(over.counts ?? {}) },
+    batches: world.batches,
+  } as ProductionPeriodPagesStatus);
+}
 
 /** The Weekly cycle of February 2026, behind `fetchMock`. Everything a test changes is a field of the returned world. */
 export function installWorld(fetchMock: Mock, over: Partial<World> = {}): World {
@@ -139,6 +269,11 @@ export function installWorld(fetchMock: Mock, over: Partial<World> = {}): World 
     ],
     skipCheck: skipCheckOf(),
     workflow: null,
+    pages: { hold: [], newJoiners: [], skipped: [], notIncluded: [] },
+    held: [],
+    batches: [],
+    batchDetail: null,
+    bankCheck: null,
     newJoiners: null,
     movedOut: null,
     today: TODAY,
@@ -181,6 +316,8 @@ export function installWorld(fetchMock: Mock, over: Partial<World> = {}): World 
     const inPeriod = (p: ProductionPayrollItem) =>
       p.periodStart === period.periodStart && p.periodEnd === period.periodEnd;
     const payrolls = payrollsOf(world.people);
+    // This Period: the regular payroll only (held workers are on the Hold page, 2026-12-03)
+    const regular = payrolls.filter((p) => !world.held.includes(p.employeeId));
 
     // ── the Excess tab's writes (2026-11-20): refused while the period is finalized ──
     if (path.startsWith("/api/production-payroll-excess/") && method !== "GET") {
@@ -213,38 +350,122 @@ export function installWorld(fetchMock: Mock, over: Partial<World> = {}): World 
       // the period workflow's buttons (2026-11-16): Payroll Done, Mark as Paid, Add to payroll
       const body = JSON.parse(String(options?.body ?? "{}")) as Record<string, unknown>;
       world.writes.push({ method, url, body });
+      if (path === "/api/payroll/production/period-confirm") {
+        world.workflow = {
+          ...(world.workflow ?? {}),
+          state: "confirmed",
+          confirmed: true,
+          frozen: true,
+          confirmedAt: "2026-02-09T12:00:00+05:30",
+          confirmedBy: "HR",
+          can: { ...(world.workflow?.can ?? {}), confirm: false, unconfirm: true, finalize: true },
+        };
+        return workflowOf(world, period, regular);
+      }
+      if (path === "/api/payroll/production/period-unconfirm") {
+        world.workflow = {
+          ...(world.workflow ?? {}),
+          state: "generated",
+          confirmed: false,
+          frozen: false,
+          confirmedAt: null,
+          confirmedBy: null,
+          can: { ...(world.workflow?.can ?? {}), confirm: true, unconfirm: false, finalize: false },
+        };
+        return workflowOf(world, period, regular);
+      }
       if (path === "/api/payroll/production/period-finalize") {
         world.workflow = {
           ...(world.workflow ?? {}),
           state: "finalized",
           locked: true,
+          frozen: true,
           finalizedAt: "2026-02-10T10:00:00+05:30",
           finalizedBy: "HR",
+          can: { ...(world.workflow?.can ?? {}), finalize: false, unconfirm: false, markPaid: true, unlock: true },
         };
-        return { ...world.workflow };
+        return workflowOf(world, period, regular);
       }
       if (path === "/api/payroll/production/period-paid") {
+        const seq = world.batches.length + 1;
+        const batch = batchOf({ id: 69 + seq, seq, paidOn: String(body.paidOn) });
+        world.batches = [batch, ...world.batches];
         world.workflow = {
           ...(world.workflow ?? {}),
           state: "paid",
           locked: true,
+          frozen: true,
           paidAt: "2026-02-11T10:00:00+05:30",
           paidOn: String(body.paidOn),
           paidBy: "HR",
+          can: { ...(world.workflow?.can ?? {}), markPaid: false, unlock: false },
         };
-        return { ...world.workflow, workersPaid: 1 };
+        return { ...workflowOf(world, period, regular), workersPaid: 1, batch };
       }
       if (path === "/api/payroll/production/period-unlock") {
         world.workflow = {
           ...(world.workflow ?? {}),
-          state: "generated",
+          state: "confirmed",
           locked: false,
+          frozen: true,
           finalizedAt: null,
           finalizedBy: null,
           unlockBlocked: null,
-          can: { finalize: true, markPaid: false, addToPayroll: true, adjust: true, markCleared: true, generate: true },
+          can: { ...(world.workflow?.can ?? {}), finalize: true, unconfirm: true, markPaid: false, unlock: false },
         };
-        return { ...world.workflow };
+        return workflowOf(world, period, regular);
+      }
+      if (path === "/api/payroll/production/hold-workers") {
+        const ids = (body.employeeIds as number[] | undefined) ?? [];
+        world.held = body.hold ? [...new Set([...world.held, ...ids])] : world.held.filter((id) => !ids.includes(id));
+        if (!body.hold) world.pages.hold = world.pages.hold.filter((r) => !ids.includes(r.employeeId));
+        return {
+          cycle: body.cycle,
+          periodStart: body.periodStart,
+          periodEnd: body.periodEnd,
+          hold: body.hold,
+          employees: ids.length,
+          rowsChanged: ids.length,
+          keptFrozen: 0,
+          refused: [],
+        };
+      }
+      if (path === "/api/payroll/production/add-workers") {
+        const ids = (body.employeeIds as number[] | undefined) ?? [];
+        const added = world.pages.newJoiners.filter((r) => ids.includes(r.employeeId));
+        world.pages.newJoiners = world.pages.newJoiners.filter((r) => !ids.includes(r.employeeId));
+        return {
+          cycle: body.cycle,
+          periodStart: body.periodStart,
+          periodEnd: body.periodEnd,
+          added: added.map((r) => ({ employeeId: r.employeeId, employeeCode: r.code, name: r.name })),
+          payrollIds: added.flatMap((r) => (r.payroll ? [r.payroll.id] : [])),
+          refused: [],
+        };
+      }
+      if (path === "/api/missed-payroll/move") {
+        const ids = (body.employeeIds as number[] | undefined) ?? [];
+        const everyone = [
+          ...world.pages.hold,
+          ...world.pages.newJoiners,
+          ...world.pages.skipped,
+          ...world.pages.notIncluded,
+        ];
+        const moved = ids.flatMap((id) => {
+          const row = everyone.find((r) => r.employeeId === id);
+          return row
+            ? [{ employeeId: id, employeeCode: row.code, name: row.name, entryId: 900 + id, month: 2, year: 2026 }]
+            : [];
+        });
+        return {
+          cycle: body.cycle,
+          periodStart: body.periodStart,
+          periodEnd: body.periodEnd,
+          month: 2,
+          year: 2026,
+          moved,
+          skipped: [],
+        };
       }
       if (path === "/api/payroll/production/new-joiners/add") {
         const waiting = world.newJoiners?.waiting ?? [];
@@ -304,7 +525,7 @@ export function installWorld(fetchMock: Mock, over: Partial<World> = {}): World 
         return copy(status);
       }
       case "/api/payroll/production":
-        return copy(payrolls.filter((p) => (qs.get("periodStart") ? inPeriod(p) : true)));
+        return copy(regular.filter((p) => (qs.get("periodStart") ? inPeriod(p) : true)));
       case "/api/payroll/production/issues": {
         const ids = new Set(payrolls.filter(inPeriod).map((p) => p.id));
         const issues = world.issues.filter((i) => i.payrollId !== null && ids.has(i.payrollId));
@@ -316,51 +537,78 @@ export function installWorld(fetchMock: Mock, over: Partial<World> = {}): World 
         return copy(statementOf(payrolls.filter(inPeriod), period));
       case "/api/payroll/production/skip-check":
         return copy(world.skipCheck);
-      case "/api/payroll/production/period-workflow": {
-        const rows = payrolls.filter(inPeriod);
-        const workflow: ProductionPeriodWorkflow = {
+      case "/api/payroll/production/period-workflow":
+        return workflowOf(world, period, regular);
+      case "/api/payroll/production/period-pages/counts": {
+        const generated = payrolls.some(inPeriod);
+        const rows = regular.filter(inPeriod);
+        const counts: ProductionPageCounts = {
           cycle: (qs.get("cycle") ?? "weekly") as PayCycle,
-          label: "Weekly",
           ...period,
-          periodLabel: period.periodStart,
-          state: rows.length ? "generated" : "not_generated",
-          stateLabel: rows.length ? "Generated" : "Not generated",
-          locked: false,
-          periodEnded: period.periodEnd <= world.today,
-          finalizedAt: null,
-          finalizedBy: null,
-          paidAt: null,
-          paidBy: null,
-          paidOn: null,
-          daysToPay: null,
-          firstGeneratedAt: rows.length ? "2026-02-09T10:00:00+05:30" : null,
-          lastComputedAt: rows.length ? "2026-02-09T10:00:00+05:30" : null,
-          counts: {
-            generated: rows.length,
-            inPayroll: rows.length,
-            notCleared: rows.filter((r) => r.status !== "paid").length,
-            parked: 0,
-            newJoiners: 0,
-            movedIn: 0,
-            addedToPayroll: 0,
-            paid: 0,
-            notPaid: rows.length,
-            mainNet: rows.reduce((sum, r) => sum + r.finalSalary, 0),
-          },
-          snapshot: null,
-          finalizeBlockers: rows.length ? [] : ["There is no payroll for this period yet: generate it first."],
-          wholeCompany: true,
-          can: {
-            finalize: rows.length > 0,
-            markPaid: false,
-            addToPayroll: true,
-            adjust: true,
-            markCleared: true,
-            generate: true,
-          },
-          ...(world.workflow ?? {}),
+          state: world.workflow?.state ?? (generated ? "generated" : "not_generated"),
+          generated,
+          finalized: !!world.workflow?.locked,
+          confirmed: !!world.workflow?.confirmed,
+          frozen: !!(world.workflow?.frozen ?? world.workflow?.locked),
+          thisPeriod: rows.length,
+          thisPeriodNet: rows.reduce((sum, r) => sum + r.finalSalary, 0),
+          hold: world.pages.hold.length,
+          newJoiners: world.pages.newJoiners.length,
+          skipped: world.pages.skipped.length,
+          notIncluded: world.pages.notIncluded.length,
+          notIncludedRelevant: world.pages.notIncluded.filter((r) => r.relevant).length,
         };
-        return copy(workflow);
+        return copy(counts);
+      }
+      case "/api/payroll/production/period-pages/hold":
+      case "/api/payroll/production/period-pages/new-joiners":
+      case "/api/payroll/production/period-pages/skipped":
+      case "/api/payroll/production/period-pages/not-included": {
+        const page = path.slice(path.lastIndexOf("/") + 1);
+        const rows: { payroll: { net: number | null } | null }[] =
+          page === "hold"
+            ? world.pages.hold
+            : page === "new-joiners"
+              ? world.pages.newJoiners
+              : page === "skipped"
+                ? world.pages.skipped
+                : world.pages.notIncluded;
+        const generated = payrolls.some(inPeriod);
+        return copy({
+          page: page.replace("-", "_"),
+          cycle: (qs.get("cycle") ?? "weekly") as PayCycle,
+          ...period,
+          periodLabel: "2 Feb – 8 Feb 2026",
+          label: "Weekly 2 Feb – 8 Feb 2026",
+          missedMonth: 2,
+          missedYear: 2026,
+          state: world.workflow?.state ?? (generated ? "generated" : "not_generated"),
+          finalized: !!world.workflow?.locked,
+          confirmed: !!world.workflow?.confirmed,
+          frozen: !!(world.workflow?.frozen ?? world.workflow?.locked),
+          count: rows.length,
+          rows,
+          netTotal: rows.reduce((sum, r) => sum + (r.payroll?.net ?? 0), 0),
+          addedCount: 0,
+          generated,
+          relevantCount: world.pages.notIncluded.filter((r) => r.relevant).length,
+        });
+      }
+      case "/api/payroll/production/batch": {
+        const batch = world.batches.find((b) => b.id === Number(qs.get("id")));
+        if (!batch) throw apiError(404, { error: "That payment batch is not in your list." });
+        return copy({ ...batch, rows: [], exports: [], ...(world.batchDetail ?? {}) });
+      }
+      case "/api/payroll/production/batch/bank-check": {
+        const batch = world.batches.find((b) => b.id === Number(qs.get("id")));
+        if (!batch) throw apiError(404, { error: "That payment batch is not in your list." });
+        return copy({
+          included: [{ employeeId: 1, payrollId: 11, code: "PC-W1", name: "Asha Worker", amount: 3000 }],
+          total: 3000,
+          leftOut: [],
+          batch,
+          ...(world.bankCheck ?? {}),
+        });
       }
       case "/api/payroll/production/new-joiners":
         return copy({
@@ -413,6 +661,27 @@ export function installWorld(fetchMock: Mock, over: Partial<World> = {}): World 
         if (world.notIncluded) answer.employees = world.notIncluded;
         return copy(answer);
       }
+      // Rules -> Automatic generation (the shared section, read as it is)
+      case "/api/payroll/auto-generation":
+        return copy({
+          enabled: false,
+          productionEnabled: false,
+          production: [],
+          runAt: "23:30",
+          timezone: "Asia/Kolkata",
+          updatedAt: null,
+          updatedBy: null,
+          lastRunAt: null,
+          lastSuccessAt: null,
+          nextRunAt: null,
+          months: [],
+          runNowMonths: [],
+          running: false,
+          lastRun: null,
+          canEdit: true,
+        });
+      case "/api/payroll/auto-generation/runs":
+        return copy({ items: [], total: 0, page: 1, pageSize: Number(qs.get("pageSize") ?? 10) });
       case "/api/payroll-settings":
         return copy(world.settings);
       case "/api/pf-esi-settings":

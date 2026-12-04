@@ -697,6 +697,29 @@ For each pending punch verification:
 
 **What it's for:** Generate and manage monthly salary payments for all **Staff employees** (non-production, office/admin roles).
 
+#### Staff Payroll pages (from 3 Dec 2026)
+
+**Payroll** now has its own row of sub-pages under the Payroll / Excess / Payslip tabs. Each page has its own exports at the top.
+
+| Page | Who is on it | What you do there |
+|---|---|---|
+| **This Month** | Everyone in the regular payroll of the month (the old *Records*) | Generate, check, **Confirm**, **Finalize**, **Mark as Paid**; Salary Statement (Excel / PDF), Payroll report (Excel), bank file. **Hold** a salary from its row. |
+| **Hold** | Salaries on hold. A hold lasts **until you press Unhold**: every later month is held too | **Unhold** while the month is open; once it is finalized only **Move to Missed Payroll** (to release later months, unhold from the next month's Hold page) |
+| **New Joiners** | Every new staff employee (whatever the joining month) who was not added to the payroll yet | Check the joining date and salary, then **Add to Payroll** while the month is open: they join This Month and stay in every later month; once it is finalized only **Move to Missed Payroll** (add them from the next month's New Joiners page) |
+| **Skipped** | Employees in the payroll who got no salary this month for another reason (no salary set, nothing to pay ...), with the reason and the fix | Fix the reason and generate again; after Finalize, **Move to Missed Payroll** |
+| **Not Included** | Every inactive staff employee; those who worked or had a payroll this month are marked | After Finalize, **Move to Missed Payroll** for anyone who is still owed |
+| **Rules** | Every payroll rule with a link to its Settings page, and **Automatic Payroll Generation** | Switch it on, choose the daily time, see the last and next run and the run history |
+
+**The month now has four steps:** **Generate** → **Confirm** (you checked the month: every record is marked Cleared and the month is frozen - no generating, holding, adding or Excess - until you press **Undo confirm** with a reason) → **Finalize** (the permanent lock, the old *Payroll Done*; it needs Confirm first) → **Paid** (*Mark as Paid*). **Unlock** (a finalized month nothing of which is paid) takes it back to Confirmed.
+
+**Held salaries and new joiners are never in This Month's Salary Statement, bank file or reports.** Once the month is finalized, move anyone who is still owed to **Missed Payroll** (HR → Payroll → Missed Payroll): their salary is generated, confirmed, finalized, paid and exported there on its own, month by month, and never changes the finalized month. A person can be moved only once per month, so nobody is paid twice.
+
+**Missed Payroll** (HR → Payroll → Missed Payroll) has a row of stage tabs under Staff and Production: **Pending → Generated → Confirmed → Finalized → Paid**. Each tab lists everyone who reached that stage or went further; only the people waiting at the tab's stage can be ticked, the others show their status and a **View in …** button, and a paid record can never be ticked. Each tab's Export gives the **Salary statement** (PDF / Excel) and the **Missed Payroll statement** (Excel) of the people at that stage. **Paying:** Mark as paid turns the ticked Finalized salaries into one **payment batch** (for example *MPB-S-2026-10-002*: when, by whom, how many, total). On the Paid tab pick a batch to see it and download its statements and its **bank file**; the bank file is made only per batch, so a later batch never pays anyone again. Downloading a batch's bank file again creates nothing new: it is only added to that batch's bank-file history.
+
+**Automatic Payroll Generation** (Rules page, off until you switch it on) works out the draft payroll every day at the time you choose, for the current month and for the previous month until that one is confirmed. It follows every payroll rule (holds, new joiners, advances, loans, PF / ESI ...) and never touches a confirmed, finalized or paid month, and never confirms, finalizes or pays anything. **Generate Payroll** by hand still works.
+
+The sections below describe the earlier workflow; where they differ (held salaries on the statement, new joiners by joining date, Payroll Done without Confirm, Release & pay), the rules above apply.
+
 #### Key Concepts
 
 **A payroll month** goes through these stages (since 10 Nov 2026):

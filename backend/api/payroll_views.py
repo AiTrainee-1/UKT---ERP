@@ -519,7 +519,8 @@ def _generate_staff_payroll(emp: Employee, month: int, year: int, settings=None,
     out again here (PayrollSkip), whoever calls the engine.
     """
     if not allow_locked:
-        month_workflow.assert_open(month, year)
+        # confirmed or finalized (2026-12-03): never worked out again until Undo confirm / Unlock
+        month_workflow.assert_editable(month, year)
     if Payroll.objects.filter(
         employee=emp, month=month, year=year, week_number=None, source=Payroll.SOURCE_MISSED_PAYROLL
     ).exists():
@@ -1013,7 +1014,9 @@ def _generate_staff_payroll(emp: Employee, month: int, year: int, settings=None,
     )
     # A new joiner (joined inside this month) is parked until HR adds them to the payroll (owner 2026-11-10); Hold, the
     # payment status and "added to payroll" are not in the defaults above, so a regeneration keeps them. No figure moves.
-    month_workflow.park_if_new_joiner(payroll, emp, month, year)
+    # (2026-12-03) parked while the employee is not added to the regular payroll (New Joiners), held while their hold
+    # covers the month (a hold lasts until Unhold)
+    month_workflow.apply_standing(payroll, emp, month, year)
 
     # 11. Upsert SalarySlip
     slip_number = f"SS/{emp.employee_code}/{year}/{str(month).zfill(2)}"
@@ -1132,8 +1135,9 @@ def _generate_production_payroll(
 
     # A period finalized with Payroll Done is locked for good, and a salary marked Paid is never worked out again (owner
     # 2026-11-16, production_period_workflow.py): checked here too, whoever calls the engine.
-    if pay_cycle and not allow_locked and period_workflow.is_locked(pay_cycle, period_start, period_end):
-        raise PayrollSkip(period_workflow.locked_message(pay_cycle, period_start, period_end))
+    # Confirmed (2026-12-03) freezes it too, until Undo confirm.
+    if pay_cycle and not allow_locked and period_workflow.is_frozen(pay_cycle, period_start, period_end):
+        raise PayrollSkip(period_workflow.frozen_message(pay_cycle, period_start, period_end))
     if Payroll.objects.filter(
         employee=emp, period_start=period_start, period_end=period_end, source=Payroll.SOURCE_MISSED_PAYROLL
     ).exists():
@@ -1169,7 +1173,10 @@ def _generate_production_payroll(
         from .production_drafts import replace_drafts as _replace_drafts
 
         try:
-            replaced = _replace_drafts(emp, [d.payroll_id for d in plan.drafts], pay_cycle)
+            # their Excess / Detection entries move to this period with the days (2026-12-03, payroll_excess.py)
+            replaced = _replace_drafts(
+                emp, [d.payroll_id for d in plan.drafts], pay_cycle, target=(period_start, period_end)
+            )
         except DraftReplaceRefused as exc:
             raise PayrollSkip(str(exc)) from None
     paid = plan.paid_ranges
@@ -1416,6 +1423,12 @@ def _generate_production_payroll(
         Payroll.objects.filter(pk=payroll.pk).update(added_to_payroll_at=added_at, added_to_payroll_by=added_by)
         payroll.added_to_payroll_at, payroll.added_to_payroll_by = added_at, added_by
     period_workflow.park_if_needed(payroll, emp, pay_cycle)
+    period_workflow.apply_hold(payroll, emp, pay_cycle)  # held until Unhold (2026-12-03): never released here
+    # A new joiner is judged by the days the row PAYS, not by the period's label (2026-12-03, production_schedule.py): a
+    # worker who joined before them (a period cut after a schedule change, a part period) is not new to this row.
+    from .production_schedule import settle_new_joiner
+
+    settle_new_joiner(payroll, emp)
 
     return {"payroll": payroll, "slip": slip, "replaced": replaced}
 
@@ -1915,6 +1928,42 @@ def _skip_check_cache_put(key, result) -> None:
 #  Generate payroll (main entry point)
 # ─────────────────────────────────────────────────────────────────────────────
 
+def run_staff_generation(month: int, year: int, employees, *, progress: bool = True) -> dict:
+    """
+    Work out the staff payroll of month/year for each of `employees`, one by one (the engine, _generate_staff_payroll,
+    which applies Hold, the New Joiners parking and refuses a confirmed / finalized month by itself).
+
+    The CALLER holds the payroll run slot (payroll_progress.try_begin_run) and has checked the month is not frozen.
+    `progress` drives the live progress the Generate dialog polls (the manual run); the automatic run leaves it alone.
+    Returns {"generated": [payroll json, ...], "skipped": [{"employeeId", "name", "reason"}, ...]}.
+
+    Used by Generate Payroll (generate_payroll below) and Automatic Payroll Generation (payroll_auto_generation.py).
+    """
+    from . import payroll_progress
+
+    generated = []
+    skipped = []
+    if progress:
+        payroll_progress.start(len(employees))
+
+    for emp in employees:
+        emp_name = f"{emp.first_name} {emp.last_name}"
+        before_count = len(generated)
+        try:
+            result = _generate_staff_payroll(emp, month, year)
+            generated.append(_payroll_json(result["payroll"], emp_name))
+        except PayrollSkip as e:
+            skipped.append({"employeeId": emp.id, "name": emp_name, "reason": str(e)})
+        except Exception as e:
+            skipped.append({"employeeId": emp.id, "name": emp_name, "reason": str(e)})
+        if progress:
+            payroll_progress.step(emp_name, len(generated) > before_count)
+
+    if progress:
+        payroll_progress.finish()
+    return {"generated": generated, "skipped": skipped}
+
+
 @api_view(["POST"])
 @require_hr
 def generate_payroll(request: Request) -> Response:
@@ -1942,35 +1991,22 @@ def generate_payroll(request: Request) -> Response:
         scope_to_branch(Employee.objects, request)
         .filter(status="active", employment_type=Employee.EMPLOYMENT_TYPE_STAFF)
     )
-    generated = []
-    skipped = []
 
     from . import payroll_progress
     if not payroll_progress.try_begin_run():
         return _error("A payroll run is already in progress. Wait for it to finish, then try again.", 409)
     # A month finalized with Payroll Done is locked for good (checked while holding the run slot, which Payroll Done
     # also takes, so a month can never be locked half way through a run).
-    if month_workflow.is_locked(month, year):
+    if month_workflow.is_frozen(month, year):  # finalized, or confirmed (2026-12-03)
         payroll_progress.end_run()
-        return _error(month_workflow.locked_message(month, year), 409)
+        return _error(month_workflow.frozen_message(month, year), 409)
     try:
-        payroll_progress.start(len(employees))
-
-        for emp in employees:
-            emp_name = f"{emp.first_name} {emp.last_name}"
-            before_count = len(generated)
-            try:
-                result = _generate_staff_payroll(emp, month, year)
-                generated.append(_payroll_json(result["payroll"], emp_name))
-            except PayrollSkip as e:
-                skipped.append({"employeeId": emp.id, "name": emp_name, "reason": str(e)})
-            except Exception as e:
-                skipped.append({"employeeId": emp.id, "name": emp_name, "reason": str(e)})
-            payroll_progress.step(emp_name, len(generated) > before_count)
-
-        payroll_progress.finish()
+        # the per-employee loop is shared with Automatic Payroll Generation (2026-12-03)
+        outcome = run_staff_generation(month, year, employees)
     finally:
         payroll_progress.end_run()
+    generated = outcome["generated"]
+    skipped = outcome["skipped"]
 
     from .audit_utils import log_action as _log
     _log(request, "create", "payroll", description=(
@@ -2028,8 +2064,8 @@ def patch_production_payroll(request: Request, p: Payroll) -> Response:
         return _error("You do not have access to this section.", 403)
     if p.source == Payroll.SOURCE_MISSED_PAYROLL:
         return _error(month_workflow.MISSED_PAYROLL_HERE, 409)
-    if period_workflow.row_locked(p):
-        return _error(period_workflow.row_locked_message(p), 409)
+    if period_workflow.row_frozen(p):  # confirmed or finalized (2026-12-03)
+        return _error(period_workflow.row_frozen_message(p), 409)
     if p.payment_status == Payroll.PAYMENT_PAID:
         return _error("This salary is already marked Paid: it can no longer be changed.", 409)
     d = request.data
@@ -2107,8 +2143,9 @@ def payroll_detail(request: Request, pk: int) -> Response:
         # a production period row follows the Production Payroll rights and its period's lock (2026-11-16), also here
         return patch_production_payroll(request, p)
     # a staff month finalized with Payroll Done is locked: no bonus / deduction change, no Mark as Cleared (2026-11-10)
-    if month_workflow.is_staff_month_row(p) and month_workflow.is_locked(p.month, p.year):
-        return _error(month_workflow.locked_message(p.month, p.year), 409)
+    # ... and, since 2026-12-03, while it is confirmed (Undo confirm first)
+    if month_workflow.is_staff_month_row(p) and month_workflow.is_frozen(p.month, p.year):
+        return _error(month_workflow.frozen_message(p.month, p.year), 409)
     d = request.data
     if "status" in d and d["status"] != p.status:
         # marking a payroll cleared (paid) is a decision of its own: Account Management -> Approvals -> "Mark a salary
@@ -3036,11 +3073,37 @@ def payroll_settings_view(request: Request) -> Response:
     range_problem = _payroll_range_problem(data, ps, settings_for(request))
     if range_problem:
         return _error(range_problem)
+    prod_cycle_changes = []
     if "prodCycles" in data:
+        # The pay period SCHEDULE (week start, first period start) is one company-wide answer (2026-12-03,
+        # production_schedule.py): a branch login keeps only its own late rules, per cycle and key.
+        if isinstance(ps, _SettingsOverlay) and _touches_prod_schedule(data["prodCycles"]):
+            return Response(
+                {
+                    "error": "company_wide_rule",
+                    "message": (
+                        "The production pay periods (week start and first period start) are one schedule for the whole "
+                        "company. Ask an administrator to change them."
+                    ),
+                    "fields": ["prodCycles"],
+                },
+                status=403,
+            )
         # Only the cycles and keys that were sent change: saving Weekly never touches BiWeekly or Monthly.
-        merged_cycles, cycles_problem = merge_prod_cycles(ps.prod_cycles, data["prodCycles"])
+        before_cycles = ps.prod_cycles
+        merged_cycles, cycles_problem = merge_prod_cycles(before_cycles, data["prodCycles"])
         if cycles_problem:
             return _error(cycles_problem)
+        if not isinstance(ps, _SettingsOverlay):
+            # a changed period rule applies from the day after the cycle's last finalized / paid day (a dated history,
+            # the changeover period first); a first period start inside a finalized period is refused
+            from .production_schedule_actions import apply_settings_change
+
+            merged_cycles, prod_cycle_changes, cycles_problem = apply_settings_change(
+                before_cycles, merged_cycles, data["prodCycles"], ps=ps
+            )
+            if cycles_problem:
+                return _error(cycles_problem)
         ps.prod_cycles = merged_cycles or None
     if "lateDeductionSlabs" in data and isinstance(data["lateDeductionSlabs"], list):
         # Sanitize before storing -these rows drive real salary deductions,
@@ -3109,8 +3172,32 @@ def payroll_settings_view(request: Request) -> Response:
             description="Staff next-morning cut-off changed (Settings > Attendance > Staff)",
             old_values=old, new_values=new,
         )
+    if prod_cycle_changes:
+        # one line per cycle whose pay period rule changed: the old and the new rule, and from which day (2026-12-03)
+        from .production_schedule_actions import change_text
+
+        for change in prod_cycle_changes:
+            log_action(
+                request, "update", "settings",
+                description=change_text(change),
+                old_values={"cycle": change["cycle"], **change["old"]},
+                new_values={
+                    "cycle": change["cycle"], **change["new"],
+                    "effectiveFrom": change["effectiveFrom"], "frontier": change["frontier"],
+                    "firstPeriod": change["firstPeriod"],
+                },
+            )
 
     return Response(_ps_response(ps))
+
+
+def _touches_prod_schedule(patch) -> bool:
+    """Does a prodCycles save carry a period-rule key (week start / first period start)?"""
+    from .production_cycles import SCHEDULE_KEYS
+
+    return isinstance(patch, dict) and any(
+        isinstance(values, dict) and any(k in SCHEDULE_KEYS for k in values) for values in patch.values()
+    )
 
 
 # ─────────────────────────────────────────────────────────────────────────────

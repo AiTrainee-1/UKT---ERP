@@ -1350,7 +1350,7 @@ def production_rule_groups(inp: ProductionRuleInput, company: bool = True) -> li
                 if cfg.anchor_date
                 else ("Not needed for Weekly" if cycle == "weekly" else "Not set"),
                 ref=cycle_ref(cycle, "first_period"),
-                detail="The date the periods are counted from, moved back to the start weekday (optional for Weekly)",
+                detail="The date the periods are counted from (a date on another weekday is moved forward to the start weekday when it is saved; optional for Weekly)",
                 applied=None if bd is not None else _UNSET,
             )
         )
@@ -1527,7 +1527,7 @@ def production_settings_groups(ps, cycle: str) -> list[dict]:
             if cfg.anchor_date
             else ("Not needed for Weekly" if cycle == "weekly" else "Not set: this cycle cannot be generated"),
             ref=cycle_ref(cycle, "first_period"),
-            detail="The date the periods are counted from, moved back to the start weekday",
+            detail="The date the periods are counted from (a date on another weekday is moved forward to the start weekday when it is saved)",
         ),
         _item(
             "period_length",
