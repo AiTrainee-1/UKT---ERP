@@ -259,6 +259,14 @@ class ApiConfig(AppConfig):
             logger.warning("Chat media expiry sweep bootstrap skipped: %s", e)
 
         try:
+            # Promotion & Increment: approved salary changes written on the profile on their effective date, daily 00:05
+            from .salary_revision import scheduler as salary_revision_scheduler
+
+            salary_revision_scheduler.start_scheduler_if_needed()
+        except Exception as e:
+            logger.warning("Promotion & Increment scheduler bootstrap skipped: %s", e)
+
+        try:
             # Company Vehicle: the overdue-return email to HR, every 5 minutes; sends nothing while its Settings switch is
             # off (the default)
             from .vehicles import scheduler as vehicles_scheduler

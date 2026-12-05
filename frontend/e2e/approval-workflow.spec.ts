@@ -92,6 +92,9 @@ test("Approval Workflow Control is the second User Management tab and lists ever
     on_duty_punch: "Employee → HR",
     attendance_correction: "HR → HOD → HR",
     holiday_work: "Employee or HR → HOD",
+    // Birthday Compensation days and compensation placed on a chosen date (2026-11-25 / 2026-11-28): fixed, HOD then HR
+    birthday_compensation: "Employee or HR → HOD → HR",
+    compensation_placement: "HR → HOD → HR",
     outpass: "Employee → HOD or HR",
     request: "Employee → HR",
     resignation: "Employee → HOD → HR",

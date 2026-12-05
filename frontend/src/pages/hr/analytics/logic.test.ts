@@ -14,7 +14,6 @@ import {
   distributionRows,
   employeeParams,
   filterWords,
-  filtersActive,
   flagChips,
   fromIso,
   fromSearch,
@@ -28,7 +27,6 @@ import {
   pageOf,
   patternExtras,
   patternNote,
-  presetLabel,
   rangeLabel,
   recordDays,
   resolvePeriod,
@@ -48,8 +46,8 @@ import {
 } from "./logic";
 import type { CategoryMeta, EmployeeHit } from "./types";
 
-// HR Analytics (owner 2026-11-21): the pure rules of the page. Periods, the address, levels, the attention list, the
-// insights, the chart rows and the drill-down helpers.
+// HR Analytics (owner 2026-11-21): the pure rules of the pages. Periods, the old page's address, levels, the attention
+// list, the insights, the chart rows and the drill-down helpers.
 
 const TODAY = FIXTURE_TODAY; // Saturday 21 Nov 2026
 
@@ -119,16 +117,11 @@ describe("period presets", () => {
     expect(resolvePeriod("custom", "2026-11-10", "2026-12-31", TODAY)).toMatchObject({ to: TODAY });
     expect(resolvePeriod("custom", "2026-11-10", "", TODAY).preset).toBe("this_month");
   });
-
-  it("names the period on its button", () => {
-    expect(presetLabel(resolvePeriod("last_week", "", "", TODAY))).toBe("Last week");
-    expect(presetLabel(resolvePeriod("month", "2026-10-01", "", TODAY))).toBe("October 2026");
-    expect(presetLabel(resolvePeriod("week", "2026-11-11", "", TODAY))).toBe("Week of 9 Nov");
-    expect(presetLabel(resolvePeriod("custom", "2026-08-01", "2026-10-31", TODAY))).toBe("Custom range");
-  });
 });
 
-describe("filters <-> the address", () => {
+// 4 Dec 2026: the address below is the OLD single page's (?tab=&period=); it is read only to send an old link to the Staff
+// or Production page (month.test.ts has the pages' own month address). The period button's name went with the button.
+describe("filters <-> the old page's address", () => {
   const state = (over: Partial<PageState> = {}): PageState => ({
     tab: "staff",
     period: resolvePeriod("this_month", "", "", TODAY),
@@ -204,8 +197,6 @@ describe("filters <-> the address", () => {
       q: "surya",
     });
     expect(employeeParams(s)).toEqual({ type: "staff", from: "2026-11-01", to: TODAY });
-    expect(filtersActive(s)).toBe(true);
-    expect(filtersActive(state())).toBe(false);
   });
 
   it("offers a tab's own departments, and keeps a picked one from the other tab visible", () => {

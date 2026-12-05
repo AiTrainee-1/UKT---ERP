@@ -17,6 +17,10 @@ on the cycle's payroll page too.
             what "Remove generated payroll" of one period deletes (drafts, inactive workers' too) and keeps
     POST /api/payroll/production/schedule/remove  {cycle, periodStart, periodEnd, reason, confirm: true}
 
+Weekly source of truth (owner 2026-12-04, production_consolidation.py): only the WEEKLY schedule generates. For BiWeekly /
+Monthly the old per-cycle schedule only describes their history rows: Reset answers 409 (their windows are counted from the
+first week, GET payroll/production/consolidated/schedule); Remove still deletes an old per-cycle draft period.
+
 Every route is under /api/payroll/production, so the permission middleware asks for production_payroll (view for a GET,
 edit for a POST). Reset also needs edit on the cycle's Settings sub-tab (settings.production_payroll.<cycle>) and Remove the
 Generate right (production_payroll.generate); both need a whole-company login (a period is one schedule for every unit) and
@@ -122,7 +126,13 @@ def production_schedule(request: Request) -> Response:
         out.update({k: view[k] for k in ("current", "next", "then", "aligned")})
     except sched.InvalidPeriodConfig as exc:
         out["configError"] = str(exc)
+    from .production_cycles import CONSOLIDATED
+
     may_reset, reset_why = _may_reset(request, cycle)
+    if cycle in CONSOLIDATED:
+        # (2026-12-04) the old per-cycle schedule of BiWeekly / Monthly describes their history only
+        may_reset, reset_why = False, "BiWeekly and Monthly consolidate the weekly payroll: nothing to reset."
+        out["consolidated"] = True
     may_remove, remove_why = _may_remove(request)
     out.update(
         {
@@ -160,6 +170,19 @@ def production_schedule_reset(request: Request) -> Response:
         cycle = actions.parse_cycle(data.get("cycle"))
     except sched.ScheduleRefused as exc:
         return _refused(exc)
+    from .production_cycles import CONSOLIDATED
+
+    if cycle in CONSOLIDATED:
+        return Response(
+            {
+                "error": (
+                    f"{CYCLE_LABELS[cycle]} is not generated per period any more (4 Dec 2026): its windows consolidate the "
+                    f"weekly payroll and are counted from the {CYCLE_LABELS[cycle]} first week (Settings). Nothing to reset."
+                ),
+                "code": "consolidated",
+            },
+            status=409,
+        )
     allowed, why = _may_reset(request, cycle)
     if not allowed:
         return _error(why, 403)

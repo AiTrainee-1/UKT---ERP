@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
-import type { ProductionPaymentBatch, ProductionPeriodPagesStatus } from "@/lib/api-client/custom-hooks";
+import type { ProductionPaymentBatch, ProductionWeekStatus } from "@/lib/api-client/custom-hooks";
 import {
   PAYROLL_REPORT_COLUMNS,
   batchLabel,
-  confirmPoints,
+  categoryPaidWhere,
   finalizeSummary,
   finalizeWarnings,
   generateBlocked,
@@ -12,16 +12,20 @@ import {
   markPaidToast,
   mayHoldFromRows,
   pickBatch,
+  unassignedInWeek,
+  unassignedReason,
+  weekPayCounts,
   workflowNext,
   workflowSteps,
 } from "./logic";
 
-// This Period's workflow card (owner 2026-12-03): Generated -> Confirmed -> Finalized (the old Payroll Done) -> Paid, the
-// ONE next action and the way back, who may hold from a row, and the payment batches.
+// This Period of the Weekly page (owner 2026-12-04: Weekly payroll is the single source of truth): Generated -> Finalized
+// (Payroll Done, for every pay category) -> Paid (the Weekly workers), the ONE next action and the way back, the week by
+// pay category, who may hold from a row, and the payment batches. There is no Confirm step.
 
 const LABEL = "Weekly 2 Feb - 8 Feb 2026";
 
-const status = (over: Partial<ProductionPeriodPagesStatus> = {}): ProductionPeriodPagesStatus => ({
+const status = (over: Partial<ProductionWeekStatus> = {}): ProductionWeekStatus => ({
   cycle: "weekly",
   label: "Weekly",
   periodStart: "2026-02-02",
@@ -30,11 +34,7 @@ const status = (over: Partial<ProductionPeriodPagesStatus> = {}): ProductionPeri
   state: "generated",
   stateLabel: "Generated",
   locked: false,
-  confirmed: false,
   frozen: false,
-  confirmedAt: null,
-  confirmedBy: null,
-  confirmSnapshot: null,
   periodEnded: true,
   finalizedAt: null,
   finalizedBy: null,
@@ -59,14 +59,21 @@ const status = (over: Partial<ProductionPeriodPagesStatus> = {}): ProductionPeri
     missedPayroll: 0,
   },
   snapshot: null,
-  confirmBlockers: [],
   finalizeBlockers: [],
   batches: [],
   wholeCompany: true,
+  history: false,
+  consolidatedClose: false,
+  categories: {
+    weekly: { label: "Weekly", generated: 2, inPayroll: 2, net: 6000, paid: 0, paidOn: "weekly" },
+    biweekly: { label: "BiWeekly", generated: 1, inPayroll: 1, net: 3000, paid: 0, paidOn: "biweekly" },
+    monthly: { label: "Monthly", generated: 0, inPayroll: 0, net: 0, paid: 0, paidOn: "monthly" },
+    unassigned: { label: "No pay category", generated: 0, inPayroll: 0, net: 0, paid: 0, paidOn: null },
+  },
+  stampChanges: [],
+  unassignedBlocked: false,
   can: {
-    confirm: true,
-    unconfirm: false,
-    finalize: false,
+    finalize: true,
     markPaid: false,
     addToPayroll: true,
     hold: true,
@@ -81,24 +88,14 @@ const status = (over: Partial<ProductionPeriodPagesStatus> = {}): ProductionPeri
   ...over,
 });
 
-const confirmed = (over: Partial<ProductionPeriodPagesStatus> = {}) =>
+const finalized = (over: Partial<ProductionWeekStatus> = {}) =>
   status({
-    state: "confirmed",
-    confirmed: true,
-    frozen: true,
-    confirmedAt: "2026-02-09T12:00:00+05:30",
-    confirmedBy: "Priya",
-    can: { ...status().can, confirm: false, unconfirm: true, finalize: true, hold: false, unhold: false },
-    ...over,
-  });
-
-const finalized = (over: Partial<ProductionPeriodPagesStatus> = {}) =>
-  confirmed({
     state: "finalized",
     locked: true,
+    frozen: true,
     finalizedAt: "2026-02-10T10:00:00+05:30",
     finalizedBy: "Priya",
-    can: { ...status().can, confirm: false, finalize: false, markPaid: true, unlock: true, moveToMissed: true },
+    can: { ...status().can, finalize: false, markPaid: true, unlock: true, moveToMissed: true, hold: false },
     ...over,
   });
 
@@ -120,17 +117,16 @@ const batch = (over: Partial<ProductionPaymentBatch> = {}): ProductionPaymentBat
   ...over,
 });
 
-describe("the workflow card's steps", () => {
-  it("a generated period: Generated done, Confirm next", () => {
+describe("the workflow card's steps (no Confirm)", () => {
+  it("a generated week: Generated done, Finalize next, for every pay category", () => {
     const steps = workflowSteps(status());
     expect(steps.map((s) => [s.key, s.state])).toEqual([
       ["generated", "done"],
-      ["confirmed", "current"],
-      ["finalized", "upcoming"],
+      ["finalized", "current"],
       ["paid", "upcoming"],
     ]);
-    expect(steps[1].detail).toBe("HR checks the period: every record is marked Cleared");
-    expect(steps[2].detail).toBe("Payroll Done: locks the period's payroll for good");
+    expect(steps[1].detail).toBe("Payroll Done: locks the week for every pay category");
+    expect(steps[2].detail).toBe("Mark as Paid pays the Weekly workers and makes the payment batch");
   });
 
   it("nothing generated yet: Generate is the first step", () => {
@@ -138,11 +134,10 @@ describe("the workflow card's steps", () => {
     expect(steps[0]).toMatchObject({ state: "current", detail: "Not generated yet: press Generate Payroll" });
   });
 
-  it("confirmed, finalized and paid name who did it and when", () => {
-    expect(workflowSteps(confirmed())[1]).toMatchObject({ state: "done", detail: "By Priya · every record Cleared" });
+  it("finalized and paid name who did it and when", () => {
     const final = workflowSteps(finalized(), new Date("2026-02-12T12:30:00+05:30"));
-    expect(final[2]).toMatchObject({ state: "done", detail: "Payroll Done by Priya · locked for good" });
-    expect(final[3]).toMatchObject({ state: "current", detail: "Waiting for payment: 2 days 2 h 30 min so far" });
+    expect(final[1]).toMatchObject({ state: "done", detail: "Payroll Done by Priya · locked for good" });
+    expect(final[2]).toMatchObject({ state: "current", detail: "Waiting for payment: 2 days 2 h 30 min so far" });
     const paid = workflowSteps(
       finalized({
         state: "paid",
@@ -154,33 +149,41 @@ describe("the workflow card's steps", () => {
       }),
     );
     expect(paid.every((s) => s.state === "done")).toBe(true);
-    expect(paid[3].when).toBe("11 Feb 2026");
-    expect(paid[3].detail).toBe("Recorded by Ravi · 1 day after finalizing · 1 payment batch");
+    expect(paid[2].when).toBe("11 Feb 2026");
+    expect(paid[2].detail).toBe("Recorded by Ravi · 1 day after finalizing · 1 payment batch");
   });
 
-  it("a period Unlock took back to Confirmed says so, with the reason", () => {
-    const back = workflowSteps(
-      confirmed({ confirmSnapshot: { fromUnlock: true, reason: "A salary has to be corrected" } }),
-    );
-    expect(back[1].detail).toBe("Back from Unlock by Priya: A salary has to be corrected");
-  });
-
-  it("a period finalized before Confirm existed counts as confirmed", () => {
-    const old = workflowSteps(finalized({ confirmed: false, confirmedAt: null }));
-    expect(old[1]).toMatchObject({ state: "done", detail: "Finalized before the Confirm step existed" });
+  it("an old BiWeekly / Monthly period (history) reads as history", () => {
+    const old = workflowSteps(status({ history: true, firstGeneratedAt: null, lastComputedAt: null }));
+    expect(old[0].detail).toBe("Not generated");
+    expect(old[1].detail).toBe("Not finalized: its weeks are paid through the Weekly payroll now");
   });
 });
 
 describe("the ONE next action", () => {
-  it("open: Confirm, refused with the server's words, or for a unit login", () => {
-    expect(workflowNext(status())).toEqual({ action: "confirm", allowed: true, blocked: "", undo: null });
+  it("open: Finalize, refused with the server's words, or for a unit login", () => {
+    expect(workflowNext(status())).toEqual({ action: "finalize", allowed: true, blocked: "", undo: null });
     const blocked = workflowNext(
-      status({ can: { ...status().can, confirm: false }, confirmBlockers: ["Weekly has not ended yet."] }),
+      status({ can: { ...status().can, finalize: false }, finalizeBlockers: ["Weekly has not ended yet."] }),
     );
-    expect(blocked).toMatchObject({ action: "confirm", allowed: false, blocked: "Weekly has not ended yet." });
-    expect(workflowNext(status({ wholeCompany: false, can: { ...status().can, confirm: false } })).blocked).toContain(
+    expect(blocked).toMatchObject({ action: "finalize", allowed: false, blocked: "Weekly has not ended yet." });
+    expect(workflowNext(status({ wholeCompany: false, can: { ...status().can, finalize: false } })).blocked).toContain(
       "whole-company login",
     );
+  });
+
+  it("workers with no pay category keep Finalize closed, and say how to sort it out", () => {
+    const cats = status().categories!;
+    const s = status({
+      unassignedBlocked: true,
+      can: { ...status().can, finalize: false },
+      categories: { ...cats, unassigned: { ...cats.unassigned, inPayroll: 2, generated: 2 } },
+    });
+    expect(unassignedInWeek(s)).toBe(2);
+    expect(unassignedReason(s)).toContain("2 workers in This Period have no pay category");
+    expect(workflowNext(s)).toMatchObject({ action: "finalize", allowed: false });
+    expect(workflowNext(s).blocked).toContain("Give them one on Production Employees");
+    expect(unassignedReason(status())).toBe("");
   });
 
   it("nothing in This Period yet: no button at all", () => {
@@ -188,18 +191,7 @@ describe("the ONE next action", () => {
     expect(workflowNext(undefined).action).toBeNull();
   });
 
-  it("confirmed: Finalize (needs Confirm) with Undo confirm beside it", () => {
-    expect(workflowNext(confirmed())).toEqual({ action: "finalize", allowed: true, blocked: "", undo: "unconfirm" });
-    const parked = workflowNext(
-      confirmed({
-        can: { ...confirmed().can, finalize: false },
-        finalizeBlockers: ["1 worker is still waiting in New Joiners."],
-      }),
-    );
-    expect(parked).toMatchObject({ allowed: false, blocked: "1 worker is still waiting in New Joiners." });
-  });
-
-  it("finalized: Mark as Paid, with Unlock back to Confirmed; paid: nothing left", () => {
+  it("finalized: Mark as Paid, with Unlock beside it; paid: nothing left", () => {
     expect(workflowNext(finalized())).toEqual({ action: "markPaid", allowed: true, blocked: "", undo: "unlock" });
     expect(workflowNext(finalized({ state: "paid" })).action).toBeNull();
   });
@@ -207,11 +199,11 @@ describe("the ONE next action", () => {
   it("a step whose key this role may only view is shown closed, and its way back is not offered", () => {
     const viewOnly = () => false;
     expect(workflowNext(status(), viewOnly)).toMatchObject({
-      action: "confirm",
+      action: "finalize",
       allowed: false,
-      blocked: expect.stringContaining("Production Payroll -> Confirm needs Edit"),
+      blocked: expect.stringContaining("Payroll Done needs Edit"),
     });
-    expect(workflowNext(confirmed(), viewOnly)).toMatchObject({ allowed: false, undo: null });
+    expect(workflowNext(finalized(), viewOnly)).toMatchObject({ allowed: false, undo: null });
     expect(workflowNext(finalized(), (step) => step !== "markPaid")).toMatchObject({
       allowed: false,
       undo: "unlock",
@@ -220,40 +212,47 @@ describe("the ONE next action", () => {
   });
 });
 
+describe("the week by pay category", () => {
+  it("Mark as Paid pays the Weekly workers; the others are paid on their own page", () => {
+    expect(weekPayCounts(status())).toEqual({
+      toPay: 2,
+      otherPages: [{ category: "biweekly", label: "BiWeekly", inPayroll: 1 }],
+    });
+    // an older answer without the split: everyone not paid yet
+    expect(weekPayCounts({ counts: status().counts, categories: undefined })).toEqual({ toPay: 3, otherPages: [] });
+    expect(categoryPaidWhere("weekly")).toBe("Paid on this page");
+    expect(categoryPaidWhere("monthly")).toBe("Paid on the Monthly page");
+    expect(categoryPaidWhere("unassigned")).toBe("Paid by nobody until assigned");
+  });
+});
+
 describe("what is frozen, and who may hold from a row", () => {
-  it("Generate is off once confirmed (Undo confirm first) and for good once finalized", () => {
+  it("Generate is off for good once the week is finalized", () => {
     expect(generateBlocked(status(), LABEL)).toBe("");
-    expect(generateBlocked(confirmed(), LABEL)).toBe(
-      `${LABEL} is confirmed: press Undo confirm before generating it again`,
-    );
     expect(generateBlocked(finalized(), LABEL)).toBe(
       `${LABEL} is finalized (Payroll Done): its payroll is locked for good`,
     );
-    expect(isFrozen(confirmed())).toBe(true);
+    expect(isFrozen(finalized())).toBe(true);
+    expect(isFrozen(status())).toBe(false);
     expect(isFrozen(undefined)).toBe(false);
   });
 
-  it("Hold salary only while the period is open, with the server's right and Edit on Hold", () => {
+  it("Hold salary only while the week is open, with the server's right and Edit on Hold", () => {
     expect(mayHoldFromRows(status(), "edit")).toBe(true);
     expect(mayHoldFromRows(status(), "view")).toBe(false);
-    expect(mayHoldFromRows(confirmed(), "edit")).toBe(false);
+    expect(mayHoldFromRows(finalized(), "edit")).toBe(false);
     expect(mayHoldFromRows(status({ can: { ...status().can, hold: false } }), "edit")).toBe(false);
     expect(mayHoldFromRows(undefined, "edit")).toBe(false);
   });
 });
 
 describe("the dialogs' words", () => {
-  it("Confirm says what it marks and freezes", () => {
-    const points = confirmPoints(status());
-    expect(points[0]).toBe("All 3 records on This Period are marked Cleared (1 is not Cleared yet).");
-    expect(points[1]).toContain("refused until someone presses Undo confirm and gives a reason");
-  });
-
-  it("Finalize sums up the period and warns about held and new workers", () => {
-    expect(finalizeSummary(confirmed())).toContain(
+  it("Finalize sums up the week and warns about held and new workers", () => {
+    expect(finalizeSummary(status())).toContain(
       "3 workers in the payroll, total NET ₹9,000, 2 on hold, 1 new joiner not added",
     );
-    const warnings = finalizeWarnings(confirmed());
+    expect(finalizeSummary(status())).toContain("locks the week for every pay category");
+    const warnings = finalizeWarnings(status());
     expect(warnings).toHaveLength(3);
     expect(warnings[1]).toContain("2 salaries are on hold");
   });
@@ -265,6 +264,8 @@ describe("payment batches", () => {
     const newer = batch({ id: 71, code: "PPB-W-2026-02-002", seq: 2, employeeCount: 1, totalNet: 1500 });
     // the code, when it was made (in the viewer's own time zone), how many and the total
     expect(batchLabel(newer)).toMatch(/^PPB-W-2026-02-002 · 11 Feb 2026, \d\d:\d\d · 1 worker · ₹1,500$/);
+    // a window's batch counts its weekly rows
+    expect(batchLabel(batch({ cycle: "biweekly", employeeCount: 4 }))).toContain("4 weekly rows");
     expect(pickBatch([newer, older], undefined)).toBe(newer);
     expect(pickBatch([newer, older], "69")).toBe(older);
     expect(pickBatch([newer, older], "999")).toBe(newer);
@@ -295,11 +296,12 @@ describe("payment batches", () => {
     ]);
   });
 
-  it("the payroll report has the production columns", () => {
+  it("the payroll report has the production columns, with the pay category", () => {
     expect(PAYROLL_REPORT_COLUMNS.map((c) => c.label)).toEqual([
       "Code",
       "Name",
       "Department",
+      "Pay category",
       "Shifts",
       "Gross",
       "Excess",

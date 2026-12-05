@@ -340,18 +340,24 @@ test("OT Detection keeps Type 1 and Type 2 in two subtabs with their own address
   await expect(type1).toContainText("Unpaid");
   // only Type 1 is on screen
   await expect(page.getByTestId("ot-type2")).toHaveCount(0);
-  // Type 1 is never assigned or rejected by HR: it is claimed (by the employee, or by HR for them) and the HOD approves
-  await expect(type1.getByRole("button", { name: /assign|reject|announce/i })).toHaveCount(0);
-  // the status filter is a control of Type 1, kept in the address
+  // Type 1 has no Reject or Announce for HR: it is claimed (by the employee, or by HR for them) and the HOD approves. The
+  // one Assign is "Assign compensation" (owner 2026-11-30: HR places an employee's compensation on a chosen date)
+  await expect(
+    type1.getByRole("button", { name: /assign|reject|announce/i }).filter({ hasNotText: "Assign compensation" }),
+  ).toHaveCount(0);
+  await expect(type1.getByRole("button", { name: "Assign compensation" })).toHaveCount(1);
+  // the status filter is a control of Type 1, kept in the address (the server's standings since 2026-11-30: an allowance
+  // not placed yet is "Available")
   await page.getByTestId("ot1-status").click();
-  await page.getByRole("option", { name: "Claimable" }).click();
-  await expect(page).toHaveURL(/ot1status=claimable/);
+  await page.getByRole("option", { name: "Available" }).click();
+  await expect(page).toHaveURL(/ot1status=available/);
   await page.getByTestId("ot-reset").click();
   await expect(page).not.toHaveURL(/ot1status=/);
   // How it is worked out explains the claim workflow
   await page.getByTestId("ot-type1-nested-how").click();
   await expect(page).toHaveURL(/\/ot-detection\/type-1\/how$/);
-  await expect(page.getByTestId("ot1-how-steps")).toContainText("Approved by the Department Head.");
+  // (OT claims on a chosen date, 2026-11-30: the employee picks the day and the Department Head approves it)
+  await expect(page.getByTestId("ot1-how-steps")).toContainText("the Department Head approves it");
   await page.getByTestId("ot-type1-nested-allowance").click();
   await expect(page).toHaveURL(/\/ot-detection\/type-1\/allowance$/);
 
@@ -457,11 +463,13 @@ test("Compensation Leave has three subtabs, each with its own notice for its own
   await part(/^B\. Sunday & holiday work/).click();
   await expect(page).toHaveURL(/\/compensation-leave\/holiday-work\/raise$/);
   await expect(page.getByTestId("holiday-part")).toBeVisible();
+  // (Sunday / holiday work is a valued Type 2 claim since 2026-12-02: the day's worth comes from its punches, and the
+  // Department Head, then HR, approve it)
+  await expect(page.getByTestId("holiday-how")).toContainText("Only that value can be claimed.");
   await expect(page.getByTestId("holiday-how")).toContainText(
-    "employees can now claim a Sunday or holiday they worked",
+    "Every claim goes to the employee's Department Head first, then HR",
   );
-  await expect(page.getByTestId("holiday-how")).toContainText("Every claim goes to the employee's Department Head");
-  await expect(page.getByTestId("holiday-how")).toContainText("approves it in Approvals");
+  await expect(page.getByTestId("holiday-how")).toContainText("nothing is credited until both approve");
   // the month's Sundays and holidays, week by week
   await expect(page.getByTestId("hw-strip")).toBeVisible();
   await expect(page.getByTestId("holiday-off")).toHaveCount(offCount(m, config.holidayWork.enabled));
@@ -472,38 +480,10 @@ test("Compensation Leave has three subtabs, each with its own notice for its own
   await expect(page).toHaveURL(/\/holiday-work\/claims$/);
   await expect(page.getByTestId("claim-list")).toBeVisible();
   await expect(page.getByTestId("claim-form")).toHaveCount(0);
-  // every kind of claim, counted by status and by kind; a filter is kept in the address
-  await expect(page.getByTestId("claim-kpis")).toBeVisible();
-  await expect(page.getByTestId("claim-kinds")).toBeVisible();
-  // the status tiles and the five kind tiles never cut their labels or hints off ("SUNDA...", "1.50 in · 0.5...", review
-  // 2026-11-19), from a 360 px phone to a wide screen
-  const viewport = page.viewportSize();
-  for (const width of [360, 390, 768, 1024, 1100, 1280, 1440]) {
-    await page.setViewportSize({ width, height: 900 });
-    for (const tiles of ["claim-kpis", "claim-kinds"]) {
-      // a label or a hint may wrap between words, but no word may be wider than its box (it would be cut or broken
-      // mid-word)
-      const cut = await page.getByTestId(tiles).evaluate((row) =>
-        [...row.querySelectorAll<HTMLElement>('[data-testid$="-label"], [data-testid$="-hint"]')].flatMap((box) =>
-          (box.textContent ?? "")
-            .split(/\s+/)
-            .filter((word) => word !== "")
-            .filter((word) => {
-              const probe = document.createElement("span");
-              probe.style.whiteSpace = "nowrap";
-              probe.textContent = word;
-              box.appendChild(probe);
-              const wide = probe.getBoundingClientRect().width > box.clientWidth + 1;
-              probe.remove();
-              return wide || box.scrollWidth > box.clientWidth + 1;
-            })
-            .map((word) => `${box.dataset.testid}: ${word}`),
-        ),
-      );
-      expect(cut, `${tiles}: labels or hints cut off at ${width} px`).toEqual([]);
-    }
-  }
-  if (viewport) await page.setViewportSize(viewport);
+  // (the status and kind tiles over this list gave way to the Available / Applied / Redeemed sections, each with its count
+  // in its tab, on 2026-12-02); the filters stay, and a filter is kept in the address
+  await expect(page.getByTestId("holiday-nested-claims")).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByTestId("claim-filters")).toBeVisible();
   await page.getByTestId("claim-kind").selectOption("birthday");
   await expect(page).toHaveURL(/hkind=birthday/);
   await page.getByTestId("claim-clear").click();
@@ -531,7 +511,7 @@ test("Compensation Leave has three subtabs, each with its own notice for its own
   await page.getByTestId("birthday-nested-how").click();
   await expect(page).toHaveURL(/\/birthdays\/how\?bperiod=week/);
   await expect(page.getByTestId("birthday-how")).toContainText("A birthday is a normal working day.");
-  await expect(page.getByTestId("birthday-how")).toContainText("one 1-shift credit to claim");
+  await expect(page.getByTestId("birthday-how")).toContainText("1.00 day of birthday compensation to place");
   await expect(page.getByTestId("birthday-kpis")).toHaveCount(0);
 
   // the section is in the address: a reload lands on it again
@@ -545,7 +525,10 @@ test("a date that is neither a Sunday nor a holiday cannot be claimed for, and s
   await expect(page.getByTestId("hw-strip")).toBeVisible();
   // 3 Aug 2026 is a Monday (a link can still name any day)
   await page.goto("/hr/compensation/compensation-leave/holiday-work/raise?hdate=2026-08-03");
-  await expect(page.getByTestId("claim-not-claimable")).toContainText("neither a Sunday nor a declared holiday");
+  await expect(page.getByTestId("claim-not-claimable")).toContainText(
+    // (an off Saturday counts as an off day too, like a Sunday)
+    "is neither a Sunday, a declared holiday nor an off Saturday",
+  );
   await expect(page.getByTestId("claim-submit")).toHaveCount(0);
 });
 

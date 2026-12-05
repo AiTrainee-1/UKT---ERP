@@ -20,6 +20,8 @@ const TABS: [id: string, label: string][] = [
   ["payroll", "Staff Payroll"],
   ["production_payroll", "Production Payroll"],
   ["pf_esi", "PF & ESI"],
+  // the staff and the production bonus settings, split out of Staff Payroll and Production Payroll on 2026-12-04
+  ["bonus", "Bonus"],
   ["salary-slip", "Salary Slip"],
   ["settlement", "Loan & Advance"],
   ["documents", "Company Documents"],
@@ -72,6 +74,9 @@ test("every setting on every tab says what it is for, and every searchable setti
       })),
     );
     const known = new Set(blocks.map((b) => b.id));
+    // "What changes" may sit on any sub-tab of the tab: note it wherever the loop below passes (Loan & Advance shows it
+    // on the Normal Method sub-tab it opens on, and the loop then ends on its Term Loan rules)
+    let sawAffects = (await page.getByTestId("setting-affects").count()) > 0;
 
     // each block has a heading and a real explanation (not a stub)
     for (const b of blocks) {
@@ -94,11 +99,12 @@ test("every setting on every tab says what it is for, and every searchable setti
           .first()
           .innerText();
         expect(purpose.trim().length, `${label}: ${meta.id} says what it is for`).toBeGreaterThan(25);
+        sawAffects ||= (await page.getByTestId("setting-affects").count()) > 0;
       }
     }
     // a tab with settings in its catalogue also lists what changes for at least one of them
     // (Endpoint Sharing opens on its list of endpoints; its settings only exist inside an endpoint's editor)
-    if (id !== "endpoint_sharing" && ALL_SETTINGS.some((m) => m.tab === id)) {
+    if (id !== "endpoint_sharing" && ALL_SETTINGS.some((m) => m.tab === id) && !sawAffects) {
       await expect(page.getByTestId("setting-affects").first(), `${label}: a 'What changes' list`).toBeVisible();
     }
   }

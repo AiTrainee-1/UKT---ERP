@@ -1,4 +1,4 @@
-// The HR Analytics contract (backend/api/hr_analytics, GET /api/hr-analytics/...): what the three endpoints answer.
+// The HR Analytics contract (backend/api/hr_analytics, GET /api/hr-analytics/...): what the four endpoints answer.
 // Dates are plain ISO days ("2026-11-20"); every list is already scoped to the HR user's branch by the server.
 
 export type AnalyticsTab = "staff" | "production";
@@ -78,6 +78,7 @@ export type HodRow = {
 };
 
 export type Totals = {
+  /** Employees of the type with records in the period (a real attendance day or a punch), after the filters. */
   employeesInScope: number;
   employeesWithIssues: number;
   needingAttention: number;
@@ -85,6 +86,9 @@ export type Totals = {
 };
 
 export type DepartmentOption = { id: number; name: string; category: string | null };
+
+/** The employee picker's choices: everyone of the type with records in the period (the department filter applied). */
+export type EmployeeOption = { id: number; code: string; name: string; departmentId: number | null };
 
 export type AnalyticsSummary = {
   type: AnalyticsTab;
@@ -95,7 +99,7 @@ export type AnalyticsSummary = {
   departments: DepartmentRow[];
   hods: HodRow[];
   totals: Totals;
-  options: { departments: DepartmentOption[] };
+  options: { departments: DepartmentOption[]; employees: EmployeeOption[] };
 };
 
 export type AnalyticsRecord = {
@@ -153,3 +157,6 @@ export type EmployeeDetail = {
   categories: Record<string, EmployeeCategory>;
   timeline: TimelineRecord[];
 };
+
+/** GET /api/hr-analytics/months: per month of a year, how many of the type's employees have records in it. */
+export type MonthCounts = { type: AnalyticsTab; year: number; months: { month: string; employees: number }[] };

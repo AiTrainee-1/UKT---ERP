@@ -36,7 +36,7 @@ import {
   useListSalaryRecords,
 } from "@/lib/api-client";
 import { useAttendanceEmployeeHistory } from "@/lib/api-client/custom-hooks";
-import { FIRST_PORTION, SECOND_PORTION } from "@/lib/salary-split";
+import { FIRST_PORTION, SECOND_PORTION, SPLIT_FIELDS } from "@/lib/salary-split";
 import { cn } from "@/lib/utils";
 import { NativeSelect } from "@/pages/hr/recruitment/onboarding/parts";
 import { FIRST, LAST, Pill } from "@/pages/hr/settlement/table-kit";
@@ -729,6 +729,61 @@ function SplitSummary({ breakup }: { breakup: Record<string, unknown> }) {
   );
 }
 
+/** A production rate's split (Basic + others = the rate per shift, owner 2026-12-04): only the components with an amount. */
+function ProductionSplitSummary({ split }: { split: Record<string, unknown> }) {
+  const parts = SPLIT_FIELDS.filter(({ key }) => isMasked(split[key]) || Number(split[key] ?? 0) !== 0);
+  if (!parts.length) return null;
+  return (
+    <div className="mt-4 rounded-xl bg-slate-50/70 p-3" data-testid="production-split-summary">
+      <p className="mb-1 text-[11px] font-semibold text-muted-foreground">Split of the rate per shift</p>
+      {parts.map(({ key, label }) => (
+        <div key={key} className="flex justify-between gap-2 py-0.5 text-xs">
+          <span className="text-muted-foreground">{label}</span>
+          <span className="font-medium tabular-nums text-slate-800">
+            {isMasked(split[key])
+              ? String(split[key])
+              : `₹${Number(split[key] ?? 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}`}
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+type OpenRevision = {
+  id: number;
+  kind: "staff" | "production";
+  status: string;
+  statusLabel?: string | null;
+  newAmount: number | string | null;
+  effectiveDate: string | null;
+};
+
+/** The salary change waiting or approved for this employee (Promotion & Increment), with the way to it. */
+function OpenRevisionNote({ revision, employeeId }: { revision: OpenRevision; employeeId: number }) {
+  const amount = Number(revision.newAmount);
+  return (
+    <div
+      className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-blue-200 bg-blue-50 px-3 py-2 text-sm text-blue-900"
+      data-testid="salary-open-revision"
+    >
+      <span className="min-w-0 flex-1">
+        Salary change {revision.statusLabel ? revision.statusLabel.toLowerCase() : revision.status}
+        {Number.isFinite(amount) && !isMasked(revision.newAmount)
+          ? `: ₹${amount.toLocaleString("en-IN", { minimumFractionDigits: 2 })}${revision.kind === "production" ? "/shift" : ""}`
+          : ""}
+        {revision.effectiveDate ? ` from ${formatDate(revision.effectiveDate) ?? revision.effectiveDate}` : ""}.
+      </span>
+      <Link
+        href={`/hr/increment/${revision.kind === "production" ? "production" : "staff"}?employee=${employeeId}`}
+        className="text-xs font-semibold underline"
+      >
+        Open Promotion &amp; Increment
+      </Link>
+    </div>
+  );
+}
+
 function SalaryHistory({ employeeId }: { employeeId: number }) {
   const params = { employeeId };
   const records = useListSalaryRecords(params, { query: { queryKey: getListSalaryRecordsQueryKey(params) } });
@@ -807,8 +862,17 @@ export function SalaryTab({
       ? (salary.salaryBreakup as Record<string, unknown>)
       : null;
   const production = (profile.header.employmentType ?? "") === "production";
+  const productionSplit =
+    salary?.productionSplit && typeof salary.productionSplit === "object"
+      ? (salary.productionSplit as Record<string, unknown>)
+      : null;
+  const openRevision =
+    salary?.salaryRevision && typeof salary.salaryRevision === "object"
+      ? (salary.salaryRevision as unknown as OpenRevision)
+      : null;
   return (
     <div className="space-y-4" data-testid="salary-tab">
+      {openRevision && <OpenRevisionNote revision={openRevision} employeeId={employeeId} />}
       <div className="grid gap-4 xl:grid-cols-2">
         <ScalarSection
           section="salary"
@@ -821,6 +885,7 @@ export function SalaryTab({
           gridClassName="xl:grid-cols-2"
         >
           {breakup && !production && <SplitSummary breakup={breakup} />}
+          {productionSplit && production && <ProductionSplitSummary split={productionSplit} />}
           <DatedList
             title="Increments"
             rows={salary?.increments}

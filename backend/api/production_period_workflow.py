@@ -5,6 +5,13 @@ Everything here is added ON TOP of the production engine (payroll_views._generat
 works out or changes a payroll figure: it decides which list a production payroll shows up in, freezes and locks a pay
 period, and records that the period was paid (in a payment batch).
 
+WEEKLY SOURCE OF TRUTH (owner 2026-12-04, production_consolidation.py): only WEEKS are generated and finalized here, for
+every production worker of every category (rows stamped Payroll.pay_category). There is NO Confirm step any more (confirm /
+unconfirm refuse, a Confirm row freezes nothing, Unlock goes back to Generated); a week's Payroll Done is refused while This
+Period holds a worker with no category; its Mark as Paid pays the rows stamped Weekly only (payable_rows); a week inside a
+finalized BiWeekly / Monthly window cannot be unlocked. BiWeekly / Monthly periods here are the OLD per-cycle ones (history);
+their windows are finalized, unlocked and paid by production_consolidation. What follows about Confirm describes history.
+
     The rows of one period of a cycle: the production payrolls generated for exactly that period on the cycle (and older rows
     with no cycle stamped whose worker is on the cycle now), active workers only, as every payroll list shows them.
 
@@ -62,7 +69,7 @@ from .models import (
     StaffPayrollStanding,
 )
 from .production_coverage import fmt_day, fmt_range
-from .production_cycles import CYCLE_LABELS
+from .production_cycles import CATEGORY_LABELS, CONSOLIDATED, CYCLE_LABELS, UNASSIGNED, WEEKLY, category_of
 from .production_period import period_ended
 
 # Which list a production payroll of a period is in (owner 2026-12-03)
@@ -123,6 +130,28 @@ def period_rows(cycle: str, start: date, end: date):
     return Payroll.objects.filter(
         salary_mode=Payroll.SALARY_MODE_SHIFT, period_start=start, period_end=end, employee__status="active"
     ).filter(cycle_q(cycle))
+
+
+def category_q(category: str, prefix: str = "") -> Q:
+    """Rows of a WEEKLY-grid period stamped with a pay category (owner 2026-12-04, Payroll.pay_category): "weekly" also
+    takes the rows from before the stamp existed (NULL: they were the Weekly cycle's own rows)."""
+    if category == WEEKLY:
+        return Q(**{f"{prefix}pay_category": WEEKLY}) | Q(**{f"{prefix}pay_category__isnull": True})
+    return Q(**{f"{prefix}pay_category": category})
+
+
+def row_category(payroll: Payroll) -> str:
+    """The pay category of a production row: its stamp (2026-12-04), else the cycle it was generated on (a row from
+    before the stamp), else its worker's category now (a row from before the cycles)."""
+    if payroll.pay_category:
+        return payroll.pay_category
+    if payroll.pay_cycle:
+        return payroll.pay_cycle
+    return category_of(getattr(payroll, "employee", None))
+
+
+def category_label(category: str | None) -> str:
+    return CATEGORY_LABELS.get(category or "", "No pay category")
 
 
 def all_period_rows(cycle: str, start: date, end: date):
@@ -193,8 +222,10 @@ def is_confirmed(cycle: str | None, start: date | None, end: date | None) -> boo
 
 
 def is_frozen(cycle: str | None, start: date | None, end: date | None) -> bool:
-    """Confirmed or finalized: the period's payroll may not be generated again or changed, and nobody joins or leaves it."""
-    return is_locked(cycle, start, end) or is_confirmed(cycle, start, end)
+    """Finalized: the period's payroll may not be generated again or changed, and nobody joins or leaves it. (Confirm froze
+    a period too from 2026-12-03; production has no Confirm step since 2026-12-04, so a Confirm row left from those days
+    freezes nothing.)"""
+    return is_locked(cycle, start, end)
 
 
 def confirmed_message(cycle: str, start: date, end: date) -> str:
@@ -205,15 +236,13 @@ def confirmed_message(cycle: str, start: date, end: date) -> str:
 
 
 def frozen_message(cycle: str, start: date, end: date) -> str:
-    return locked_message(cycle, start, end) if is_locked(cycle, start, end) else confirmed_message(cycle, start, end)
+    return locked_message(cycle, start, end)
 
 
 def assert_editable(cycle: str, start: date, end: date) -> None:
-    """Raise PeriodLocked when the period is confirmed or finalized (the engine, generate, adjust, Excess, Hold, Add)."""
+    """Raise PeriodLocked when the period is finalized (the engine, generate, adjust, Excess, Hold, Add)."""
     if is_locked(cycle, start, end):
         raise PeriodLocked(locked_message(cycle, start, end))
-    if is_confirmed(cycle, start, end):
-        raise PeriodLocked(confirmed_message(cycle, start, end))
 
 
 def row_locked(payroll: Payroll) -> bool:
@@ -307,12 +336,16 @@ def park_if_needed(payroll: Payroll, emp, cycle: str | None) -> None:
     """Called by the production engine right after it saved a period row. A worker who joined during the period, or whose
     first period on this cycle this is after a move from another cycle, is PARKED until HR adds them (added_to_payroll_at)
     -never a paid row, never one HR already added. Only the two flags are written (an UPDATE, so the row's "last computed"
-    time stays the engine's own), never a figure."""
+    time stays the engine's own), never a figure.
+
+    Weekly source of truth (2026-12-04): a WEEKLY row is parked for a new joiner only. A move between pay categories does
+    not change the grid (every worker is generated on the weekly grid), so it parks nobody; the stamp follows the move.
+    """
     if not cycle or not is_production_period_row(payroll):
         return
     reason = ""
     if payroll.added_to_payroll_at is None and payroll.payment_status != Payroll.PAYMENT_PAID:
-        if moved_in_for(payroll, cycle) is not None:
+        if cycle != WEEKLY and moved_in_for(payroll, cycle) is not None:
             reason = Payroll.PARKED_TRANSFER
         elif joined_in(emp, payroll.period_start, payroll.period_end) is not None:
             reason = Payroll.PARKED_NEW_JOINER
@@ -417,7 +450,8 @@ def hold_workers(emps, cycle: str, start: date, end: date, hold: bool, actor: st
     )
     with transaction.atomic():
         for emp in emps:
-            if emp.production_pay_cycle != cycle and emp.id not in in_period:
+            # the Weekly page generates every production worker (2026-12-04): any of them may be held there
+            if cycle != WEEKLY and emp.production_pay_cycle != cycle and emp.id not in in_period:
                 refused.append(
                     {**_who(emp), "reason": f"Not on the {cycle_label(cycle)} cycle and not in this period."}
                 )
@@ -453,15 +487,44 @@ def hold_workers(emps, cycle: str, start: date, end: date, hold: bool, actor: st
             for row in rows.select_related("employee"):
                 if not _hold_changeable(row):
                     continue
-                key = (row_cycle(row), row.period_start, row.period_end)
-                if key not in frozen_cache:
-                    frozen_cache[key] = is_frozen(*key)
-                if frozen_cache[key]:
+                if hold_kept(row, hold, frozen_cache):
                     kept_frozen += 1
                     continue
                 Payroll.objects.filter(pk=row.pk).update(on_hold=hold, hold_changed_at=now, hold_changed_by=actor)
                 rows_changed += 1
     return {"employees": people, "rowsChanged": rows_changed, "keptFrozen": kept_frozen, "refused": refused}
+
+
+def hold_kept(row: Payroll, hold: bool, cache: dict) -> bool:
+    """Must Hold / Unhold leave this (changeable) row as it is? A row of a finalized period keeps what it had - except a
+    BiWeekly / Monthly-stamped weekly row (2026-12-04) whose consolidated window is not finalized yet: that category's
+    lock is its window, so the row still follows the worker's hold. Unhold never brings back a row moved to Missed Payroll
+    from its week (it is paid there), and no row already in a payment batch changes."""
+    if hasattr(row, "production_batch_row") and getattr(row, "production_batch_row", None) is not None:
+        return True
+    key = (row_cycle(row), row.period_start, row.period_end)
+    if key not in cache:
+        cache[key] = is_frozen(*key)
+    if not cache[key]:
+        return False
+    category = row_category(row)
+    if key[0] != WEEKLY or category not in CONSOLIDATED:
+        return True
+    from . import production_consolidation as consolidation
+
+    win_key = ("window", category, row.period_start, row.period_end)
+    if win_key not in cache:
+        cache[win_key] = consolidation.closed_window_holding(category, row.period_start, row.period_end) is not None
+    if cache[win_key]:
+        return True
+    if (
+        not hold
+        and ProductionMissedMove.objects.filter(
+            entry__employee_id=row.employee_id, cycle=WEEKLY, period_start=row.period_start, period_end=row.period_end
+        ).exists()
+    ):
+        return True
+    return False
 
 
 def add_workers(emps, cycle: str, start: date, end: date, actor: str) -> dict:
@@ -570,25 +633,31 @@ def days_between(start: datetime | None, end: datetime | None) -> int | None:
 
 
 def state_of(close: ProductionPeriodClose | None, generated: int, confirmed: bool = False) -> str:
-    """not_generated | generated | confirmed | finalized | paid."""
+    """not_generated | generated | finalized | paid ("confirmed" is gone with the Confirm step, 2026-12-04; the argument
+    is kept for old callers and ignored)."""
     if close is not None:
         return "paid" if close.paid_at else "finalized"
-    if confirmed:
-        return "confirmed"
     return "generated" if generated else "not_generated"
 
 
 STATE_LABELS = {
     "not_generated": "Not generated",
     "generated": "Generated",
+    # kept so an old caller reading a label never fails; no period is in this state since 2026-12-04
     "confirmed": "Confirmed",
     "finalized": "Payroll Done",
     "paid": "Paid",
 }
 
 
+def is_consolidated_close(close: ProductionPeriodClose | None) -> bool:
+    """A BiWeekly / Monthly window finalized on its consolidated page (production_consolidation.py), not a period of the
+    old per-cycle generation."""
+    return bool(close is not None and isinstance(close.snapshot, dict) and close.snapshot.get("consolidated"))
+
+
 def period_states(cycle: str, periods, request=None) -> dict[tuple[date, date], dict]:
-    """{(start, end): {"state", "generated", "parked", "held"}} for many periods of a cycle in three queries (the period
+    """{(start, end): {"state", "generated", "parked", "held"}} for many periods of a cycle in two queries (the period
     picker). `generated` / `parked` / `held` count the caller's scope when a request is given; the state is company-wide."""
     periods = list(periods)
     if not periods:
@@ -612,18 +681,13 @@ def period_states(cycle: str, periods, request=None) -> dict[tuple[date, date], 
         (c.period_start, c.period_end): c
         for c in ProductionPeriodClose.objects.filter(cycle=cycle, period_start__gte=first, period_end__lte=last)
     }
-    confirms = set(
-        ProductionPeriodConfirm.objects.filter(cycle=cycle, period_start__gte=first, period_end__lte=last).values_list(
-            "period_start", "period_end"
-        )
-    )
     out = {}
     for start, end in periods:
         row = counted.get((start, end)) or {}
         close = closes.get((start, end))
         generated = int(row.get("total") or 0)
         out[(start, end)] = {
-            "state": state_of(close, generated, (start, end) in confirms),
+            "state": state_of(close, generated),
             "generated": generated,
             "parked": int(row.get("parked") or 0),
             "held": int(row.get("held") or 0),
@@ -666,9 +730,66 @@ def _counts(rows) -> dict:
     }
 
 
+def category_counts(rows) -> dict[str, dict]:
+    """The WEEKLY page's This Period split by pay category (2026-12-04): {category: {inPayroll, net, paid, generated}} for
+    weekly / biweekly / monthly / unassigned. Only the weekly ones are paid by the Weekly page's Mark as Paid; BiWeekly /
+    Monthly are paid by their consolidated window; unassigned ones by nobody until assigned."""
+    from .production_cycles import CATEGORIES
+
+    out = {}
+    for category in CATEGORIES:
+        mine = rows.filter(category_q(category))
+        agg = mine.aggregate(
+            generated=Count("id"),
+            main=Count("id", filter=MAIN_Q),
+            net=Sum("final_salary", filter=MAIN_Q),
+            paid=Count("id", filter=MAIN_Q & Q(payment_status=Payroll.PAYMENT_PAID)),
+        )
+        out[category] = {
+            "label": category_label(category),
+            "generated": int(agg["generated"] or 0),
+            "inPayroll": int(agg["main"] or 0),
+            "net": float(agg["net"] or 0),
+            "paid": int(agg["paid"] or 0),
+            # which page pays these rows
+            "paidOn": "weekly" if category == WEEKLY else (category if category in CONSOLIDATED else None),
+        }
+    return out
+
+
+def stamp_changes(rows) -> list[dict]:
+    """Workers of the week whose row is stamped with a pay category other than their category NOW (moved after the row
+    was generated): a draft is re-stamped by Generate again; a finalized week keeps its stamp (that page pays it)."""
+    out = []
+    for p in rows.select_related("employee").only(
+        "id",
+        "pay_category",
+        "pay_cycle",
+        "employee_id",
+        "employee__first_name",
+        "employee__last_name",
+        "employee__employee_code",
+        "employee__production_pay_cycle",
+    ):
+        stamped = row_category(p)
+        now = category_of(p.employee)
+        if p.pay_category and stamped != now:
+            out.append(
+                {
+                    **_who(p.employee),
+                    "payrollId": p.pk,
+                    "stamped": stamped,
+                    "stampedLabel": category_label(stamped),
+                    "current": now,
+                    "currentLabel": category_label(now),
+                }
+            )
+    return out
+
+
 def schedule_problems(cycle: str, start: date, end: date) -> list[str]:
-    """Why the period's schedule refuses Confirm / Payroll Done (production_schedule.finalize_problems: it overlaps
-    another finalized period, or it is not a period of the cycle's schedule any more). Empty when nothing is in the way."""
+    """Why the period's schedule refuses Payroll Done (production_schedule.finalize_problems: it overlaps another
+    finalized period, or it is not a period of the cycle's schedule any more). Empty when nothing is in the way."""
     try:
         from .production_schedule import finalize_problems
     except ImportError:
@@ -676,21 +797,41 @@ def schedule_problems(cycle: str, start: date, end: date) -> list[str]:
     return list(finalize_problems(cycle, start, end))
 
 
+CONSOLIDATED_HERE = (
+    "{label} is not generated or finalized per period any more (4 Dec 2026): its payroll is the weekly payroll, finalized "
+    "on the Weekly page and paid per {label} window on the {label} page."
+)
+
+
+def unassigned_blocker(rows) -> str | None:
+    """A WEEK cannot be finalized while This Period holds a worker with no pay category (nobody would pay them)."""
+    count = rows.filter(MAIN_Q).filter(category_q(UNASSIGNED)).count()
+    if not count:
+        return None
+    return (
+        f"{count} worker(s) in This Period have no pay category (Weekly / BiWeekly / Monthly): nobody would pay them. "
+        "Assign them on Employees -> Production Employees and generate them again, or Hold them, then finalize."
+    )
+
+
 def finalize_blockers(
     cycle: str, start: date, end: date, company_counts: dict, today: date | None = None, confirmed: bool | None = None
 ) -> list[str]:
     """Why Payroll Done cannot be pressed for the period now (empty: it can), in plain words. Workers on Hold or in New
-    Joiners do not block it (2026-12-03): once finalized they can be moved to Missed Payroll."""
+    Joiners do not block it (2026-12-03): once finalized they can be moved to Missed Payroll. No Confirm step since
+    2026-12-04 (`confirmed` is ignored). Only a WEEK is finalized here: BiWeekly / Monthly windows on their own page."""
     out = []
     label = period_label(cycle, start, end)
+    if cycle in CONSOLIDATED:
+        return [CONSOLIDATED_HERE.format(label=cycle_label(cycle))]
     if not period_ended(end, today):
         out.append(f"{label} has not ended yet: it can be finalized from {fmt_day(end_plus_one(end))}.")
     if company_counts["inPayroll"] == 0:
         out.append(f"There is no payroll for {label} in This Period yet: generate it first.")
-    if confirmed is None:
-        confirmed = is_confirmed(cycle, start, end)
-    if not confirmed and company_counts["inPayroll"]:
-        out.append(f"Confirm {label} first (This Period): Payroll Done locks a confirmed period.")
+    if cycle == WEEKLY:
+        problem = unassigned_blocker(period_rows(cycle, start, end))
+        if problem:
+            out.append(problem)
     out.extend(schedule_problems(cycle, start, end))
     return out
 
@@ -703,28 +844,27 @@ def end_plus_one(end: date) -> date:
 
 def period_status(request, cycle: str, start: date, end: date) -> dict:
     """GET /api/payroll/production/period-workflow: where the period stands, its timeline, the counts in the caller's
-    scope, why Confirm / Payroll Done are blocked and what the caller may do."""
+    scope, why Payroll Done is blocked and what the caller may do. For the WEEKLY page (2026-12-04) also This Period split
+    by pay category (only Weekly is paid here) and the workers whose stamp differs from their category now."""
     from . import production_payment_batches as batches
 
     close = period_close(cycle, start, end)
-    confirm_row = period_confirm(cycle, start, end)
     company = period_rows(cycle, start, end)
     rows = scope_to_branch(company, request, field="employee__branch_id")
     counts = _counts(rows)
     company_counts = counts if get_branch_scope(request) is None else _counts(company)
     stamps = rows.aggregate(first=Min("created_at"), last=Max("updated_at"))
     locked = close is not None
-    confirmed = confirm_row is not None
-    frozen = locked or confirmed
     paid = bool(close and close.paid_at)
     whole = is_whole_company(request)
     ended = period_ended(end)
-    blockers = [] if locked else finalize_blockers(cycle, start, end, company_counts, confirmed=confirmed)
-    confirm_problems = [] if frozen else confirm_blockers(cycle, start, end, company_counts)
-    state = state_of(close, company_counts["generated"], confirmed)
+    consolidated_close = is_consolidated_close(close)
+    history = cycle in CONSOLIDATED
+    blockers = [] if locked else finalize_blockers(cycle, start, end, company_counts)
+    state = state_of(close, company_counts["generated"])
     unlock_problem = unlock_blocker(cycle, start, end, close) if locked else None
     period_batches = batches.period_batches(cycle, start, end, request)
-    return {
+    out = {
         "cycle": cycle,
         "label": cycle_label(cycle),
         "periodStart": start.isoformat(),
@@ -733,12 +873,8 @@ def period_status(request, cycle: str, start: date, end: date) -> dict:
         "state": state,
         "stateLabel": STATE_LABELS[state],
         "locked": locked,
-        # Confirm (2026-12-03): generate / adjust / Excess / hold / add refused until Undo confirm; Payroll Done needs it
-        "confirmed": confirmed,
-        "frozen": frozen,
-        "confirmedAt": _iso(confirm_row.confirmed_at) if confirm_row else None,
-        "confirmedBy": (confirm_row.confirmed_by or None) if confirm_row else None,
-        "confirmSnapshot": (confirm_row.snapshot or None) if confirm_row else None,
+        # finalized (no Confirm step since 2026-12-04): no generate, adjust, Excess, hold or add
+        "frozen": locked,
         "periodEnded": ended,
         "finalizedAt": _iso(close.finalized_at) if close else None,
         "finalizedBy": (close.finalized_by or None) if close else None,
@@ -750,31 +886,42 @@ def period_status(request, cycle: str, start: date, end: date) -> dict:
         "lastComputedAt": _iso(close.last_computed_at if close else stamps["last"]),
         "counts": counts,
         "snapshot": (close.snapshot or None) if close else None,
-        "confirmBlockers": confirm_problems,
         "finalizeBlockers": blockers,
         # a finalized period: why it cannot be unlocked (paid: locked for good), or null
         "unlockBlocked": unlock_problem,
         "wholeCompany": whole,
         # the period's payment batches (one per Mark as Paid), newest first
         "batches": period_batches,
+        # BiWeekly / Monthly (2026-12-04): this endpoint serves their OLD per-cycle periods (history) only; a window is
+        # on GET payroll/production/consolidated/window
+        "history": history,
+        "consolidatedClose": consolidated_close,
         "can": {
-            "confirm": whole and not frozen and not confirm_problems and may_confirm(request),
-            "unconfirm": whole and confirmed and not locked and may_confirm(request),
-            "finalize": whole and confirmed and not locked and not blockers and can(request, KEY_FINALIZE),
-            "markPaid": whole and locked and not paid and can(request, KEY_MARK_PAID),
-            "addToPayroll": not frozen and can(request, KEY_NEW_JOINERS),
-            "hold": not frozen and can(request, KEY_HOLD),
-            "unhold": not frozen and can(request, KEY_HOLD),
-            "adjust": not frozen and can(request, KEY_ADJUST),
-            "markCleared": not frozen and may_clear(request),
-            "generate": not frozen and ended and can(request, KEY_GENERATE),
-            # a finalized, unpaid period back to Confirmed (same rights as Payroll Done)
-            "unlock": whole and locked and unlock_problem is None and can(request, KEY_FINALIZE),
+            "finalize": whole and not history and not locked and not blockers and can(request, KEY_FINALIZE),
+            "markPaid": whole and locked and not paid and not consolidated_close and can(request, KEY_MARK_PAID),
+            "addToPayroll": not locked and not history and can(request, KEY_NEW_JOINERS),
+            "hold": not locked and not history and can(request, KEY_HOLD),
+            "unhold": not locked and not history and can(request, KEY_HOLD),
+            "adjust": not locked and not history and can(request, KEY_ADJUST),
+            "markCleared": not locked and not history and may_clear(request),
+            "generate": not locked and not history and ended and can(request, KEY_GENERATE),
+            # a finalized, unpaid period back to Generated (same rights as Payroll Done)
+            "unlock": whole
+            and locked
+            and not consolidated_close
+            and unlock_problem is None
+            and can(request, KEY_FINALIZE),
             # Move to Missed Payroll (Hold / New Joiners / Skipped / Not Included): only once finalized
-            "moveToMissed": locked and can(request, KEY_MISSED),
+            "moveToMissed": locked and not consolidated_close and can(request, KEY_MISSED),
             "batches": level(request, KEY_BATCHES) != "hidden",
         },
     }
+    if cycle == WEEKLY:
+        # This Period by pay category: only "weekly" is paid by this page's Mark as Paid (2026-12-04)
+        out["categories"] = category_counts(rows)
+        out["stampChanges"] = stamp_changes(rows.filter(MAIN_Q))
+        out["unassignedBlocked"] = bool(not locked and unassigned_blocker(company))
+    return out
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -786,87 +933,30 @@ class WorkflowRefused(ValueError):
     """An action that cannot be done now (answered as a 409 with this plain message)."""
 
 
+CONFIRM_RETIRED = (
+    "Production payroll has no Confirm step any more (4 Dec 2026): Generate -> Payroll Done (Finalize) -> Mark as Paid."
+)
+
+
 def confirm_blockers(cycle: str, start: date, end: date, company_counts: dict, today: date | None = None) -> list[str]:
-    """Why Confirm cannot be pressed now (empty: it can)."""
-    out = []
-    label = period_label(cycle, start, end)
-    if not period_ended(end, today):
-        out.append(f"{label} has not ended yet.")
-    if company_counts["inPayroll"] == 0:
-        out.append(f"{label} has no payroll in This Period yet: generate it first.")
-    out.extend(schedule_problems(cycle, start, end))
-    return out
+    """(Retired 2026-12-04) The production Confirm step is gone; kept for old imports."""
+    return [CONFIRM_RETIRED]
 
 
 def confirm(cycle: str, start: date, end: date, actor: str) -> ProductionPeriodConfirm:
-    """Confirm (owner 2026-12-03): HR checked the period. Every This Period row is marked Cleared (verified, not paid);
-    the period can no longer be generated, adjusted, held, added to or changed until Undo confirm. Raises PeriodLocked
-    (finalized, already confirmed) or WorkflowRefused (not ended, nothing generated, a payroll run in progress)."""
-    from . import payroll_progress
-
-    label = period_label(cycle, start, end)
-    if is_locked(cycle, start, end):
-        raise PeriodLocked(f"{label} is already finalized.")
-    if is_confirmed(cycle, start, end):
-        raise PeriodLocked(f"{label} was already confirmed.")
-    problems = confirm_blockers(cycle, start, end, _counts(period_rows(cycle, start, end)))
-    if problems:
-        raise WorkflowRefused(" ".join(problems))
-    if not payroll_progress.try_begin_run():
-        raise WorkflowRefused("A payroll run is in progress. Wait for it to finish, then confirm.")
-    try:
-        with transaction.atomic():
-            main = period_rows(cycle, start, end).filter(MAIN_Q)
-            cleared_now = main.exclude(status=Payroll.STATUS_PAID).update(status=Payroll.STATUS_PAID)
-            agg = main.aggregate(n=Count("id"), net=Sum("final_salary"))
-            try:
-                with transaction.atomic():
-                    return ProductionPeriodConfirm.objects.create(
-                        cycle=cycle,
-                        period_start=start,
-                        period_end=end,
-                        confirmed_at=timezone.now(),
-                        confirmed_by=actor,
-                        snapshot={
-                            "inPayroll": int(agg["n"] or 0),
-                            "netTotal": float(agg["net"] or 0),
-                            "clearedNow": cleared_now,
-                        },
-                    )
-            except IntegrityError:
-                raise PeriodLocked(f"{label} was already confirmed.") from None
-    finally:
-        payroll_progress.end_run()
+    """(Retired 2026-12-04) Refused: production has no Confirm step any more."""
+    raise WorkflowRefused(CONFIRM_RETIRED)
 
 
 def unconfirm(cycle: str, start: date, end: date, actor: str, reason: str) -> dict:
-    """Undo confirm: the period is open again (generate, adjust, hold, add, Excess). Not once it is finalized (Unlock
-    first). The rows stay Cleared. Returns what the confirm said (for the audit log). Raises WorkflowRefused."""
-    label = period_label(cycle, start, end)
-    with transaction.atomic():
-        row = (
-            ProductionPeriodConfirm.objects.select_for_update()
-            .filter(cycle=cycle, period_start=start, period_end=end)
-            .first()
-        )
-        if row is None:
-            raise WorkflowRefused(f"{label} is not confirmed.")
-        if is_locked(cycle, start, end):
-            raise WorkflowRefused(f"{label} is finalized: unlock it first.")
-        was = {
-            "confirmedAt": _iso(row.confirmed_at),
-            "confirmedBy": row.confirmed_by or None,
-            "snapshot": row.snapshot or {},
-            "undoneBy": actor,
-            "reason": reason,
-        }
-        row.delete()
-    return was
+    """(Retired 2026-12-04) Refused: production has no Confirm step any more."""
+    raise WorkflowRefused(CONFIRM_RETIRED)
 
 
 def finalize(cycle: str, start: date, end: date, actor: str) -> ProductionPeriodClose:
-    """Payroll Done: lock the period, with a snapshot of how it stood. Raises WorkflowRefused (not ended, nothing in This
-    Period, not confirmed, the schedule refuses it) or PeriodLocked (already done)."""
+    """Payroll Done of a WEEK: lock it for every worker of every pay category, with a snapshot of how it stood (This Period
+    per category). Raises WorkflowRefused (not ended, nothing in This Period, a worker with no category, the schedule
+    refuses it, a BiWeekly / Monthly period: those are windows of their own page) or PeriodLocked (already done)."""
     rows = period_rows(cycle, start, end)
     counts = _counts(rows)
     if is_locked(cycle, start, end):
@@ -875,6 +965,18 @@ def finalize(cycle: str, start: date, end: date, actor: str) -> ProductionPeriod
     if blockers:
         raise WorkflowRefused(" ".join(blockers))
     stamps = rows.aggregate(first=Min("created_at"), last=Max("updated_at"))
+    snapshot = {
+        "inPayroll": counts["inPayroll"],
+        "notCleared": counts["notCleared"],
+        "onHold": counts["onHold"],
+        "newJoiners": counts["parked"],
+        "addedToPayroll": counts["addedToPayroll"],
+        "mainNet": counts["mainNet"],
+    }
+    if cycle == WEEKLY:
+        snapshot["categories"] = {
+            k: {"inPayroll": v["inPayroll"], "net": v["net"]} for k, v in category_counts(rows).items()
+        }
     try:
         with transaction.atomic():
             return ProductionPeriodClose.objects.create(
@@ -885,14 +987,7 @@ def finalize(cycle: str, start: date, end: date, actor: str) -> ProductionPeriod
                 finalized_by=actor,
                 first_generated_at=stamps["first"],
                 last_computed_at=stamps["last"],
-                snapshot={
-                    "inPayroll": counts["inPayroll"],
-                    "notCleared": counts["notCleared"],
-                    "onHold": counts["onHold"],
-                    "newJoiners": counts["parked"],
-                    "addedToPayroll": counts["addedToPayroll"],
-                    "mainNet": counts["mainNet"],
-                },
+                snapshot=snapshot,
             )
     except IntegrityError:
         raise PeriodLocked(f"{period_label(cycle, start, end)} was already finalized.") from None
@@ -903,7 +998,7 @@ REASON_MIN, REASON_MAX = 3, 500
 
 
 def any_paid(cycle: str, start: date, end: date) -> bool:
-    """Is any payroll of the period (any worker, active or not) marked Paid, or in a payment batch?"""
+    """Is any payroll of the period (any worker, active or not, any pay category) marked Paid, or in a payment batch?"""
     return (
         all_period_rows(cycle, start, end).filter(payment_status=Payroll.PAYMENT_PAID).exists()
         or ProductionPaymentBatch.objects.filter(cycle=cycle, period_start=start, period_end=end).exists()
@@ -913,10 +1008,14 @@ def any_paid(cycle: str, start: date, end: date) -> bool:
 def unlock_blocker(cycle: str, start: date, end: date, close: ProductionPeriodClose | None) -> str | None:
     """Why the period cannot be unlocked (None: it can): not finalized; anything in it paid; someone of it moved to Missed
     Payroll after it was finalized; a worker of it already cleared / done / paid on Missed Payroll for the period's month
-    (an unlocked period could hold them again in a month that is already paid there)."""
+    (an unlocked period could hold them again in a month that is already paid there); a WEEK inside a BiWeekly / Monthly
+    window that is finalized (2026-12-04: unlock the window on its page first, so its figures never change under it).
+    A BiWeekly / Monthly window is unlocked on its own page."""
     label = period_label(cycle, start, end)
     if close is None:
         return f"{label} is not finalized: there is nothing to unlock."
+    if is_consolidated_close(close):
+        return f"{label} is a consolidated window: unlock it on the {cycle_label(cycle)} page."
     if close.paid_at is not None or any_paid(cycle, start, end):
         return UNLOCK_PAID
     moved = ProductionMissedMove.objects.filter(cycle=cycle, period_start=start, period_end=end).count()
@@ -938,6 +1037,16 @@ def unlock_blocker(cycle: str, start: date, end: date, close: ProductionPeriodCl
             f"{busy} worker(s) of {label} are already cleared, done or paid on Missed Payroll for {end:%B %Y}: this period "
             "can no longer be unlocked."
         )
+    if cycle == WEEKLY:
+        from . import production_consolidation as consolidation
+
+        for category in CONSOLIDATED:
+            window = consolidation.closed_window_holding(category, start, end)
+            if window is not None:
+                return (
+                    f"This week is inside the {cycle_label(category)} window {fmt_range(*window)}, which is finalized: "
+                    f"unlock that window on the {cycle_label(category)} page first."
+                )
     return None
 
 
@@ -949,9 +1058,9 @@ def clean_reason(raw) -> str:
 
 
 def unlock(cycle: str, start: date, end: date, actor: str, reason: str) -> dict:
-    """Unlock a finalized, unpaid period: it is Confirmed again (Undo confirm opens it for generating, adjusting, holding
-    and adding; Payroll Done can be pressed again). A period finalized before Confirm existed gets its Confirm now.
-    Returns what the close said (for the audit log). Raises WorkflowRefused."""
+    """Unlock a finalized, unpaid period: it is Generated again (open: generate, adjust, hold, add; Payroll Done can be
+    pressed again). No Confirm step since 2026-12-04. Returns what the close said (for the audit log). Raises
+    WorkflowRefused."""
     with transaction.atomic():
         close = (
             ProductionPeriodClose.objects.select_for_update()
@@ -969,16 +1078,8 @@ def unlock(cycle: str, start: date, end: date, actor: str, reason: str) -> dict:
             "reason": reason,
         }
         close.delete()
-        ProductionPeriodConfirm.objects.get_or_create(
-            cycle=cycle,
-            period_start=start,
-            period_end=end,
-            defaults={
-                "confirmed_at": timezone.now(),
-                "confirmed_by": actor,
-                "snapshot": {"fromUnlock": True, "reason": reason},
-            },
-        )
+        # a Confirm row left from 2026-12-03 / 04 means nothing now: removed with the lock so the period reads plainly
+        ProductionPeriodConfirm.objects.filter(cycle=cycle, period_start=start, period_end=end).delete()
     return was
 
 
@@ -996,13 +1097,28 @@ def check_paid_on(raw, start: date, end: date, today: date | None = None) -> dat
     return paid_on
 
 
+def payable_rows(cycle: str, start: date, end: date):
+    """The rows a Mark as Paid of the period pays: This Period, not paid yet, in no batch. On the WEEKLY page only the rows
+    stamped Weekly (2026-12-04): BiWeekly / Monthly-stamped rows are paid by their window, unassigned ones by nobody."""
+    rows = (
+        period_rows(cycle, start, end)
+        .filter(MAIN_Q)
+        .exclude(payment_status=Payroll.PAYMENT_PAID)
+        .filter(production_batch_row__isnull=True)
+    )
+    if cycle == WEEKLY:
+        rows = rows.filter(category_q(WEEKLY))
+    return rows
+
+
 def mark_paid(
     cycle: str, start: date, end: date, paid_on: date, actor: str
 ) -> tuple[ProductionPeriodClose, int, ProductionPaymentBatch | None]:
-    """Mark as Paid: the period is Paid on `paid_on`; every This Period row not paid yet gets payment status Paid AND goes
-    into ONE new payment batch, in the same transaction (the period's close is locked first, so a second request waits and
-    is then refused: nothing is ever paid or batched twice; a row already in a batch never goes into another). Returns
-    (the close, how many rows were newly paid, the batch or None when nobody was left to pay). Raises WorkflowRefused."""
+    """Mark as Paid: the period is Paid on `paid_on`; every row payable_rows() names gets payment status Paid AND goes into
+    ONE new payment batch, in the same transaction (the period's close is locked first, so a second request waits and is
+    then refused: nothing is ever paid or batched twice; a row already in a batch never goes into another). Returns (the
+    close, how many rows were newly paid, the batch or None when nobody was left to pay). Raises WorkflowRefused. A
+    BiWeekly / Monthly window is paid on its own page (production_consolidation.mark_paid)."""
     from . import production_payment_batches as batches
 
     with transaction.atomic():
@@ -1014,19 +1130,16 @@ def mark_paid(
         label = period_label(cycle, start, end)
         if close is None:
             raise WorkflowRefused(f"{label} is not finalized yet: press Payroll Done first.")
+        if is_consolidated_close(close):
+            raise WorkflowRefused(
+                f"{label} is a consolidated window: mark it as paid on the {cycle_label(cycle)} page."
+            )
         if close.paid_at is not None:
             raise WorkflowRefused(f"{label} was already marked as paid.")
         now = timezone.now()
         close.paid_at, close.paid_by, close.paid_on = now, actor, paid_on
         close.save(update_fields=["paid_at", "paid_by", "paid_on"])
-        rows = list(
-            period_rows(cycle, start, end)
-            .filter(MAIN_Q)
-            .exclude(payment_status=Payroll.PAYMENT_PAID)
-            .filter(production_batch_row__isnull=True)
-            .only("id", "employee_id", "final_salary")
-            .order_by("id")
-        )
+        rows = list(payable_rows(cycle, start, end).only("id", "employee_id", "final_salary").order_by("id"))
         Payroll.objects.filter(id__in=[p.pk for p in rows]).update(
             payment_status=Payroll.PAYMENT_PAID, payment_paid_at=now, payment_paid_by=actor
         )

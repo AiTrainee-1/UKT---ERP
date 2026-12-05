@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useLocation } from "wouter";
-import { BarChart3, CalendarClock, History, IndianRupee, Percent, TrendingUp, Users } from "lucide-react";
+import { BarChart3, CalendarClock, History, IndianRupee, LayoutGrid, Percent, TrendingUp, Users } from "lucide-react";
 import HrLayout from "@/components/HrLayout";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -14,10 +14,12 @@ import { formatMoney } from "./career/common";
 import { monthsLabel, todayYmd } from "./career/dates";
 import { PersonCell, StatCard } from "./career/parts";
 import { useIncrementHistory } from "./increment/api";
-import ApplyTab from "./increment/ApplyTab";
 import DueTab from "./increment/DueTab";
 import HistoryTab from "./increment/HistoryTab";
 import InsightsTab from "./increment/InsightsTab";
+import OverviewTab from "./increment/OverviewTab";
+import type { RevisionKind } from "./increment/requests/api";
+import { KIND_META, kindOfEmployment, kindPath } from "./increment/requests/logic";
 import {
   dueForIncrement,
   fullName,
@@ -32,22 +34,27 @@ import {
 } from "./increment/logic";
 import SalaryTimeline from "./increment/SalaryTimeline";
 
-type TabKey = "apply" | "history" | "due" | "insights";
+type TabKey = "overview" | "history" | "due" | "insights";
 
-const TABS: readonly TabKey[] = ["apply", "history", "due", "insights"];
-// Each tab's own key (Account Management -> Roles & Permissions -> Increment).
-const TAB_PERMISSION: Record<TabKey, string> = {
-  apply: "increment.apply",
+const TABS: readonly TabKey[] = ["overview", "history", "due", "insights"];
+// Each tab's own key (Account Management -> Roles & Permissions -> Promotion & Increment). The Overview is the page's own.
+const TAB_PERMISSION: Record<TabKey, string | undefined> = {
+  overview: undefined,
   history: "increment.history",
   due: "increment.due",
   insights: "increment.insights",
 };
+const KINDS: readonly RevisionKind[] = ["staff", "production"];
 
-/** Salary Increment: apply a percentage increment with the new salary previewed to the paisa, read every increment, see who may be due, and the company-wide picture. */
+/**
+ * Promotion & Increment hub (owner 2026-12-04): the Staff and Production request pages at a glance, then every salary
+ * change that took effect (History), who may be due for one, and the company-wide picture. No salary is changed here:
+ * a change is a request raised on the Staff or Production page, approved through a secure link before it takes effect.
+ */
 export default function Increment() {
   const { toast } = useToast();
   const { user } = useAuth();
-  const [location] = useLocation();
+  const [location, navigate] = useLocation();
   const today = todayYmd();
 
   const employeesQuery = useListEmployeesLite({ status: "active" });
@@ -60,17 +67,20 @@ export default function Increment() {
   const level = useLevel();
   // Only the tabs this role may see: a hidden tab is never shown (or mounted).
   const visibleTabs = visibleItems(TABS, (t) => TAB_PERMISSION[t], level);
-  const [askedTab, setTab] = useState<TabKey>("apply");
+  const [askedTab, setTab] = useState<TabKey>("overview");
   const tab = pickVisible(askedTab, visibleTabs);
-  // The History / Due / timeline "give an increment" jumps only when this role may see the Apply tab.
-  const canOpenApply = visibleTabs.includes("apply");
+  // The pages this role may open, and those it may raise requests on (the "give an increment" jumps go there).
+  const kinds = KINDS.filter((k) => level(KIND_META[k].permission) !== "hidden");
+  const canRaise = (k: RevisionKind) => level(KIND_META[k].permission) === "edit";
+  const canOpenApply = KINDS.some(canRaise);
   // A tab this role may only VIEW on a page it may edit: lock that tab's change buttons (HrLayout locks a View-only page).
+  const tabKey = TAB_PERMISSION[tab];
   const tabViewOnly =
     visibleTabs.length > 0 &&
+    !!tabKey &&
     !isRouteViewOnly(user, location, moduleForPath(location)) &&
-    level(TAB_PERMISSION[tab]) === "view";
+    level(tabKey) === "view";
   useViewOnlyLock(tabViewOnly, tab);
-  const [selectedId, setSelectedId] = useState<number | null>(null);
   const [historyFilters, setHistoryFilters] = useState<HistoryFilters>(NO_FILTERS);
   const [dueFilters, setDueFilters] = useState<DueFilters>(NO_DUE_FILTERS);
   const [threshold, setThreshold] = useState(12);
@@ -88,14 +98,23 @@ export default function Increment() {
     employeesQuery.refetch();
   };
 
+  // "Give an increment": the employee's own page (Staff or Production) with the raise form open for them.
   const openApply = (employeeId: number) => {
-    if (!employees.some((e) => e.id === employeeId)) {
+    const employee = employees.find((e) => e.id === employeeId);
+    if (!employee) {
       toast({ title: "That employee is not active, so an increment cannot be given", variant: "destructive" });
       return;
     }
-    setSelectedId(employeeId);
-    setTab("apply");
+    const kind = kindOfEmployment(employee.employmentType);
+    if (!canRaise(kind)) {
+      toast({
+        title: `Your role cannot raise ${KIND_META[kind].short.toLowerCase()} salary changes`,
+        variant: "destructive",
+      });
+      return;
+    }
     setTimelineFor(null);
+    navigate(kindPath(kind, employeeId));
   };
 
   const timelineEmployee = timelineFor ? (employees.find((e) => e.id === timelineFor.employeeId) ?? null) : null;
@@ -107,9 +126,9 @@ export default function Increment() {
       <div className="space-y-5" data-ui-area="payroll">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-2xl font-black text-gray-900">Salary Increment</h2>
+            <h2 className="text-2xl font-black text-gray-900">Promotion &amp; Increment</h2>
             <p className="mt-0.5 text-sm text-muted-foreground">
-              Track salary growth and apply percentage-based increments
+              Every salary change is a request, approved before it takes effect
             </p>
           </div>
         </div>
@@ -177,7 +196,7 @@ export default function Increment() {
             <PillTabs
               items={visibleItems(
                 [
-                  { value: "apply", label: "Apply increment", icon: <TrendingUp size={14} /> },
+                  { value: "overview", label: "Overview", icon: <LayoutGrid size={14} /> },
                   { value: "history", label: "History", icon: <History size={14} />, count: total || records.length },
                   {
                     value: "due",
@@ -200,16 +219,7 @@ export default function Increment() {
             </div>
           )}
 
-          {visibleTabs.length > 0 && tab === "apply" && (
-            <ApplyTab
-              employees={employees}
-              loading={employeesQuery.isLoading}
-              increments={records}
-              selectedId={selectedId}
-              onSelect={setSelectedId}
-              today={today}
-            />
-          )}
+          {visibleTabs.length > 0 && tab === "overview" && <OverviewTab kinds={[...kinds]} />}
           {visibleTabs.length > 0 && tab === "history" && (
             <HistoryTab
               records={records}
@@ -255,7 +265,7 @@ export default function Increment() {
             <DialogHeader>
               <DialogTitle>Salary history</DialogTitle>
               <DialogDescription className="sr-only">
-                Every increment recorded for this employee, newest first.
+                Every salary change that took effect for this employee, newest first.
               </DialogDescription>
             </DialogHeader>
             {timelineFor && (
@@ -270,7 +280,7 @@ export default function Increment() {
                 <SalaryTimeline steps={timelineSteps} startSalary={startSalary} />
               </div>
             )}
-            {timelineEmployee && canOpenApply && (
+            {timelineEmployee && canRaise(kindOfEmployment(timelineEmployee.employmentType)) && (
               <Button
                 className="gap-1.5 bg-green-600 hover:bg-green-700"
                 onClick={() => openApply(timelineEmployee.id)}

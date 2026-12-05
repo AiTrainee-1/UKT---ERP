@@ -128,6 +128,9 @@ const colourOf = (page: Page, selector: string, prop: string, nth = 0) =>
       return [d[0], d[1], d[2], Math.round((d[3] / 255) * 100) / 100];
     }, prop);
 
+/** The four icon squares of the Bonus hub's "About the Act" panel (open). */
+const ACT_SQUARES = '[data-testid="bonus-about-act"] [class~="w-9"][class~="h-9"][class~="rounded-xl"]';
+
 const isBlue = ([r, , b]: number[]) => b > r + 30;
 /** A soft brand tint (pale blue): a little more blue than red. */
 const isBluish = ([r, , b]: number[]) => b > r + 8;
@@ -327,10 +330,11 @@ test("initials avatars are one colour", async ({ page }) => {
     ],
   ).toBe("6px");
   await open(page, "clean", LOAN_ADVANCE);
+  // (the list's rows use the payroll kit's Avatar since 2026-11-27, a span; the detail sheet keeps InitialsAvatar, a div)
   const advance = await page.evaluate(() =>
-    Array.from(document.querySelectorAll('[data-testid="advances-table"] div[aria-hidden="true"]')).map(
-      (el) => getComputedStyle(el).backgroundColor,
-    ),
+    Array.from(
+      document.querySelectorAll('[data-testid="advances-table"] span[aria-hidden="true"][style*="width"]'),
+    ).map((el) => getComputedStyle(el).backgroundColor),
   );
   expect(advance.length).toBeGreaterThan(0);
   expect(new Set(advance).size).toBe(1);
@@ -425,17 +429,20 @@ test("the production generate dialog and the details page leave amber to warning
   });
 });
 
-test("Bonus has one brand colour for its icon squares and the title icon", async ({ page }) => {
+test("Bonus has one brand colour for the icon squares of its About the Act panel", async ({ page }) => {
+  // the Bonus hub (2026-12-04): a card per category with a neutral icon chip, and the "About the Act" panel whose four
+  // icon squares are blue, green, purple and amber elsewhere: here one soft brand tile with the brand-coloured icon
   await open(page, "clean", "/hr/bonus");
-  await expect(page.locator('[data-ui-area="payroll"] [data-slot="card"]').first()).toBeVisible();
-  const squares = await page.evaluate(() =>
-    Array.from(
-      document.querySelectorAll('[data-ui-area="payroll"] [data-slot="card"] [class~="p-1.5"][class~="rounded-lg"]'),
-    ).map((el) => getComputedStyle(el).backgroundColor),
+  await expect(page.locator('[data-testid^="bonus-card-"]').first()).toBeVisible({ timeout: 30_000 });
+  await page.getByTestId("bonus-about-act").getByRole("button").click();
+  const squares = page.locator(ACT_SQUARES);
+  await expect(squares).toHaveCount(4);
+  const looks = await squares.evaluateAll((els) =>
+    els.map((el) => `${getComputedStyle(el).backgroundColor} | ${getComputedStyle(el).color}`),
   );
-  expect(squares).toHaveLength(3);
-  expect(new Set(squares)).toEqual(new Set(["rgb(29, 86, 179)"]));
-  expect(isBlue(await colourOf(page, '[data-ui-area="payroll"] h2 > svg', "color"))).toBe(true);
+  expect(new Set(looks).size).toBe(1);
+  expect(isBluish(await colourOf(page, ACT_SQUARES, "background-color"))).toBe(true);
+  expect(isBlue(await colourOf(page, ACT_SQUARES, "color"))).toBe(true);
 });
 
 /** WCAG contrast ratio of two [r, g, b] colours. */
@@ -491,23 +498,21 @@ test("the same pages in the default theme keep the look they always had", async 
     "border-top-width": "0px",
     "border-top-left-radius": "16px",
   });
-  // the table keeps the 8px cell padding
-  expect(await styleOf(page, '[data-testid="advances-table"] th', ["padding-left"])).toEqual({ "padding-left": "8px" });
-  expect(await styleOf(page, '[data-testid="advances-table"] td', ["padding-left"])).toEqual({ "padding-left": "8px" });
+  // the table keeps the 8px cell padding (the first column is set in by 16px, the table kit's FIRST, since 2026-11-27)
+  const cell = (tag: string, n: number) => `[data-testid="advances-table"] tr:first-child > ${tag}:nth-child(${n})`;
+  expect(await styleOf(page, cell("th", 2), ["padding-left"])).toEqual({ "padding-left": "8px" });
+  expect(await styleOf(page, cell("td", 2), ["padding-left"])).toEqual({ "padding-left": "8px" });
+  expect(await styleOf(page, cell("th", 1), ["padding-left"])).toEqual({ "padding-left": "16px" });
 
   await open(page, "default", "/hr/bonus");
-  const square = await page.evaluate(() => {
-    const el = document.querySelector('[data-slot="card"] [class~="p-1.5"][class~="rounded-lg"]')!;
-    return getComputedStyle(el).backgroundColor;
-  });
-  // blue, green and purple squares: not all the brand colour
-  const all = await page.evaluate(() =>
-    Array.from(document.querySelectorAll('[data-slot="card"] [class~="p-1.5"][class~="rounded-lg"]')).map(
-      (el) => getComputedStyle(el).backgroundColor,
-    ),
-  );
-  expect(square).toBeTruthy();
-  expect(new Set(all).size).toBe(3);
+  await expect(page.locator('[data-testid^="bonus-card-"]').first()).toBeVisible({ timeout: 30_000 });
+  await page.getByTestId("bonus-about-act").getByRole("button").click();
+  // blue, green, purple and amber squares in "About the Act": not all the brand colour
+  const all = await page
+    .locator(ACT_SQUARES)
+    .evaluateAll((els) => els.map((el) => getComputedStyle(el).backgroundColor));
+  expect(all).toHaveLength(4);
+  expect(new Set(all).size).toBe(4);
 
   await open(page, "default", "/hr/production-payroll/weekly");
   // the amber cycle badge

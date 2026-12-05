@@ -10,9 +10,15 @@ The rules
   and one scope, with a mandatory remark. Changing the amount or removing the entry needs a remark too; every action
   writes PayrollExcessHistory (who, when, previous / new amount, remark, the payroll NET before / after).
 * Only an employee that payroll can pay may get one. Staff: active staff with a monthly salary, joined by the month's
-  end. Production: active production worker with a salary per shift, joined by the period's end, on this cycle now or
-  already in the period's payroll, and not already marked Paid for it. Never a month / period in the future, nor one
-  finalized with Payroll Done (payroll_month_workflow / production_period_workflow: locked).
+  end. Production: active production worker with a salary per shift, joined by the period's end, and not already marked
+  Paid for it. Never a month / period in the future, nor one finalized with Payroll Done (payroll_month_workflow /
+  production_period_workflow: locked).
+* Production since the weekly source of truth (owner 2026-12-04, production_consolidation.py): entries are made on the
+  WEEKLY page only, for any production worker whatever their pay category (none too), because the Weekly page works out
+  every worker. The entry is on that week's row (stamped with the worker's category), so a BiWeekly / Monthly worker's
+  amount is paid with the week in its window (the window adds up the weekly rows: bonus and NET). The BiWeekly / Monthly
+  pages have no Excess tab: adding there is refused (409, code "consolidated"), because an entry keyed to a window would
+  be on no payroll row and never paid. Entries already there (from before) can still be changed or removed.
 * The scope's net (excess - detection) is the payroll's `bonus`: the engines (_generate_staff_payroll,
   _generate_production_payroll) read it on every Generate / Generate again, and apply_to_payroll() puts it on an already
   generated payroll at once, with the NET worked out as the payroll PATCH does (gross + OT + bonus - deductions, rounded
@@ -36,6 +42,7 @@ from .clock import ist_today
 from .compensation_shared import parse_join_date
 from .models import Employee, Payroll, PayrollExcessEntry, PayrollExcessHistory, SalarySlip
 from .pf_esi import d2, round_up_rupee
+from .production_cycles import CONSOLIDATED, CYCLE_LABELS
 
 ZERO = Decimal("0")
 MAX_AMOUNT = Decimal("1000000")
@@ -50,12 +57,19 @@ STAFF, PRODUCTION = "staff", "production"
 # changed, production_schedule.py, 2026-12-03): written by the system, the amount is unchanged
 ACTION_MOVED = "moved"
 MOVED_BY = "Production pay period change"
+# BiWeekly / Monthly add up the weekly payroll (owner 2026-12-04): their amounts are entered on the Weekly page
+ON_WEEKLY_PAGE = (
+    "Excess and Detection are entered on the Weekly page, on the week they belong to: the {label} page adds up the weekly "
+    "payroll, so the amount is paid with that week in its {label} window."
+)
+ON_WEEKLY_PAGE_REASON = "Entered on the Weekly page ({label} adds up the weekly payroll)"
 
 
 class ExcessError(Exception):
-    def __init__(self, message: str, status: int = 400):
+    def __init__(self, message: str, status: int = 400, code: str | None = None):
         super().__init__(message)
         self.status = status
+        self.code = code
 
 
 @dataclass(frozen=True)
@@ -234,6 +248,8 @@ def ineligible_reason(emp: Employee, month_or_scope, year: int | None = None) ->
         return "Staff employee: not on the Production Payroll"
     if not scope.is_production and production:
         return "Production employee: not on the Staff Payroll"
+    if scope.is_production and scope.cycle in CONSOLIDATED:
+        return ON_WEEKLY_PAGE_REASON.format(label=CYCLE_LABELS[scope.cycle])
     if (emp.status or "").lower() != "active":
         return "Inactive employee"
     if scope.is_production:
@@ -245,14 +261,11 @@ def ineligible_reason(emp: Employee, month_or_scope, year: int | None = None) ->
     if joined and joined > scope.last_day:
         return f"Joined after {scope.label}"
     if scope.is_production:
+        # the Weekly page works out EVERY production worker whatever their pay category (none too, owner 2026-12-04):
+        # the category only says which page pays the week, so it never decides who may get an entry here
         payroll = payroll_of(emp.id, scope)
         if payroll is not None and payroll.payment_status == Payroll.PAYMENT_PAID:
             return "This salary is already marked Paid"
-        if payroll is None and emp.production_pay_cycle != scope.cycle:
-            from .production_cycles import CYCLE_LABELS
-
-            other = CYCLE_LABELS.get(emp.production_pay_cycle or "")
-            return f"On the {other} cycle" if other else "Not assigned to a pay cycle"
     return None
 
 
@@ -358,6 +371,9 @@ def add_entries(employees, month_or_scope, *args) -> dict:
     else:
         scope = Scope.staff(month_or_scope, args[0])
         kind, amount, remark, actor, actor_name = args[1:]
+    if scope.is_production and scope.cycle in CONSOLIDATED:
+        # an entry keyed to a BiWeekly / Monthly window would be on no payroll row (the rows are weekly): never paid
+        raise ExcessError(ON_WEEKLY_PAGE.format(label=CYCLE_LABELS[scope.cycle]), 409, code="consolidated")
     check_scope(scope)
     kind, amount, remark = clean_kind(kind), clean_amount(amount), clean_remark(remark)
     employees = list(employees)

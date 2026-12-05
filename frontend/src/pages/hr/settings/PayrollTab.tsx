@@ -15,7 +15,7 @@ import { PAYROLL_SUB_TAB_OF, type PayrollSubTab } from "./PayrollTab.meta";
 import { SETTINGS_SUBTAB_MODULE } from "./constants";
 import { NothingOpen, SubtabViewOnlyNote, useSubtabAccess } from "./kit/subtabs";
 import { addressSetting, saveErrorText, useDraft, useSubTabFromAddress } from "./payroll/form";
-import { bonusPayload, ratesPayload, savedPayroll } from "./payroll/sections";
+import { ratesPayload, savedPayroll } from "./payroll/sections";
 import { RatesPanel } from "./payroll/RatesPanel";
 import { BonusPanel } from "./payroll/BonusPanel";
 import { OtPanel } from "./payroll/OtPanel";
@@ -28,15 +28,14 @@ const SUB_TABS: { value: PayrollSubTab; label: string; icon: ReactNode }[] = [
 ];
 const SUB_TAB_VALUES = SUB_TABS.map((t) => t.value);
 
-type Saving = "rates" | "bonus";
+type Saving = "rates";
 
 /**
  * Settings -> Staff Payroll (tab id "payroll", kept: it is a permission key and the `?tab=` address). Three sub-tabs:
- * Payroll Rules (the pay day and the financial year start month, both company-wide) and Bonus (staff), each a group with
- * its own Save button that sends only that group's keys, so saving one never saves or resets another group's unsaved
- * edits, and OT & Compensation, which holds only the master switch of those features and saves itself (their rules are on
- * the Compensation tab). PF and ESI are not here: they have their own tab (PF & ESI). Production has its own tab,
- * Production Payroll (its pay periods, the suggested rate and its bonus).
+ * Payroll Rules (the pay day and the financial year start month, both company-wide) with its own Save button that sends
+ * only its keys; Bonus, which only says where the staff bonus went (Settings -> Bonus, 2026-12-04); and OT & Compensation,
+ * which holds only the master switch of those features and saves itself (their rules are on the Compensation tab). PF and
+ * ESI are not here: they have their own tab (PF & ESI). Production has its own tab, Production Payroll.
  */
 export default function PayrollTab({ readOnly = false }: { readOnly?: boolean }) {
   const { toast } = useToast();
@@ -46,7 +45,6 @@ export default function PayrollTab({ readOnly = false }: { readOnly?: boolean })
 
   const saved = useMemo(() => savedPayroll(settings), [settings]);
   const rates = useDraft(saved.rates);
-  const bonus = useDraft(saved.bonus);
 
   const [askedSubTab, setSubTab] = useState<PayrollSubTab>(() => PAYROLL_SUB_TAB_OF[addressSetting()] ?? "rates");
   useSubTabFromAddress(PAYROLL_SUB_TAB_OF, setSubTab);
@@ -100,7 +98,6 @@ export default function PayrollTab({ readOnly = false }: { readOnly?: boolean })
   const branchOnly = branchLogin ? " They apply to your branch's employees only." : "";
   const dirtyOf: Partial<Record<PayrollSubTab, boolean>> = {
     rates: rates.dirty,
-    bonus: bonus.dirty,
   };
   const unsavedElsewhere = SUB_TABS.filter((t) => t.value !== subTab && dirtyOf[t.value]).map((t) => t.label);
 
@@ -109,8 +106,8 @@ export default function PayrollTab({ readOnly = false }: { readOnly?: boolean })
       {branchLogin && (
         <BranchNotice>
           You are signed in to a branch. What you save on this tab is kept apart from the company values and applies to
-          your branch's employees only (payroll and bonus). OT detection, the Compensation page, the MD portal and
-          Report Center always use the company values.
+          your branch's employees only (payroll). OT detection, the Compensation page, the MD portal and Report Center
+          always use the company values.
         </BranchNotice>
       )}
 
@@ -168,28 +165,7 @@ export default function PayrollTab({ readOnly = false }: { readOnly?: boolean })
               }
             />
           )}
-          {subTab === "bonus" && (
-            <BonusPanel
-              draft={bonus}
-              saved={saved.bonus}
-              fyStartMonth={settings.bonusFyStartMonth ?? 4}
-              readOnly={sub.readOnly}
-              saving={saving === "bonus"}
-              busy={saving !== null}
-              onSave={() =>
-                runSave(
-                  "bonus",
-                  bonusPayload(bonus.form),
-                  bonus.discard,
-                  {
-                    title: "Staff bonus settings saved",
-                    description: `The Bonus page's figures use them at once; a bonus register already generated changes only when Generate is run again.${branchOnly}`,
-                  },
-                  "Failed to save bonus settings",
-                )
-              }
-            />
-          )}
+          {subTab === "bonus" && <BonusPanel />}
           {subTab === "otCompensation" && (
             <OtPanel
               featuresOn={featuresOn}

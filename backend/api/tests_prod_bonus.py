@@ -2,6 +2,10 @@
 prod_bonus_percent / prod_bonus_wage_ceiling / prod_bonus_eligibility_ceiling; the financial-year start month stays one
 company value) and migrations 0128 (schema) / 0129 (copy of the current bonus values into the production twins).
 
+Since the split of 2026-12-04 (api/bonus/, Settings -> Bonus) the engine reads each category's own BonusSettings row; these
+tests keep setting the old payroll_settings values and copy them over with migration 0216's own copy (_settings below),
+which is exactly what the upgrade did, so every figure here is also the proof that the split changed nothing.
+
 Financial year 2025-26 (April 2025 - March 2026): twelve slips per employee, so the calculation base is
 12 x min(basic, wage ceiling) and every figure below is derived by hand.
 
@@ -19,7 +23,8 @@ from django.db import connection
 from django.db.migrations.executor import MigrationExecutor
 from django.test import SimpleTestCase, TestCase, TransactionTestCase
 
-from .growth_views import _calculate_bonus_for_employee, bonus_rules_for
+from .bonus.engine import calculate
+from .bonus.rules import rules_for_employee
 from .jwt_utils import sign_token
 from .models import (
     AttendanceDayRecord,
@@ -37,6 +42,22 @@ from .user_settings import settings_for_employee
 FY = "2025-26"
 FY_MONTHS = [(2025, m) for m in range(4, 13)] + [(2026, m) for m in range(1, 4)]
 copy_module = importlib.import_module("api.migrations.0129_prod_bonus_copy")
+split_module = importlib.import_module("api.migrations.0216_bonus_split")
+
+
+def _calculate_bonus_for_employee(emp, fy, _settings_row=None) -> dict:
+    """The bonus row of one employee with the rules of its category and branch (the old helper's signature)."""
+    return calculate(emp, fy, rules_for_employee(emp))
+
+
+def bonus_rules_for(emp, _settings_row=None):
+    rules = rules_for_employee(emp)
+    return rules.percent, rules.wage_ceiling, rules.eligibility_ceiling
+
+
+def _sync():
+    """Copy the old Settings values (and every branch override) into the per-category bonus settings, as 0216 did."""
+    split_module.copy_settings(live_apps)
 
 
 def _admin() -> dict:
@@ -76,6 +97,7 @@ def _settings(**fields) -> PayrollSettings:
     for key, value in fields.items():
         setattr(ps, key, value)
     ps.save()
+    _sync()
     return ps
 
 
@@ -155,7 +177,7 @@ class BonusSplitTests(TestCase):
         self.assertEqual(final["BS1"], after["BS1"])  # staff did not move
         self.assertEqual((final["BP1"]["bonusPercent"], final["BP1"]["calculationBase"]), (8.33, 12000.0))
 
-    def test_the_financial_year_start_month_stays_one_company_value(self):
+    def test_the_old_financial_year_start_month_was_copied_into_both_categories(self):
         _settings(bonus_fy_start_month=4)
         base = _calc(self.client)
         _settings(bonus_fy_start_month=1)  # 2025-26 is now Jan 2025 - Dec 2025 for BOTH classes: only 9 slips each
@@ -194,6 +216,7 @@ class BonusBranchOverrideTests(TestCase):
             branch=cls.unit, overrides={"prod_bonus_percent": "20", "prod_bonus_wage_ceiling": "4000"}
         )
         BranchSettingsOverride.objects.create(branch=cls.other, overrides={"bonus_percent": "12"})
+        _sync()
         cls.prod_a = _employee("BOP_A", "production", "10000.00", branch=cls.unit)
         cls.prod_b = _employee("BOP_B", "production", "10000.00", branch=cls.other)
         cls.staff_a = _employee("BOS_A", "staff", "10000.00", branch=cls.unit)

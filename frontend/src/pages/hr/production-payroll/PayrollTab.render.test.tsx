@@ -287,7 +287,7 @@ describe("the empty states", () => {
     world.people = [];
     await openPayroll();
     await waitFor(() => !!q("pcp-empty-roster"), "the note");
-    expect(text(q("pcp-empty-roster"))).toContain("No employees are assigned to the Weekly cycle yet");
+    expect(text(q("pcp-empty-roster"))).toContain("There are no active production workers yet");
     expect(must("pcp-empty-roster").querySelector('a[href="/hr/employees/productionEmployee"]')).not.toBeNull();
   });
 
@@ -364,7 +364,9 @@ describe("the Export menu", () => {
     await openMenu();
     expect(text(q("pcp-export-statement-xlsx"))).toContain("Production Salary Statement (Excel)");
     expect(text(q("pcp-export-statement-pdf"))).toContain("Production Salary Statement (PDF)");
-    expect(text(q("pcp-export-statement-pdf"))).toContain("The printed statement for Weekly 2 Feb - 8 Feb 2026");
+    expect(text(q("pcp-export-statement-pdf"))).toContain("the printed statement for Weekly 2 Feb - 8 Feb 2026");
+    // the week's statement lists the Weekly workers only (owner 2026-12-04): the others are on their own page's
+    expect(text(q("pcp-export-statement-pdf"))).toContain("Weekly workers only");
     expect(q("pcp-export-register-xlsx")).toBeNull();
     expect(q("pcp-export-register-csv")).toBeNull();
   });
@@ -465,6 +467,7 @@ describe("the Export menu", () => {
       "code",
       "name",
       "department",
+      "category",
       "shifts",
       "gross",
       "bonus",
@@ -589,7 +592,7 @@ describe("Generate Payroll", () => {
     const dialog = await openDialog();
     expect(text(dialog)).toContain("Generate Weekly Payroll");
     expect(text(q("pcp-generate-period"))).toBe("2 Feb - 8 Feb 2026");
-    expect(text(q("pcp-generate-ready"))).toBe("1 employee");
+    expect(text(q("pcp-generate-ready"))).toBe("1 production worker");
     // the payslip already made is worked out again too (ticked by default: owner 2026-11-16)
     expect(text(q("pcp-generate-again-count"))).toBe("1 payslip");
     expect((must("pcp-generate-again") as HTMLInputElement).checked).toBe(true);
@@ -724,7 +727,7 @@ describe("Generate Payroll", () => {
     await openPayroll();
     await waitFor(() => !(must("pcp-generate-open") as HTMLButtonElement).disabled, "Generate Payroll to be ready");
     click(must("pcp-generate-open"));
-    expect(text(q("pcp-generate-ready"))).toBe("0 employees");
+    expect(text(q("pcp-generate-ready"))).toBe("0 production workers");
     const confirm = must("pcp-generate-confirm") as HTMLButtonElement;
     expect(confirm.disabled).toBe(false);
     expect(text(confirm)).toBe("Work out 1 payslip again");

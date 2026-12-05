@@ -4,7 +4,6 @@ import {
   addBlock,
   addPeriodProblem,
   addSummary,
-  confirmedReason,
   finalizedNote,
   holdColumns,
   holdSummary,
@@ -24,23 +23,19 @@ import {
   unholdProblem,
 } from "./page-logic";
 
-// The Production Payroll sub-pages' rules (owner 2026-12-03): Hold / Unhold / Add only while the period is open, shown
-// closed with the Undo confirm reason once it is confirmed, gone once it is finalized (Move to Missed Payroll only).
+// The Production Payroll sub-pages' rules (owner 2026-12-03; no Confirm step since 2026-12-04): Hold / Unhold / Add only
+// while the week is open, gone once it is finalized (Move to Missed Payroll only).
 
 const LABEL = "Weekly 2 Feb - 8 Feb 2026";
 
 describe("where the period stands", () => {
-  it("is open, confirmed or finalized from the page's answer or the period's status, whichever came", () => {
+  it("is open or finalized from the page's answer or the week's status, whichever came", () => {
     expect(periodPhase(undefined, undefined)).toBeNull();
     expect(periodPhase({ finalized: false, frozen: false }, undefined)).toBe("open");
-    expect(periodPhase(undefined, { state: "generated", locked: false, frozen: false, confirmed: false })).toBe("open");
-    expect(periodPhase(undefined, { state: "confirmed", locked: false, frozen: true, confirmed: true })).toBe(
-      "confirmed",
-    );
-    expect(periodPhase({ finalized: false, frozen: true }, undefined)).toBe("confirmed");
-    expect(periodPhase(undefined, { state: "finalized", locked: true, frozen: true, confirmed: true })).toBe(
-      "finalized",
-    );
+    expect(periodPhase(undefined, { state: "generated", locked: false, frozen: false })).toBe("open");
+    // frozen = finalized since the Confirm step is gone (2026-12-04)
+    expect(periodPhase({ finalized: false, frozen: true }, undefined)).toBe("finalized");
+    expect(periodPhase(undefined, { state: "finalized", locked: true, frozen: true })).toBe("finalized");
     expect(periodPhase(undefined, { state: "paid" })).toBe("finalized");
     expect(periodPhase({ finalized: true, frozen: true }, { state: "generated" })).toBe("finalized");
   });
@@ -57,22 +52,6 @@ describe("Hold / Unhold / Add by the period's state", () => {
     });
     expect(unholdBlock([], { ...open, mayUnhold: true }).reason).toBe("Tick the workers to unhold first.");
     expect(unholdProblem({ ...open, mayUnhold: false })).toContain("Production Payroll -> Hold needs Edit");
-  });
-
-  it("a confirmed period shows them closed, with the Undo confirm reason", () => {
-    const confirmed = { ...open, phase: "confirmed" as const };
-    expect(confirmedReason(LABEL)).toBe(
-      `${LABEL} is confirmed: press Undo confirm on This Period to change who is in it.`,
-    );
-    expect(unholdProblem({ ...confirmed, mayUnhold: true })).toBe(confirmedReason(LABEL));
-    expect(unholdBlock([holdRow(1, "Asha", "PC-W1")], { ...confirmed, mayUnhold: true })).toEqual({
-      ids: [],
-      reason: confirmedReason(LABEL),
-    });
-    expect(addPeriodProblem({ ...confirmed, mayAdd: true })).toBe(confirmedReason(LABEL));
-    expect(addBlock([joinerRow(5, "Devi", "PC-M1")], { ...confirmed, mayAdd: true }).reason).toBe(
-      confirmedReason(LABEL),
-    );
   });
 
   it("a finalized period refuses them: its salaries can only go to Missed Payroll", () => {

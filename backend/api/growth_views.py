@@ -10,7 +10,7 @@ Growth & Final-Attendance API
 
 import io
 from datetime import date as date_type, datetime
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 
 from django.conf import settings as django_settings
 from django.http import HttpResponse
@@ -540,6 +540,12 @@ def promotion_detail(request: Request, pk: int) -> Response:
 # ── Salary Increments ───────────────────────────────────────────────────────
 
 def _increment_dict(i: SalaryIncrement) -> dict:
+    # Promotion & Increment (2026-12-04): the approved request a change came from (none for older rows)
+    try:
+        revision = i.revision
+    except SalaryIncrement.revision.RelatedObjectDoesNotExist:
+        revision = None
+    pay_basis = getattr(i, "pay_basis", None) or SalaryIncrement.PAY_BASIS_MONTHLY
     return {
         "id": i.id,
         "employeeId": i.employee_id,
@@ -552,6 +558,11 @@ def _increment_dict(i: SalaryIncrement) -> dict:
         "notes": i.notes,
         "addedBy": i.added_by,
         "createdAt": i.created_at.isoformat() if i.created_at else None,
+        # monthly salary or production rate per shift; the request and who approved it
+        "payBasis": pay_basis,
+        "kind": "production" if pay_basis == SalaryIncrement.PAY_BASIS_PER_SHIFT else "staff",
+        "revisionId": revision.id if revision else None,
+        "approvedBy": (revision.approver_name or None) if revision else None,
     }
 
 
@@ -564,7 +575,7 @@ def increment_summary(request: Request) -> Response:
         return Response({"error": "Employee not found"}, status=404)
 
     increments = list(
-        SalaryIncrement.objects.filter(employee=emp).select_related("employee")
+        SalaryIncrement.objects.filter(employee=emp).select_related("employee", "revision")
     )
     current = float(emp.salary_amount or 0)
     initial = float(emp.initial_salary) if emp.initial_salary is not None else (
@@ -590,60 +601,19 @@ def increment_summary(request: Request) -> Response:
 @api_view(["POST"])
 @require_hr
 def add_increment(request: Request) -> Response:
-    """Body: { employeeId, percent? , amount?, effectiveDate?, notes? }"""
-    data = request.data
-    emp = scope_to_branch(Employee.objects, request).filter(id=data.get("employeeId")).first()
-    if not emp:
-        return Response({"error": "Employee not found"}, status=404)
+    """Body: { employeeId, percent? , amount?, effectiveDate?, notes? }
 
-    current = Decimal(str(emp.salary_amount or 0))
-    if current <= 0:
-        return Response({"error": "Employee has no base salary set"}, status=400)
+    Retired 2026-12-04 (owner): a salary changes only through an approved Promotion & Increment request
+    (POST /api/increments/staff/requests, api/salary_revision/), so this answers 409 "salary_locked" and writes nothing."""
+    from .salary_revision import lock as salary_lock
 
-    try:
-        if data.get("percent") not in (None, ""):
-            percent = Decimal(str(data["percent"]))
-            new_salary = (current * (1 + percent / 100)).quantize(Decimal("0.01"))
-        elif data.get("amount") not in (None, ""):
-            amount = Decimal(str(data["amount"]))
-            new_salary = (current + amount).quantize(Decimal("0.01"))
-            percent = (amount / current * 100).quantize(Decimal("0.01"))
-        else:
-            return Response({"error": "Provide percent or amount"}, status=400)
-    except (InvalidOperation, ZeroDivisionError):
-        return Response({"error": "Invalid number"}, status=400)
-
-    if new_salary <= 0:
-        return Response({"error": "Resulting salary must be positive"}, status=400)
-
-    try:
-        eff = date_type.fromisoformat(str(data.get("effectiveDate")))
-    except (ValueError, TypeError):
-        eff = ist_today()
-
-    # Preserve the baseline the first time an increment is added
-    if emp.initial_salary is None:
-        emp.initial_salary = current
-
-    inc = SalaryIncrement.objects.create(
-        employee=emp,
-        previous_salary=current,
-        new_salary=new_salary,
-        percent=percent,
-        effective_date=eff,
-        notes=data.get("notes"),
-        added_by=get_hr_display_name(request),
+    return Response(
+        {
+            "error": "Increments are now raised as requests and take effect once approved: HR -> Promotion & Increment.",
+            "code": salary_lock.CODE,
+        },
+        status=409,
     )
-    emp.salary_amount = new_salary
-    # The 50% + 50% salary split (salary_split.py) follows the new salary, keeping each portion's proportions.
-    from . import salary_split
-
-    parts, _split_error = salary_split.resolve(
-        new_salary, None, salary_split.breakup_of(emp), total_changed=True
-    )
-    salary_split.apply_to_employee(emp, parts)
-    emp.save(update_fields=["salary_amount", "initial_salary", "updated_at", *salary_split.COLUMN_NAMES])
-    return Response(_increment_dict(inc), status=201)
 
 
 _INCREMENT_HISTORY_DEFAULT_LIMIT = 3000
@@ -658,7 +628,7 @@ def increment_history(request: Request) -> Response:
     `results` was cut at `limit`."""
     qs = scope_to_branch(
         SalaryIncrement.objects.select_related(
-            "employee__department", "employee__designation", "employee__branch"
+            "employee__department", "employee__designation", "employee__branch", "revision"
         ),
         request,
         field="employee__branch_id",

@@ -19,6 +19,7 @@ import {
   issuesOf,
   markPaidTitle,
   metricText,
+  otherPayCategoryOf,
   periodText,
 } from "./records-logic";
 
@@ -143,6 +144,7 @@ export function PayrollRecordTable({
           {rows.map((run) => {
             const cycle = cycleLabelOf(run);
             const pending = run.status !== "paid";
+            const other = otherPayCategoryOf(run);
             return (
               <tr
                 key={run.id}
@@ -153,6 +155,18 @@ export function PayrollRecordTable({
                 <td className="px-3 py-2.5 align-middle">
                   <p className="font-semibold text-gray-900">{displayName(run)}</p>
                   <p className="font-mono text-xs text-muted-foreground">{run.employeeCode ?? `#${run.employeeId}`}</p>
+                  {other && (
+                    <p
+                      className={cn(
+                        "mt-0.5 text-[11px] font-semibold",
+                        other.category === "unassigned" ? "text-red-700" : "text-sky-700",
+                      )}
+                      title={other.note}
+                      data-testid={`payroll-record-category-${run.id}`}
+                    >
+                      {other.label}
+                    </p>
+                  )}
                 </td>
                 <td className={cn("px-3 py-2.5 align-middle text-gray-700", wide)}>
                   {run.departmentName ?? <span className="text-gray-400">—</span>}
@@ -212,6 +226,9 @@ export function PayrollRecordTable({
                 {showPayment && (
                   <td className="px-3 py-2.5 align-middle" data-testid={`payroll-record-payment-${run.id}`}>
                     <PaymentChip status={run.paymentStatus} />
+                    {other && run.paymentStatus !== "paid" && (
+                      <span className="mt-0.5 block text-[11px] text-muted-foreground">{other.note}</span>
+                    )}
                   </td>
                 )}
                 <td className="px-3 py-2.5 align-middle">

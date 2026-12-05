@@ -1,4 +1,4 @@
-import type { CyclePeriod, PayCycle, ProductionPeriodPagesStatus } from "@/lib/api-client/custom-hooks";
+import type { CyclePeriod, PayCycle, ProductionWeekStatus } from "@/lib/api-client/custom-hooks";
 
 /**
  * What a Production Payroll cycle page's Payroll tab gives each sub-page (This Period, Hold, New Joiners, Skipped, Not
@@ -12,8 +12,8 @@ export type ProductionSubPageProps = {
   periodLabel: string;
   /** "Weekly 2 Feb - 8 Feb 2026" (the cycle and the period: what the dialogs and notes name). */
   label: string;
-  /** The period's workflow status (open / confirmed / finalized / paid, and what this login may do); undefined while loading. */
-  status: ProductionPeriodPagesStatus | undefined;
+  /** The week's workflow status (open / finalized / paid, and what this login may do); undefined while loading. */
+  status: ProductionWeekStatus | undefined;
   url: Record<string, string>;
   setUrl: (patch: Record<string, string>) => void;
 };

@@ -503,7 +503,10 @@ test("the old PF and ESI controls are gone from the Payroll and Production Payro
   try {
     await page.goto("/hr/settings?tab=payroll");
     await expect(page.getByRole("tab", { name: "Payroll Rules", exact: true })).toBeVisible({ timeout: 30_000 });
-    await expect(page.getByRole("tab", { name: "Bonus", exact: true })).toBeVisible();
+    // (the Settings navigation has a "Bonus" tab of its own since the bonus split: the sub-tab is inside the panel)
+    await expect(
+      page.getByTestId("settings-panel-payroll").getByRole("tab", { name: "Bonus", exact: true }),
+    ).toBeVisible();
     await expect(page.getByRole("tab", { name: "OT / Compensation", exact: true })).toBeVisible();
     await expect(page.getByRole("tab", { name: "Production PF/EF", exact: true })).toHaveCount(0);
     for (const gone of [

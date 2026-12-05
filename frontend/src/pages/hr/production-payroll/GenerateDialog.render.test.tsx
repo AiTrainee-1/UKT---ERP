@@ -199,7 +199,7 @@ describe("draft payslips of other periods (owner 2026-11-16: a Generated payslip
     await openDialog();
     click(must("pcp-generate-replace"));
     expect(text(q("pcp-generate-drafts"))).toContain("these workers are left out of this run");
-    expect(text(q("pcp-generate-ready"))).toBe("0 employees");
+    expect(text(q("pcp-generate-ready"))).toBe("0 production workers");
     expect((must("pcp-generate-confirm") as HTMLButtonElement).disabled).toBe(true);
   });
 });

@@ -87,11 +87,7 @@ export function RatesPanel({
         icon={CalendarDays}
         title={PAYROLL_SECTIONS.calendar}
         purpose="Two company-wide calendar values: when salary is due and which months make up a financial year."
-        usedBy={[
-          { label: "MD portal" },
-          { label: "Bonus", to: "/hr/bonus" },
-          { label: "Report Center", to: "/hr/reports" },
-        ]}
+        usedBy={[{ label: "MD portal" }, { label: "Report Center", to: "/hr/reports" }]}
         testId="payroll-calendar-section"
       >
         <InfoBox testId="calendar-applies-to-everyone">
@@ -174,11 +170,6 @@ export function RatesPanel({
           defaultText="April"
           affects={[
             {
-              where: "Bonus",
-              what: "which payslips count towards a year's bonus (staff and production alike), and which year the page opens on.",
-              to: "/hr/bonus",
-            },
-            {
               where: "Report Center payroll reports",
               what: "the financial-year periods offered as filters.",
               to: "/hr/reports",
@@ -186,14 +177,13 @@ export function RatesPanel({
             { where: "MD portal", what: 'the "This FY" period and the bonus summary.' },
             { where: "Finance and growth reports", what: "do not use it: they always start the year in April." },
           ]}
-          note="Changing it re-cuts which payslips belong to a year. Bonus registers already generated keep their amounts until Generate is run again for that year, which recomputes them with the new months."
+          note="The statutory bonus has its own financial year for staff and for production (Settings, Bonus); this one does not change any bonus."
           preview={
             <PreviewCard scenario={`Today is ${formatDay(today)}.`}>
               <PreviewLine
                 label="This financial year"
                 result={`${fyLabel}: ${formatYearMonth(fy[0])} to ${formatYearMonth(fy[11])}`}
               />
-              <PreviewLine label="The Bonus page opens on" result={`FY ${fyLabel}`} />
               {fyStart === 1 && (
                 <PreviewLine
                   tone="warn"

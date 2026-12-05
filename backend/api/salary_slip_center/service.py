@@ -9,6 +9,7 @@ from django.utils import timezone
 
 from ..compensation_shared import parse_join_date
 from ..models import Department, Designation, Employee, StandaloneSalaryHold, StandaloneSalarySlip
+from ..salary_revision.history import staff_salaries_for_month
 from ..unit_labels import unit_label
 from . import engine
 
@@ -60,6 +61,8 @@ def page_rows(employees, month: int, year: int) -> list[dict]:
     ids = [e.id for e in employees]
     slips = {s.employee_id: s for s in StandaloneSalarySlip.objects.filter(employee_id__in=ids, month=month, year=year)}
     holds = {h.employee_id: h for h in StandaloneSalaryHold.objects.filter(employee_id__in=ids, month=month, year=year)}
+    # the monthly salary in force for THIS month (Promotion & Increment, 2026-12-04), as the slip works it out
+    salaries = staff_salaries_for_month(employees, month, year)
     rows = []
     for emp in employees:
         kind = engine.kind_of(emp)
@@ -82,7 +85,9 @@ def page_rows(employees, month: int, year: int) -> list[dict]:
                 "joinDate": joined.isoformat() if joined else None,
                 "isNewJoiner": is_new_joiner(emp, month, year),
                 **{k: v for k, v in hold_json(emp.id, hold).items() if k != "id"},
-                "monthlySalary": float(emp.salary_amount) if kind == engine.KIND_STAFF and emp.salary_amount else None,
+                "monthlySalary": (
+                    float(salaries[emp.id]) if kind == engine.KIND_STAFF and salaries.get(emp.id) else None
+                ),
                 "salaryPerShift": (
                     float(emp.salary_per_shift) if kind == engine.KIND_PRODUCTION and emp.salary_per_shift else None
                 ),

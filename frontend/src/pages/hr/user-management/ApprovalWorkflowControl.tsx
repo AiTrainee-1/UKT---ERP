@@ -50,6 +50,7 @@ import {
   type ApprovalRole,
   type ApprovalStep,
 } from "@/lib/approval-workflow";
+import FactoryManagerSection from "./FactoryManagerSection";
 
 // Approval Workflow Control: every approval in the HRMS with its pipeline (who is responsible for each step and in what
 // order), an ON/OFF switch, and an editor. The rules and the storage are in backend/api/approval_workflow.py; the HR portal,
@@ -516,6 +517,14 @@ export default function ApprovalWorkflowControl() {
             </li>
           </ul>
         </div>
+      </div>
+
+      {/* Promotion & Increment (2026-12-04): who approves production salary changes */}
+      <div className="space-y-3" data-testid="salary-changes-group">
+        <p className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-gray-500">
+          <GitBranch size={13} /> Salary changes
+        </p>
+        <FactoryManagerSection />
       </div>
 
       {isLoading ? (

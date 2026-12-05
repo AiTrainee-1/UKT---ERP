@@ -11,6 +11,11 @@ Missed Payroll's (missed_payroll/batches.py):
       worker with every figure) and the bank file.
 
 A Missed Payroll row is never in a period's batch (it is paid on the Missed Payroll page, in its own batches).
+
+Weekly source of truth (owner 2026-12-04, production_consolidation.py): a BiWeekly / Monthly batch is one Mark as Paid of a
+consolidated WINDOW; its rows are the WEEKLY payroll rows of the window (several per worker). The bank file pays each worker
+ONE line: the sum of their weekly nets in the batch (bank_check groups by worker, for every batch); the batch's Salary
+Statement has one line per worker with the weeks added up (and each week under it); the payroll statement one line per week.
 """
 
 from __future__ import annotations
@@ -232,6 +237,10 @@ def row_json(p: Payroll) -> dict:
     paid = p.production_batch_row.net if hasattr(p, "production_batch_row") else p.final_salary
     return {
         "payrollId": p.id,
+        # the week of the row (a BiWeekly / Monthly batch holds several weeks per worker, 2026-12-04)
+        "periodStart": p.period_start.isoformat() if p.period_start else None,
+        "periodEnd": p.period_end.isoformat() if p.period_end else None,
+        "payCategory": p.pay_category or p.pay_cycle,
         "employeeId": emp.id,
         "code": emp.employee_code,
         "name": _name(emp),
@@ -257,9 +266,13 @@ def batch_detail(batch: ProductionPaymentBatch, request) -> dict:
     """The batch, its rows (who was paid, the NET paid, what keeps them out of a bank file) and its bank-file history."""
     rows = batch_payrolls(batch, request)
     history = list(batch.bank_exports.all())
+    check = bank_check(rows, batch)
     return {
         **batch_json(batch, {"count": len(history), "last": history[0].exported_at if history else None}),
         "rows": [row_json(p) for p in rows],
+        # one line per worker (2026-12-04): the weeks of a BiWeekly / Monthly batch added up, as the bank file pays them
+        "workers": [{**w, "inBankFile": True} for w in check["included"]]
+        + [{**w, "inBankFile": False} for w in check["leftOut"]],
         "exports": [export_json(x) for x in history],
     }
 
@@ -277,16 +290,27 @@ def record_export(batch: ProductionPaymentBatch, actor: str, file_name: str, row
 
 
 def bank_check(payrolls: list[Payroll], batch: ProductionPaymentBatch) -> dict:
-    """Who a batch's bank file pays (its rows, paid, with a bank account and an IFSC code, at the NET paid) and who it
-    leaves out, and why."""
+    """Who a batch's bank file pays and who it leaves out, and why: ONE line per worker (2026-12-04), the SUM of the NET
+    paid on their rows of the batch (a weekly batch: their one row; a BiWeekly / Monthly window: their weeks), with a bank
+    account and an IFSC code. A row not paid in this batch is never counted."""
     included, left_out = [], []
     total = Decimal("0")
-    for p in sorted(payrolls, key=lambda x: (x.employee.employee_code or "", x.id)):
-        emp = p.employee
-        base = {"employeeId": emp.id, "payrollId": p.id, "code": emp.employee_code, "name": _name(emp)}
-        link = getattr(p, "production_batch_row", None)
-        net = Decimal(str(link.net)) if link is not None else Decimal(str(p.final_salary))
-        if link is None or link.batch_id != batch.id or p.payment_status != Payroll.PAYMENT_PAID:
+    by_emp: dict[int, list[Payroll]] = {}
+    for p in sorted(payrolls, key=lambda x: (x.employee.employee_code or "", x.employee_id, x.id)):
+        by_emp.setdefault(p.employee_id, []).append(p)
+    for own in by_emp.values():
+        emp = own[0].employee
+        base = {"employeeId": emp.id, "payrollId": own[0].id, "code": emp.employee_code, "name": _name(emp)}
+        mine, net = [], Decimal("0")
+        for p in own:
+            link = getattr(p, "production_batch_row", None)
+            if link is None or link.batch_id != batch.id or p.payment_status != Payroll.PAYMENT_PAID:
+                continue
+            mine.append(p)
+            net += Decimal(str(link.net))
+        base["payrollIds"] = [p.id for p in mine] or [p.id for p in own]
+        base["weeks"] = len(mine)
+        if not mine:
             reason = f"Not paid in batch {batch.code}"
         elif bank_issue(emp):
             reason = bank_issue(emp)
@@ -295,7 +319,7 @@ def bank_check(payrolls: list[Payroll], batch: ProductionPaymentBatch) -> dict:
         else:
             reason = None
         if reason:
-            left_out.append({**base, "reason": reason})
+            left_out.append({**base, "reason": reason, "amount": float(net)})
             continue
         total += net
         included.append({**base, "amount": float(net)})
@@ -311,7 +335,8 @@ def build_bank_xlsx(payrolls: list[Payroll], sheet: str, batch: ProductionPaymen
     from .salary_slip_center import bank_file as slip_bank
 
     result = bank_check(payrolls, batch)
-    paying = {row["payrollId"]: row["amount"] for row in result["included"]}
+    # one line per worker: the sum of their nets in the batch (2026-12-04)
+    paying = {row["employeeId"]: row["amount"] for row in result["included"]}
     wb = Workbook()
     ws = wb.active
     ws.title = sheet[:31]
@@ -330,9 +355,11 @@ def build_bank_xlsx(payrolls: list[Payroll], sheet: str, batch: ProductionPaymen
         c.font = Font(bold=True, color="FFFFFF")
         c.alignment = Alignment(horizontal="center", vertical="center")
     r = 2
+    written = set()
     for p in sorted(payrolls, key=lambda x: (x.employee.employee_code or "", x.id)):
-        if p.id not in paying:
+        if p.employee_id not in paying or p.employee_id in written:
             continue
+        written.add(p.employee_id)
         emp = p.employee
         r += 1
         values = [
@@ -340,7 +367,7 @@ def build_bank_xlsx(payrolls: list[Payroll], sheet: str, batch: ProductionPaymen
             "",
             emp.employee_code or "",
             (emp.bank_account or "").strip().upper(),
-            slip_bank.whole_rupees(paying[p.id]),
+            slip_bank.whole_rupees(paying[p.employee_id]),
             _name(emp).upper(),
             (emp.bank_ifsc or "").strip().upper(),
             (emp.bank_name or "").strip().upper(),
@@ -379,8 +406,18 @@ def title_of(batch: ProductionPaymentBatch) -> str:
 
 def statement(batch: ProductionPaymentBatch, payrolls: list[Payroll]) -> dict:
     """The batch's Salary Statement, built by the Salary Statement's own row builder (payroll_statement_views), so it
-    reads exactly like the period's statement - but holds only the rows this batch paid."""
+    reads exactly like the period's statement - but holds only the rows this batch paid. A BiWeekly / Monthly window's
+    batch (2026-12-04): one line per worker with their weeks added up (production_consolidation.statement)."""
     from django.utils import timezone
+
+    from .production_cycles import CONSOLIDATED
+
+    if batch.cycle in CONSOLIDATED and any(p.pay_cycle == "weekly" for p in payrolls):
+        from .production_consolidation import statement as window_statement
+
+        return window_statement(
+            None, batch.cycle, (batch.period_start, batch.period_end), payrolls, title=title_of(batch), batch=batch
+        )
 
     from .payroll_insights import KIND_PRODUCTION, ddmmyyyy, production_period
     from .payroll_statement_views import _groups, _sum_row, production_columns, statement_notes, statement_rows
@@ -467,9 +504,41 @@ def build_statement_xlsx(data: dict) -> bytes:
         if c["format"] == "money":
             for (cell,) in ws.iter_rows(min_row=5, min_col=i, max_col=i):
                 cell.number_format = "#,##0.00"
+    _weekly_sheet(wb, data, line, band)
     out = io.BytesIO()
     wb.save(out)
     return out.getvalue()
+
+
+def _weekly_sheet(wb, data: dict, line, band) -> None:
+    """A BiWeekly / Monthly statement (2026-12-04): a second sheet with every worker's weeks, one line per week, under the
+    combined line of the first sheet."""
+    from openpyxl.styles import Alignment, Font
+
+    weekly = [(row, week) for group in data["groups"] for row in group["rows"] for week in row.get("weeks") or []]
+    if not weekly:
+        return
+    columns = [c for c in data["columns"] if c["key"] != "sno"]
+    ws = wb.create_sheet("Weekly details")
+    ws.append([f"{data['company']['name']} - {data['title']} - each worker's weeks"])
+    ws["A1"].font = Font(bold=True, size=13)
+    ws.append([])
+    ws.append(["Week", *[c["label"] for c in columns]])
+    for cell in ws[3]:
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = band
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    keys = [c["key"] for c in data["columns"]]
+    for _row, week in weekly:
+        values = line({**week["values"], "sno": None})
+        ws.append([week["label"], *[v for k, v in zip(keys, values) if k != "sno"]])
+    ws.column_dimensions["A"].width = 22
+    for i, c in enumerate(columns, start=2):
+        letter = ws.cell(row=3, column=i).column_letter
+        ws.column_dimensions[letter].width = 28 if c["key"] in ("name", "remarks") else 14
+        if c["format"] == "money":
+            for (cell,) in ws.iter_rows(min_row=4, min_col=i, max_col=i):
+                cell.number_format = "#,##0.00"
 
 
 def build_statement_pdf(data: dict) -> bytes:
@@ -594,12 +663,16 @@ REPORT_HEADERS = [
 
 
 def build_report_xlsx(batch: ProductionPaymentBatch, payrolls: list[Payroll]) -> bytes:
-    """The batch's payroll statement (Excel): one line per worker it paid, with every figure."""
+    """The batch's payroll statement (Excel): one line per payroll row it paid, with every figure. A BiWeekly / Monthly
+    window's batch (2026-12-04) has one line per worker and WEEK, with the week in a last column."""
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
 
     from .payroll_insights import slip_key, slips_for
+    from .production_cycles import CONSOLIDATED
 
+    weekly = batch.cycle in CONSOLIDATED
+    headers = [*REPORT_HEADERS, "Week"] if weekly else REPORT_HEADERS
     slips = slips_for(payrolls)
     wb = Workbook()
     ws = wb.active
@@ -613,7 +686,7 @@ def build_report_xlsx(batch: ProductionPaymentBatch, payrolls: list[Payroll]) ->
         ]
     )
     ws.append([])
-    ws.append(REPORT_HEADERS)
+    ws.append(headers)
     for c in ws[4]:
         c.font = Font(bold=True, color="FFFFFF")
         c.fill = PatternFill("solid", fgColor="0E4B3A")
@@ -647,9 +720,10 @@ def build_report_xlsx(batch: ProductionPaymentBatch, payrolls: list[Payroll]) ->
                 float(link.net if link is not None else p.final_salary),
                 bank_issue(emp) or "Ready",
                 f"{p.payment_paid_at:%d-%m-%Y %H:%M}" if p.payment_paid_at else "",
+                *([fmt_range(p.period_start, p.period_end)] if weekly and p.period_start else []),
             ]
         )
-    for i, h in enumerate(REPORT_HEADERS, start=1):
+    for i, h in enumerate(headers, start=1):
         ws.column_dimensions[ws.cell(row=4, column=i).column_letter].width = 26 if h == "Name" else 14
     for row in ws.iter_rows(min_row=5, min_col=8, max_col=16):
         for c in row:

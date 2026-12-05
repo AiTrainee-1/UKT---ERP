@@ -1,6 +1,7 @@
 """
-HR Analytics (/hr/analytics, owner brief 2026-11-21): every check counts the records behind it, thresholds scale with the
-period, levels follow the thresholds, the filters narrow the list, and a day whose punches never arrived is no absence.
+HR Analytics (/hr/analytics/staff and /production, owner brief 2026-11-21): every check counts the records behind it,
+thresholds scale with the period, levels follow the thresholds, the filters narrow the list, a day whose punches never
+arrived is no absence, and (owner 2026-12-04) a month lists only the employees with records in it.
 
 Run via: python manage.py test api.tests_hr_analytics
 """
@@ -19,6 +20,7 @@ from .hr_analytics.period import Filters
 from .jwt_utils import sign_token
 from .models import (
     AttendanceDayRecord,
+    AttendanceLog,
     AttendanceOverrideRequest,
     Branch,
     CasualLeaveRequest,
@@ -36,6 +38,7 @@ from .models import (
 )
 
 OCT = {"from": "2026-10-01", "to": "2026-10-31"}
+NOV = {"from": "2026-11-01", "to": "2026-11-30"}
 
 
 def _auth(user) -> dict:
@@ -59,6 +62,13 @@ class AnalyticsFixture(TestCase):
         self.ravi = self.emp("AN3", "Ravi", kind="production", dept=self.sewing)
         self.mani = self.emp("AN4", "Mani", kind="production", dept=self.sewing)
         self.boss = self.emp("AN9", "Boss", dept=self.it)
+        # Everyone worked on Friday 30 October: since 2026-12-04 a period lists only the employees with records in it
+        # (RecordsInThePeriodTests), so each check below has its people in October whatever else it gives them.
+        for e in (self.asha, self.bala, self.ravi, self.mani, self.boss):
+            self.worked(e, date(2026, 10, 30))
+
+    def worked(self, emp, d):
+        return self.day(emp, d, first_punch=time(8, 30), last_punch=time(17, 45), total_punches=2)
 
     def emp(self, code, first, kind="staff", dept=None, branch=None):
         return Employee.objects.create(
@@ -303,3 +313,96 @@ class FilterAndEndpointTests(AnalyticsFixture):
         today = timezone.localdate()
         period = self.body("summary", type="staff", to=(today + timedelta(days=40)).isoformat())["period"]
         self.assertLessEqual(period["to"], today.isoformat())
+
+
+class RecordsInThePeriodTests(AnalyticsFixture):
+    """Owner 2026-12-04: a month shows ONLY the employees who have records in it - a real attendance day (worked, half a
+    shift, punches, production shifts, approved leave) or a punch. A bare absent / holiday row the engine wrote is none."""
+
+    def test_staff_without_records_in_the_month_are_left_out_everywhere(self):
+        self.day(self.asha, date(2026, 11, 3), is_late=True, first_punch=time(9, 40))
+        # Bala: an approved November leave and the rows the engine wrote for him (absent, a holiday), but no attendance
+        LeaveRequest.objects.create(
+            employee=self.bala, start_date="2026-11-10", end_date="2026-11-10", total_days=Decimal("1"),
+            type="sick", status="approved", reason="Fever",
+        )  # fmt: skip
+        self.day(self.bala, date(2026, 11, 2), status="absent")
+        self.day(self.bala, date(2026, 11, 14), status="holiday")
+        body = self.body("summary", type="staff", **NOV)
+        self.assertEqual(body["totals"]["employeesInScope"], 1)
+        self.assertEqual([e["id"] for e in body["employees"]], [self.asha.id])
+        self.assertEqual([p["id"] for p in body["options"]["employees"]], [self.asha.id])
+        self.assertEqual(body["options"]["employees"][0]["code"], "AN1")
+        self.assertEqual(self.body("category/leave", type="staff", **NOV)["employees"], [])
+        # October still has all three staff (each worked on 30 Oct)
+        self.assertEqual(self.body("summary", type="staff", **OCT)["totals"]["employeesInScope"], 3)
+
+    def test_joined_mid_month_with_records_is_listed_and_the_days_before_are_no_days_off(self):
+        nila = self.emp("AN6", "Nila", kind="production", dept=self.sewing)
+        Employee.objects.filter(pk=nila.pk).update(join_date="2026-11-16")
+        for d in range(2, 14):  # the engine wrote 2-13 Nov as absent before she joined
+            self.day(nila, date(2026, 11, d), status="absent")
+        self.worked(nila, date(2026, 11, 16))
+        self.worked(nila, date(2026, 11, 17))
+        self.day(nila, date(2026, 11, 18), status="absent")  # a real day off, after she joined
+        for d in range(2, 19):  # Mani worked: none of these days is a data gap
+            self.worked(self.mani, date(2026, 11, d))
+        body = self.body("summary", type="production", **NOV)
+        # only 18 Nov is a day off, and there is no run of days off before she joined
+        self.assertEqual(self.emp_row(body, nila)["counts"], {"leave": 1})
+        # Nila and Mani; Ravi has nothing in November
+        self.assertEqual(body["totals"]["employeesInScope"], 2)
+        self.assertEqual({p["id"] for p in body["options"]["employees"]}, {nila.id, self.mani.id})
+
+    def test_someone_who_joined_later_is_not_listed_for_an_earlier_month(self):
+        kavi = self.emp("AN7", "Kavi", kind="production", dept=self.sewing)
+        Employee.objects.filter(pk=kavi.pk).update(join_date="2026-12-01")
+        for d in range(2, 28):  # a Report Log opened for November wrote her absent there
+            self.day(kavi, date(2026, 11, d), status="absent")
+        self.worked(self.mani, date(2026, 11, 20))
+        body = self.body("summary", type="production", **NOV)
+        self.assertIsNone(self.emp_row(body, kavi))
+        self.assertEqual([p["id"] for p in body["options"]["employees"]], [self.mani.id])
+        self.assertEqual(body["totals"]["employeesInScope"], 1)
+
+    def test_someone_who_has_left_is_listed_for_the_month_they_worked_only(self):
+        Employee.objects.filter(pk=self.bala.pk).update(status="inactive")
+        self.day(self.bala, date(2026, 11, 5), is_late=True, first_punch=time(9, 50))
+        self.assertEqual(self.emp_row(self.body("summary", type="staff", **NOV), self.bala)["counts"], {"late": 1})
+        self.assertEqual(self.body(f"employee/{self.bala.id}", type="staff", **NOV)["counts"], {"late": 1})
+        september = self.body("summary", type="staff", **{"from": "2026-09-01", "to": "2026-09-30"})
+        self.assertEqual(september["totals"]["employeesInScope"], 0)
+
+    def test_a_punch_or_production_shifts_alone_are_records(self):
+        AttendanceLog.objects.create(
+            employee=self.ravi, date=date(2026, 11, 20), punch_time=time(8, 30), punch_type="IN"
+        )
+        self.day(self.mani, date(2026, 11, 21), status="absent", shifts_earned=Decimal("0.25"))
+        body = self.body("summary", type="production", **NOV)
+        self.assertEqual(body["totals"]["employeesInScope"], 2)
+
+    def test_the_month_picker_counts_employees_with_records_per_month(self):
+        self.day(self.asha, date(2026, 11, 3), first_punch=time(9, 0), total_punches=2)
+        self.day(self.bala, date(2026, 11, 4), status="absent")  # no record
+        body = self.body("months", type="staff", year="2026")
+        by = {m["month"]: m["employees"] for m in body["months"]}
+        self.assertEqual(len(by), 12)
+        self.assertEqual((by["2026-01"], by["2026-10"], by["2026-11"]), (0, 3, 1))
+        self.assertEqual(self.body("months", type="production", year="2026")["months"][9]["employees"], 2)
+        self.assertEqual(self.get("months", type="staff", year="2014").status_code, 400)
+        self.assertEqual(self.get("months", type="nope").status_code, 400)
+
+    def test_each_type_is_a_permission_of_its_own(self):
+        role = Role.objects.create(
+            name="an_no_prod", permissions={"analytics": "view", "analytics.production": "hidden"}
+        )
+        user = HRUser.objects.create(username="an_no_prod", password_hash="x", role=role)
+        self.assertEqual(self.get("summary", user, type="staff", **OCT).status_code, 200)
+        self.assertEqual(self.get("summary", user, type="production", **OCT).status_code, 403)
+        self.assertEqual(self.get("category/leave", user, type="production", **OCT).status_code, 403)
+        self.assertEqual(self.get(f"employee/{self.ravi.id}", user, type="production", **OCT).status_code, 403)
+        self.assertEqual(self.get("months", user, type="production").status_code, 403)
+        # a role that never set Analytics follows Attendance for both, as before
+        old = Role.objects.create(name="an_attendance", permissions={"attendance": "view"})
+        viewer = HRUser.objects.create(username="an_attendance", password_hash="x", role=old)
+        self.assertEqual(self.get("summary", viewer, type="production", **OCT).status_code, 200)

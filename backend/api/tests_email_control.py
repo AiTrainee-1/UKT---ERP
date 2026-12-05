@@ -511,10 +511,21 @@ class OverviewTests(EmailBase):
         self.assertEqual(body["byType"][0]["emailType"], "salary_slip")
         self.assertEqual(body["today"]["total"], 5)
         # "onboarding" since Staff Onboarding's 14 email types, "offboarding" since Staff Offboarding's 17, "vehicles" since
-        # Company Vehicle's overdue email (2026-11-28): a module is listed once it has a type
+        # Company Vehicle's overdue email (2026-11-28), "increment" since the salary approval link (Promotion & Increment,
+        # 2026-12-04): a module is listed once it has a type
         self.assertEqual(
             [c["key"] for c in body["categories"]],
-            ["documents", "visitors", "recruitment", "settlement", "onboarding", "offboarding", "vehicles", "other"],
+            [
+                "documents",
+                "visitors",
+                "recruitment",
+                "settlement",
+                "onboarding",
+                "offboarding",
+                "vehicles",
+                "increment",
+                "other",
+            ],
         )
 
     def test_recent_failures_carry_the_reason(self):

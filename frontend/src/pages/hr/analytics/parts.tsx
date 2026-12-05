@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import { Avatar, Chip } from "@/components/payroll/kit/parts";
 import { Button } from "@/components/ui/button";
+import { TableHead } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
 import {
   LEVEL_META,
@@ -278,7 +279,8 @@ export function RecordItem({
   );
 }
 
-/** A sortable column heading: a button, the arrow says which way, aria-sort tells the screen reader. */
+/** A sortable column heading: the shared TableHead (sentence case, muted, medium, as All Employees), its text a quiet
+ *  button; the arrow says which way, aria-sort tells the screen reader. */
 export function SortHeader<K extends string>({
   label,
   column,
@@ -297,11 +299,11 @@ export function SortHeader<K extends string>({
   const active = sort.key === column;
   const Icon = !active ? ChevronsUpDown : sort.dir === "asc" ? ArrowUp : ArrowDown;
   return (
-    <th
+    <TableHead
       scope="col"
       aria-sort={active ? (sort.dir === "asc" ? "ascending" : "descending") : "none"}
       className={cn(
-        "whitespace-nowrap px-3 py-2.5 text-[11px] font-bold uppercase tracking-wider text-slate-500",
+        "whitespace-nowrap",
         align === "right" && "text-right",
         align === "center" && "text-center",
         className,
@@ -311,15 +313,15 @@ export function SortHeader<K extends string>({
         type="button"
         onClick={() => onSort(column)}
         className={cn(
-          "inline-flex items-center gap-1 rounded uppercase tracking-wider hover:text-indigo-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400",
-          active && "text-indigo-700",
+          "inline-flex items-center gap-1 rounded hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400",
+          active && "text-foreground",
         )}
         data-testid={`sort-${column}`}
       >
         {label}
-        <Icon size={12} className={active ? "" : "opacity-40"} />
+        <Icon size={12} className={active ? "" : "opacity-40"} aria-hidden />
       </button>
-    </th>
+    </TableHead>
   );
 }
 

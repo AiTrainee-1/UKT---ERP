@@ -16,6 +16,8 @@ Payslip tab (permission key `salary_slip`, API prefix payslips/)
 
 Production Payroll, one pay cycle's period (?cycle=&periodStart=&periodEnd=), owner 2026-11-20 "the same in production":
     production-payroll-excess/{period,entries,entries/<id>,remove,history}   key production_payroll.salary (Excess tab)
+        (since 2026-12-04 the Excess tab is on the Weekly page only, for every production worker whatever their pay
+        category; adding on a BiWeekly / Monthly window answers 409 code "consolidated", payroll_excess.add_entries)
     payroll/production/not-included                                          key production_payroll.payroll.not_included
     payslips/production, payslips/production/pdf                             key production_payroll.payslip
 
@@ -93,7 +95,7 @@ def _handle(fn):
         try:
             return fn(request, *args, **kwargs)
         except px.ExcessError as exc:
-            return _error(str(exc), exc.status)
+            return _error(str(exc), exc.status, **({"code": exc.code} if exc.code else {}))
 
     wrapper.__name__, wrapper.__doc__ = fn.__name__, fn.__doc__
     return wrapper

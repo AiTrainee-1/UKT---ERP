@@ -86,10 +86,10 @@ const rowIds = () =>
   );
 
 describe("the roster", () => {
-  it("lists only the people on the cycle, each with what they have for the period", async () => {
+  it("lists the people of the roster, each with what they have for the period", async () => {
     await openRoster();
     expect(rowIds()).toEqual(["PC-W1", "PC-W2", "PC-N1"]);
-    expect(text(q("pcp-roster-counts"))).toBe("3 on the Weekly cycle · 1 generated · 1 ready · 1 cannot be generated");
+    expect(text(q("pcp-roster-counts"))).toBe("3 production workers · 1 generated · 1 ready · 1 cannot be generated");
     expect(text(q("pcp-roster-state-PC-W1"))).toBe("Generated - pending");
     expect(text(q("pcp-roster-state-PC-W2"))).toBe("Not generated");
     expect(text(q("pcp-roster-state-PC-N1"))).toBe("Cannot be generated");
@@ -189,7 +189,7 @@ describe("the roster", () => {
   it("an empty roster says so and points to Production Employees", async () => {
     world.people = [];
     await openRoster();
-    expect(text(q("pcp-roster-empty"))).toContain("No employees are assigned to the Weekly cycle yet");
+    expect(text(q("pcp-roster-empty"))).toContain("There are no active production workers yet");
     expect(must("pcp-roster-empty").querySelector('a[href="/hr/employees/productionEmployee"]')).not.toBeNull();
   });
 });
@@ -444,6 +444,6 @@ describe("the roster of another period", () => {
     expect(text(q("pcp-roster-state-PC-W1"))).toBe("Not generated");
     expect(text(q("pcp-roster-state-PC-W2"))).toBe("Not generated");
     expect(text(q("pcp-roster-state-PC-N1"))).toBe("Cannot be generated");
-    expect(text(q("pcp-roster-counts"))).toBe("3 on the Weekly cycle · 0 generated · 2 ready · 1 cannot be generated");
+    expect(text(q("pcp-roster-counts"))).toBe("3 production workers · 0 generated · 2 ready · 1 cannot be generated");
   });
 });

@@ -141,14 +141,16 @@ class CareerPagesTests(TestCase):
         self.assertEqual(len(self.get("/api/promotions?limit=0").json()), 1)  # never "no limit" and never an error
         self.assertEqual(len(self.get("/api/promotions?limit=zzz").json()), 3)
 
-    # ── the existing write paths are unchanged ───────────────────────────────
+    # ── the write paths ──────────────────────────────────────────────────────
 
-    def test_applying_an_increment_still_moves_the_salary_exactly_as_before(self):
+    def test_the_direct_increment_is_retired_for_approved_requests(self):
+        # Promotion & Increment (owner 2026-12-04): a salary changes only through an approved request
+        # (api/salary_revision, tests_salary_revision.py); the old direct POST changes nothing
         r = self.post("/api/increments", {"employeeId": self.ravi.id, "percent": 10, "effectiveDate": "2026-07-01"})
-        self.assertEqual(r.status_code, 201, r.content)
+        self.assertEqual((r.status_code, r.json()["code"]), (409, "salary_locked"))
         self.ravi.refresh_from_db()
-        self.assertEqual(self.ravi.salary_amount, Decimal("33000.00"))
-        self.assertEqual(self.get("/api/increments/history").json()["total"], 4)
+        self.assertEqual(self.ravi.salary_amount, Decimal("30000.00"))
+        self.assertEqual(self.get("/api/increments/history").json()["total"], 3)
 
     def test_applying_a_promotion_still_updates_the_profile_and_refuses_no_change(self):
         r = self.post("/api/promotions", {"employeeId": self.asha.id, "newDesignationId": self.mgr.id})

@@ -22,6 +22,8 @@ vi.mock("@/lib/api-client/custom-hooks", () => ({
   useResetApprovalWorkflow: () => ({ mutateAsync: api.reset, isPending: false }),
 }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: () => {} }) }));
+// the Factory Manager section has its own test (FactoryManagerSection.render.test.tsx)
+vi.mock("./FactoryManagerSection", () => ({ default: () => null }));
 
 beforeAll(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

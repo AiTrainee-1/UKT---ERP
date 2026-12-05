@@ -93,8 +93,7 @@ class PagesTestCase(WorkflowTestCase):
         return self.post(f"{BASE}/period-confirm", period_body(cycle, period), headers)
 
     def done(self, period):
-        """Confirm and Payroll Done (both must work)."""
-        self.assertEqual(self.confirm("weekly", period).status_code, 201)
+        """Payroll Done (no Confirm step since 2026-12-04)."""
         r = self.post(f"{BASE}/period-finalize", period_body("weekly", period))
         self.assertEqual(r.status_code, 201, r.content)
 
@@ -141,79 +140,59 @@ class PagesTestCase(WorkflowTestCase):
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-class ConfirmTests(PagesTestCase):
+class NoConfirmTests(PagesTestCase):
+    """Rewritten 2026-12-04 (owner decision (d)): production has no Confirm step any more - Generate -> Payroll Done ->
+    Mark as Paid. Until then Confirm cleared every row, froze the period and Payroll Done needed it."""
+
     def setUp(self):
         super().setUp()
         self.a, self.b = self.worker("CA"), self.worker("CB")
         self.gen_period(W1)
 
-    def test_confirm_clears_every_row_freezes_the_period_and_undo_needs_a_reason(self):
+    def test_confirm_and_undo_confirm_are_gone_and_a_confirm_left_from_before_freezes_nothing(self):
         before = self.status(W1)
+        self.assertEqual((before["state"], before["can"]["finalize"]), ("generated", True))
+        for key in ("confirmed", "confirmedAt", "confirmBlockers", "confirmSnapshot"):
+            self.assertNotIn(key, before)
+        self.assertNotIn("confirm", before["can"])
+        self.assertEqual(self.confirm("weekly", W1).status_code, 410)
         self.assertEqual(
-            (before["state"], before["can"]["confirm"], before["can"]["finalize"]), ("generated", True, False)
+            self.post(f"{BASE}/period-unconfirm", period_body("weekly", W1, reason="Old habit")).status_code, 410
         )
-        self.assertIn("Confirm", " ".join(before["finalizeBlockers"]))
-        r = self.confirm("weekly", W1)
-        self.assertEqual(r.status_code, 201, r.content)
-        body = r.json()
-        self.assertEqual((body["state"], body["confirmed"], body["frozen"]), ("confirmed", True, True))
-        self.assertEqual(body["confirmSnapshot"]["clearedNow"], 2)
-        rows = Payroll.objects.filter(period_start=W1[0])
-        self.assertEqual(set(rows.values_list("status", flat=True)), {"paid"})  # Cleared
-        self.assertEqual(set(rows.values_list("payment_status", flat=True)), {"not_paid"})  # not paid
-        self.assertEqual(self.confirm("weekly", W1).status_code, 409)  # once
-        # frozen: no generate, adjust, Mark as Cleared, Excess, Hold or Add
-        row = self.row(self.a, W1)
-        self.assertEqual(self.gen_period(W1, regenerate=True, expect=409)["error"][:6], "Weekly")
-        self.assertEqual(self.patch_(f"{BASE}/{row.pk}", {"deductions": 10}).status_code, 409)
-        self.assertEqual(self.patch_(f"{BASE}/{row.pk}", {"status": "pending"}).status_code, 409)
-        self.assertEqual(self.hold(W1, self.a).status_code, 409)
-        add = self.post(f"{BASE}/add-workers", period_body("weekly", W1, employeeIds=[self.a.id]))
-        self.assertEqual(add.status_code, 409)
-        from .payroll_excess import Scope
-
-        self.assertTrue(Scope.production("weekly", *W1).locked())
-        self.assertIn("confirmed", Scope.production("weekly", *W1).locked_message())
-        # Undo confirm needs a reason; then the period is open again (the rows stay Cleared)
-        self.assertEqual(self.post(f"{BASE}/period-unconfirm", period_body("weekly", W1)).status_code, 400)
-        r = self.post(f"{BASE}/period-unconfirm", period_body("weekly", W1, reason="Two workers' days corrected"))
-        self.assertEqual((r.status_code, r.json()["state"]), (200, "generated"))
         self.assertFalse(ProductionPeriodConfirm.objects.exists())
+        # a Confirm row written on 3 / 4 Dec 2026 freezes nothing now
+        ProductionPeriodConfirm.objects.create(
+            cycle="weekly", period_start=W1[0], period_end=W1[1], confirmed_at=timezone.now()
+        )
         self.assertEqual(self.gen_period(W1, regenerate=True)["generated"], 2)
+        rows = Payroll.objects.filter(period_start=W1[0])
+        self.assertEqual(set(rows.values_list("status", flat=True)), {"pending"})  # nothing cleared them
+        self.assertEqual(self.hold(W1, self.a).status_code, 200)
 
-    def test_payroll_done_needs_confirm_and_unlock_goes_back_to_confirmed(self):
-        r = self.post(f"{BASE}/period-finalize", period_body("weekly", W1))
-        self.assertEqual(r.status_code, 409)
-        self.assertIn("Confirm", r.json()["error"])
+    def test_payroll_done_needs_no_confirm_and_unlock_goes_back_to_generated(self):
         self.done(W1)
         status = self.status(W1)
-        self.assertEqual(
-            (status["state"], status["can"]["unconfirm"], status["can"]["unlock"]), ("finalized", False, True)
-        )
-        refused = self.post(f"{BASE}/period-unconfirm", period_body("weekly", W1, reason="Too late now"))
-        self.assertEqual(refused.status_code, 409)
-        r = self.post(f"{BASE}/period-unlock", period_body("weekly", W1, reason="Attendance corrected"))
-        self.assertEqual((r.status_code, r.json()["state"], r.json()["confirmed"]), (200, "confirmed", True))
-        # a period finalized before Confirm existed is unlocked to Confirmed too
-        ProductionPeriodConfirm.objects.all().delete()
-        ProductionPeriodClose.objects.create(
-            cycle="weekly", period_start=W1[0], period_end=W1[1], finalized_at=timezone.now(), finalized_by="old"
+        self.assertEqual((status["state"], status["can"]["unlock"]), ("finalized", True))
+        ProductionPeriodConfirm.objects.create(
+            cycle="weekly", period_start=W1[0], period_end=W1[1], confirmed_at=timezone.now()
         )
         r = self.post(f"{BASE}/period-unlock", period_body("weekly", W1, reason="Attendance corrected"))
-        self.assertEqual(r.json()["state"], "confirmed")
-        self.assertTrue(ProductionPeriodConfirm.objects.get().snapshot["fromUnlock"])
+        self.assertEqual((r.status_code, r.json()["state"], r.json()["locked"]), (200, "generated", False))
+        self.assertFalse(ProductionPeriodConfirm.objects.exists())  # a stale Confirm goes with the lock
 
-    def test_confirm_is_for_a_whole_company_login_with_the_confirm_key(self):
+    def test_payroll_done_is_for_a_whole_company_login_with_the_finalize_key(self):
         from .models import Branch
 
         unit = Branch.objects.create(name="Unit", code="U9")
         role = Role.objects.create(name="Unit prod", permissions={"production_payroll": "edit"})
-        self.assertEqual(self.confirm("weekly", W1, _hr("pp_unit", False, role, unit)).status_code, 403)
+        r = self.post(f"{BASE}/period-finalize", period_body("weekly", W1), _hr("pp_unit", False, role, unit))
+        self.assertEqual(r.status_code, 403)
         no_key = Role.objects.create(
-            name="No confirm", permissions={"production_payroll": "edit", "production_payroll.confirm": "hidden"}
+            name="No finalize", permissions={"production_payroll": "edit", "production_payroll.finalize": "hidden"}
         )
-        self.assertEqual(self.confirm("weekly", W1, _hr("pp_nokey", False, no_key)).status_code, 403)
-        self.assertFalse(ProductionPeriodConfirm.objects.exists())
+        r = self.post(f"{BASE}/period-finalize", period_body("weekly", W1), _hr("pp_nokey", False, no_key))
+        self.assertEqual(r.status_code, 403)
+        self.assertFalse(ProductionPeriodClose.objects.exists())
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -582,12 +561,13 @@ class MissedInterplayTests(PagesTestCase):
 
 
 class EmployeeSidePaidTests(PagesTestCase):
-    def test_cleared_by_confirm_is_not_paid_and_mark_as_paid_is(self):
+    def test_cleared_is_not_paid_and_mark_as_paid_is(self):
         a = self.worker("EA")
         self.gen_period(W1)
         self.done(W1)
         row = self.row(a, W1)
-        self.assertEqual(row.status, Payroll.STATUS_PAID)  # Cleared by Confirm
+        Payroll.objects.filter(pk=row.pk).update(status=Payroll.STATUS_PAID)  # Cleared by HR (no Confirm since 12-04)
+        row.refresh_from_db()
         self.assertFalse(employee_sees_paid(row))
         self.pay(W1)
         row.refresh_from_db()

@@ -5,16 +5,25 @@ import ProductionPayrollTab from "../ProductionPayrollTab";
 import { PRODUCTION_PAYROLL_SETTINGS } from "../ProductionPayrollTab.meta";
 
 // jsdom render checks of Settings -> Production Payroll with a fake server: the five sub-tabs (the read-only Overview, one per
-// pay cycle, Pay & Bonus), the next periods of each cycle as the SERVER answers them (2026-12-03: the saved schedule, or the
-// server's preview of what is typed, never the page's own maths), the "Not set" warning of a cycle without a first period
-// start, each cycle's Save sending only its period keys (never a late value, so it can never overwrite what Late Detection
-// saved), the schedule tools (history, Reset, Remove generated payroll), and Pay & Bonus sending only what changed.
+// pay cycle, Pay & Bonus). Weekly (the payroll source of truth since 2026-12-04): its next periods as the SERVER answers them
+// (the saved schedule, or the server's preview of what is typed, never the page's own maths), its Save sending only its period
+// keys (never a late value, so it can never overwrite what Late Detection saved) and its schedule tools (history, Reset,
+// Remove generated payroll). BiWeekly / Monthly generate nothing: their windows of the Weekly payroll counted from a first
+// week (saved, or derived from the old first period start), the server's preview of a typed first week (its windows or why
+// it cannot be saved), the save sending only {prodCycles: {[cycle]: {firstWeek}}} (null = derived), Remove generated payroll
+// for old per-cycle drafts only. Pay & Bonus sends only what changed.
 
 const { toast } = vi.hoisted(() => ({ toast: vi.fn() }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast }), toast }));
 
 type Slab = { fromLates: number; deductionShifts: number };
-type Stored = { weekStart?: string; anchorDate?: string; lateFreeAllowance?: number; lateSlabs?: Slab[] };
+type Stored = {
+  weekStart?: string;
+  anchorDate?: string;
+  firstWeek?: string;
+  lateFreeAllowance?: number;
+  lateSlabs?: Slab[];
+};
 
 const SAVED = {
   companyName: "UK Textiles",
@@ -27,13 +36,7 @@ const SAVED = {
     { fromLates: 6, deductionShifts: 0.5 },
   ],
   defaultSalaryPerShift: 300,
-  bonusPercent: 8.33,
-  bonusWageCeiling: 7000,
-  bonusEligibilityCeiling: 21000,
   bonusFyStartMonth: 4,
-  prodBonusPercent: 10,
-  prodBonusWageCeiling: 8000,
-  prodBonusEligibilityCeiling: 25000,
   companyWideRulesEditable: true,
 };
 /** What PayrollSettings.prod_cycles holds: Weekly set up, BiWeekly with a date and its own late rules, Monthly empty. */
@@ -224,6 +227,150 @@ function previewFor(params: URLSearchParams) {
   };
 }
 
+// ── BiWeekly / Monthly (2026-12-04): windows of the Weekly payroll counted from a first week ─────────────────────────
+// The Weekly page has finalized every week up to Sun 4 Oct; the last finalized BiWeekly window ends Sun 20 Sep (and was
+// paid); nothing is finalized on Monthly. GET payroll/production/consolidated/schedule answers like the server: the first
+// week (saved, or derived from the old first period start), the frontier, the windows around today (newest first), and
+// with ?firstWeek= the same for a first week not saved yet, or why it cannot be saved.
+
+type Consolidated = "biweekly" | "monthly";
+const DAY_MS = 86_400_000;
+const addIso = (iso: string, days: number) =>
+  new Date(Date.parse(`${iso}T00:00:00Z`) + days * DAY_MS).toISOString().slice(0, 10);
+const weekdayOf = (iso: string) => new Date(Date.parse(`${iso}T00:00:00Z`)).getUTCDay();
+const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const shortDay = (iso: string) => `${Number(iso.slice(8))} ${MONTH_NAMES[Number(iso.slice(5, 7)) - 1]}`;
+const rangeLabel = (a: string, b: string) => `${shortDay(a)} – ${shortDay(b)} ${b.slice(0, 4)}`;
+const WEEKS_FINALIZED_TO = "2026-10-04";
+const FRONTIER: Record<Consolidated, string | null> = { biweekly: "2026-09-20", monthly: null };
+const WINDOW_WEEKS: Record<Consolidated, number> = { biweekly: 2, monthly: 4 };
+const CYCLE_LABEL: Record<string, string> = { weekly: "Weekly", biweekly: "BiWeekly", monthly: "Monthly" };
+const STATE_LABEL: Record<string, string> = {
+  open: "Open",
+  ready: "Ready to finalize",
+  finalized: "Finalized",
+  paid: "Paid",
+};
+
+/** The first Monday on or after the old first period start (production_consolidation.derived_first_week). */
+const derivedFirstWeek = (cycle: Consolidated) => {
+  const anchor = stored[cycle]?.anchorDate;
+  return anchor ? addIso(anchor, (8 - weekdayOf(anchor)) % 7) : null;
+};
+const firstWeekOf = (cycle: Consolidated) => {
+  const saved = stored[cycle]?.firstWeek ?? null;
+  const firstWeek = saved ?? derivedFirstWeek(cycle);
+  const label = CYCLE_LABEL[cycle];
+  return {
+    firstWeek,
+    firstWeekSaved: !!saved,
+    firstWeekProblem: firstWeek
+      ? null
+      : `Set the first week of ${label} in Settings -> Production Payroll -> ${label}.`,
+    windowWeeks: WINDOW_WEEKS[cycle],
+  };
+};
+
+/** Five windows of the grid counted from `firstWeek`: two before the one holding today (Mon 12 Oct), it, two after. */
+function windowsFrom(cycle: Consolidated, firstWeek: string) {
+  const size = WINDOW_WEEKS[cycle];
+  const span = size * 7;
+  const frontier = FRONTIER[cycle];
+  const k = Math.floor((Date.parse("2026-10-12T00:00:00Z") - Date.parse(`${firstWeek}T00:00:00Z`)) / (span * DAY_MS));
+  const out = [];
+  for (let i = k - 2; i <= k + 2; i++) {
+    const start = addIso(firstWeek, i * span);
+    const end = addIso(start, span - 1);
+    const weeks = Array.from({ length: size }, (_, w) => {
+      const ws = addIso(start, w * 7);
+      const we = addIso(ws, 6);
+      const finalized = we <= WEEKS_FINALIZED_TO;
+      return {
+        periodStart: ws,
+        periodEnd: we,
+        label: rangeLabel(ws, we),
+        state: finalized ? "finalized" : "not_generated",
+        stateLabel: finalized ? "Payroll Done" : "Not generated",
+        finalized,
+        weeklyPaid: false,
+        rows: 0,
+        ended: we < "2026-10-12",
+      };
+    });
+    const weeksFinalized = weeks.filter((w) => w.finalized).length;
+    const state = frontier && end <= frontier ? "paid" : weeksFinalized === size ? "ready" : "open";
+    out.push({
+      periodStart: start,
+      periodEnd: end,
+      label: rangeLabel(start, end),
+      days: span,
+      weeks,
+      weeksFinalized,
+      state,
+      stateLabel: STATE_LABEL[state],
+      ended: end < "2026-10-12",
+      // the window after the last finalized one; with none finalized, the one holding the first week
+      isNext: frontier ? false : start === firstWeek,
+      rows: 0,
+      paid: state === "paid",
+    });
+  }
+  if (frontier) {
+    const next = out.find((w) => w.periodStart > frontier);
+    if (next) next.isNext = true;
+  }
+  return out.reverse();
+}
+
+/** Why a typed first week cannot be saved (production_consolidation.anchor_problem), else null. */
+function firstWeekProblem(cycle: Consolidated, day: string): string | null {
+  const label = CYCLE_LABEL[cycle];
+  const frontier = FRONTIER[cycle];
+  if (weekdayOf(day) !== 1) {
+    const held = addIso(day, -((weekdayOf(day) + 6) % 7));
+    return `${label} first week ${day} is not the first day of a weekly period: the weekly period holding it is ${rangeLabel(held, addIso(held, 6))}. Windows are made of whole weeks.`;
+  }
+  if (frontier && day <= frontier) {
+    return `${label} windows up to Sun 20 Sep 2026 are finalized and never move: choose a weekly period starting after Sun 20 Sep 2026.`;
+  }
+  return null;
+}
+
+function consolidatedFor(params: URLSearchParams) {
+  const cycle = params.get("cycle") as Consolidated;
+  const typed = params.get("firstWeek");
+  const info = firstWeekOf(cycle);
+  const problem = typed ? firstWeekProblem(cycle, typed) : null;
+  return {
+    cycle,
+    label: CYCLE_LABEL[cycle],
+    windowWeeks: WINDOW_WEEKS[cycle],
+    firstWeek: info.firstWeek,
+    firstWeekSaved: info.firstWeekSaved,
+    frontier: FRONTIER[cycle],
+    weekStart: stored.weekly?.weekStart ?? "monday",
+    problem: info.firstWeekProblem,
+    windows: info.firstWeek ? windowsFrom(cycle, info.firstWeek) : [],
+    proposed: typed ? { firstWeek: typed, problem, windows: problem ? [] : windowsFrom(cycle, typed) } : null,
+  };
+}
+
+/** A first week the preview accepts but the save refuses (a window was finalized meanwhile on another screen). */
+const REFUSED_ON_SAVE = "2026-10-19";
+const REFUSED_TEXT =
+  "BiWeekly windows up to Sun 1 Nov 2026 are finalized and never move: choose a weekly period starting after Sun 1 Nov 2026.";
+
+/** Old per-cycle BiWeekly drafts (generated before 4 Dec 2026), which Remove generated payroll can still delete. */
+const OLD_DRAFTS = [
+  {
+    ...per("2026-09-21", "2026-10-04", 14, "21 Sep – 4 Oct 2026", true),
+    people: 1,
+    inactive: 0,
+    net: 4200,
+    onSchedule: true,
+  },
+];
+
 const SHIFTS = [
   {
     id: 1,
@@ -277,6 +424,8 @@ async function open(
     stored?: Record<string, Stored>;
     readOnly?: boolean;
     frontier?: string | null;
+    /** BiWeekly still has draft payroll generated per period before 2026-12-04. */
+    oldDrafts?: boolean;
   } = {},
 ) {
   let base: Record<string, unknown> = { ...SAVED, ...options.saved };
@@ -293,6 +442,7 @@ async function open(
             lateFreeAllowance: raw.lateFreeAllowance ?? base.prodLateFreeAllowance,
             lateSlabs: raw.lateSlabs ?? base.prodLateDeductionSlabs,
             ownLateRules: raw.lateFreeAllowance !== undefined || raw.lateSlabs !== undefined,
+            ...(cycle === "weekly" ? {} : firstWeekOf(cycle as Consolidated)),
           },
         ];
       }),
@@ -306,6 +456,12 @@ async function open(
           const body = JSON.parse(String(init.body)) as Record<string, unknown>;
           puts.push(body);
           const { prodCycles, ...rest } = body;
+          // a BiWeekly window was finalized on another screen after the preview: the server refuses (400)
+          if (
+            (prodCycles as { biweekly?: { firstWeek?: unknown } } | undefined)?.biweekly?.firstWeek === REFUSED_ON_SAVE
+          ) {
+            return { status: 400, body: { error: REFUSED_TEXT } };
+          }
           base = { ...base, ...rest };
           for (const [cycle, patch] of Object.entries((prodCycles ?? {}) as Record<string, Record<string, unknown>>)) {
             const entry: Record<string, unknown> = { ...(stored[cycle] ?? {}) };
@@ -320,7 +476,20 @@ async function open(
       },
       "/api/payroll/production/next-period": (params) => NEXT[params.get("cycle") ?? ""] as object,
       // the schedule (2026-12-03): the saved rule's periods, the server's preview of what is typed, Reset and Remove
-      "/api/payroll/production/schedule": (params) => scheduleFor(params.get("cycle") ?? "", options.frontier ?? null),
+      "/api/payroll/production/schedule": (params) => {
+        const cycle = params.get("cycle") ?? "";
+        const view = scheduleFor(cycle, options.frontier ?? null);
+        // BiWeekly / Monthly: Reset is refused (409 "consolidated"); Remove still deletes old per-cycle drafts
+        return cycle === "weekly"
+          ? view
+          : {
+              ...view,
+              generatedPeriods: cycle === "biweekly" && options.oldDrafts ? OLD_DRAFTS : [],
+              can: { reset: false, remove: true },
+            };
+      },
+      // BiWeekly / Monthly (2026-12-04): the first week, the frontier, the windows, and the preview of a typed first week
+      "/api/payroll/production/consolidated/schedule": (params) => consolidatedFor(params),
       "/api/payroll/production/schedule/preview": (params) => previewFor(params),
       "/api/payroll/production/schedule/reset": (_params, init) => {
         posts.push({ path: "reset", body: JSON.parse(String(init?.body)) as Record<string, unknown> });
@@ -383,21 +552,43 @@ async function open(
       // the Overview's cards: one request for all three cycles (production_cycles_summary), as the server answers it
       "/api/payroll/production/cycles": () => ({
         cycles: (["weekly", "biweekly", "monthly"] as const).map((cycle) => {
-          const next = NEXT[cycle] as { periodStart?: string; periodEnd?: string; periodEnded?: boolean };
-          const refused = (NEXT[cycle] as { body?: { error: string } }).body;
-          return {
+          const card = {
             cycle,
-            label: { weekly: "Weekly", biweekly: "BiWeekly", monthly: "Monthly" }[cycle],
+            label: CYCLE_LABEL[cycle],
             days: { weekly: 7, biweekly: 14, monthly: 28 }[cycle],
             assigned: { weekly: 12, biweekly: 1, monthly: 0 }[cycle],
-            configured: !refused,
-            configError: refused ? refused.error : null,
+            generates: cycle === "weekly",
+            consolidated: cycle !== "weekly",
             weekStart: stored[cycle]?.weekStart ?? "monday",
             anchorDate: stored[cycle]?.anchorDate ?? null,
-            next: refused
-              ? null
-              : { periodStart: next.periodStart, periodEnd: next.periodEnd, periodEnded: next.periodEnded },
             pending: { records: 0, employees: 0, amount: 0 },
+          };
+          if (cycle !== "weekly") {
+            // the next window to finalize / pay, with its state (open / ready / finalized / paid)
+            const info = firstWeekOf(cycle);
+            const next = info.firstWeek ? windowsFrom(cycle, info.firstWeek).find((w) => w.isNext) : undefined;
+            return {
+              ...card,
+              ...info,
+              configured: !!info.firstWeek,
+              configError: info.firstWeekProblem,
+              next: next
+                ? {
+                    periodStart: next.periodStart,
+                    periodEnd: next.periodEnd,
+                    periodEnded: next.ended,
+                    state: next.state,
+                  }
+                : null,
+            };
+          }
+          const next = NEXT[cycle] as { periodStart?: string; periodEnd?: string; periodEnded?: boolean };
+          return {
+            ...card,
+            roster: 13,
+            configured: true,
+            configError: null,
+            next: { periodStart: next.periodStart, periodEnd: next.periodEnd, periodEnded: next.periodEnded },
           };
         }),
         totalProduction: 13,
@@ -420,6 +611,8 @@ const tabNamed = (name: string) =>
     (b) => b.querySelector(".ptab-label")?.textContent?.trim() === name,
   );
 const input = (selector: string) => q(selector) as HTMLInputElement;
+const hrefsIn = (selector: string) =>
+  [...document.body.querySelectorAll<HTMLAnchorElement>(`${selector} a`)].map((a) => a.getAttribute("href"));
 const requestsTo = (prefix: string) => page!.requests().filter((r) => r.startsWith(prefix));
 
 async function press(name: string) {
@@ -431,6 +624,13 @@ async function press(name: string) {
 async function openSubTab(name: string) {
   const b = tabNamed(name);
   if (!b) throw new Error(`no sub-tab "${name}"`);
+  await act(async () => b.click());
+  await page!.settle();
+}
+/** Presses the confirm button of the open "Save these changes?" dialog. */
+async function confirm() {
+  const b = q('[data-testid="confirm-settings-save"]');
+  if (!b) throw new Error("no confirm dialog open");
   await act(async () => b.click());
   await page!.settle();
 }
@@ -452,35 +652,52 @@ describe("Settings -> Production Payroll", () => {
     expect(tabNamed("Late Detection")).toBeUndefined();
     expect(tabNamed("Attendance & Shift")).toBeUndefined();
     expect(tabNamed("Overview")?.getAttribute("aria-selected")).toBe("true");
-    // the chain overview, from the saved settings
+    // the chain overview, from the saved settings: generated weekly for everyone, paid by pay category
     const overview = text('[data-testid="production-pay-overview"]');
-    expect(overview).toContain("depending on the employee's pay cycle");
-    expect(overview).toContain("Late deductions are ON");
+    expect(overview).toContain("Generated weekly, paid by pay category");
+    expect(overview).toContain("Every worker's weeks are generated and finalized on the Weekly page.");
+    expect(overview).toContain("Late deductions are ON, by the Weekly late rules for every worker.");
     expect(overview).toContain("Statutory bonus");
-    // one card a cycle: its week, first period, current period (today is Mon 12 Oct), the server's next period, the
-    // PF / ESI factor and its late rules
-    const biweekly = text('[data-testid="production-cycle-summary-biweekly"]');
-    expect(biweekly).toContain("14 days, paid every two weeks · 1 worker");
-    expect(biweekly).toContain("Week runsMonday → Sunday");
-    expect(biweekly).toContain("First periodMon 21 Sep 2026");
-    expect(biweekly).toContain("Current periodMon 5 Oct – Sun 18 Oct 2026");
-    expect(biweekly).toContain("Next to generateMon 21 Sep – Sun 4 Oct 2026 (ended)");
-    expect(biweekly).toContain("× 2 a period's pay");
-    expect(biweekly).toContain("Late days1 free, 1 slab");
-    const monthly = text('[data-testid="production-cycle-summary-monthly"]');
-    expect(monthly).toContain("First periodNot set");
-    expect(monthly).toContain("Next to generateNot known");
-    expect(monthly).toContain("Payroll cannot be generated until the date is set.");
+    expect(overview).not.toContain("Confirm");
+    // Weekly: the cycle that generates, for every production worker
     const weekly = text('[data-testid="production-cycle-summary-weekly"]');
+    expect(weekly).toContain("7 days, paid every week · 12 workers paid weekly");
+    expect(weekly).toContain("Generates the payroll of every production worker (13 now), week by week.");
     expect(weekly).toContain("First periodNot needed");
-    expect(weekly).toContain("Late days3 free, 2 slabs (shared)");
-    expect(weekly).toContain("× 4 a period's pay");
+    expect(weekly).toContain("Current weekMon 12 Oct – Sun 18 Oct 2026");
+    expect(weekly).toContain("Next to generateMon 5 Oct – Sun 11 Oct 2026 (ended)");
+    expect(weekly).toContain("× 4 a week's pay");
+    expect(weekly).toContain("Late days3 free, 2 slabs (Weekly rules)");
+    // BiWeekly / Monthly: windows of the Weekly payroll, never generated, with the first week and the next window
+    const biweekly = text('[data-testid="production-cycle-summary-biweekly"]');
+    expect(biweekly).toContain("2 weeks (14 days), paid every two weeks · 1 worker");
+    expect(biweekly).toContain("Never generated: each window is 2 weeks of the Weekly payroll");
+    expect(biweekly).toContain("Weeks runMonday → Sunday (Weekly)");
+    expect(biweekly).toContain("First weekMon 21 Sep 2026 (derived)");
+    expect(biweekly).toContain("Next windowMon 21 Sep – Sun 4 Oct 2026 (ready to finalize)");
+    expect(biweekly).toContain("× 4 a week's pay, each week");
+    // BiWeekly's own late rules (1 free day, one slab) are not used: the Weekly ones are
+    expect(biweekly).toContain("Late days3 free, 2 slabs (Weekly rules)");
+    expect(biweekly).not.toContain("Next to generate");
+    const monthly = text('[data-testid="production-cycle-summary-monthly"]');
+    expect(monthly).toContain("4 weeks (28 days), paid every four weeks · 0 workers");
+    expect(monthly).toContain("First weekNot set");
+    expect(monthly).toContain("Next windowNot known");
+    expect(text('[data-testid="production-cycle-problem-monthly"]')).toBe(
+      "Set the first week of Monthly in Settings -> Production Payroll -> Monthly.",
+    );
+    expect(hrefsIn('[data-testid="production-cycle-summary-monthly"]')).toContain(
+      "/hr/settings?tab=production_payroll#monthly-first-period",
+    );
     // the three cycles come from one request
     expect(requestsTo("/api/payroll/production/cycles")).toHaveLength(1);
-    // the steps, short, and the production bonus in a line (from the saved values)
+    // the steps, short, and where the production bonus is set now (Settings -> Bonus, 2026-12-04)
     expect(text('[data-testid="production-pay-steps"]')).toContain("New production employees start from ₹300 a shift.");
-    expect(text('[data-testid="production-bonus-summary"]')).toContain("10% of the bonus wage");
-    expect(text('[data-testid="production-bonus-summary"]')).toContain("workers up to ₹25,000");
+    expect(text('[data-testid="production-bonus-summary"]')).toContain("has its own settings, apart from staff");
+    const bonusLinks = [
+      ...document.body.querySelectorAll<HTMLAnchorElement>('[data-testid="production-bonus-summary"] a'),
+    ].map((a) => a.getAttribute("href"));
+    expect(bonusLinks).toEqual(["/hr/settings?tab=bonus#production-bonus-percent", "/hr/bonus/production"]);
     // links to where each part is set now
     const hrefs = [
       ...document.body.querySelectorAll<HTMLAnchorElement>('[data-testid="production-pay-overview"] a'),
@@ -488,7 +705,7 @@ describe("Settings -> Production Payroll", () => {
     expect(hrefs).toContain("/hr/settings?tab=production_payroll#default-salary-per-shift");
     expect(hrefs).toContain("/hr/settings?tab=late_detection#prod-late-switch");
     expect(hrefs).toContain("/hr/settings?tab=late_detection#weekly-late-allowance");
-    expect(hrefs).toContain("/hr/settings?tab=payroll#fy-start-month");
+    expect(hrefs).not.toContain("/hr/settings?tab=late_detection#biweekly-late-allowance");
     // the read-only content of the old "Attendance & Shift" sub-tab
     expect(page!.text()).toContain("Shifts earned, pay and PF / ESI");
     expect(q('[data-testid="production-shifts-elsewhere"] a')?.getAttribute("href")).toBe(
@@ -500,11 +717,19 @@ describe("Settings -> Production Payroll", () => {
     expect(q('[data-testid="production-pf-esi-elsewhere"] a')?.getAttribute("href")).toBe(
       "/hr/settings?tab=pf_esi#prod-pf-rules",
     );
-    // the same worker on each cycle: 6 shifts a week at ₹600 is an estimate of ₹14,400 on every cycle (x4, x2, x1)
+    // every worker's payslip is a week: 6 shifts at ₹600 is an estimate of ₹14,400 (x4), whatever the pay category
     const pf = text('[data-testid="production-pf-esi-preview"]');
-    expect(pf).toContain("Weekly: 6 shifts = ₹3,600.00, estimate ₹14,400.00 (x4)rules tested on ₹14,400.00 a month");
-    expect(pf).toContain("BiWeekly: 12 shifts = ₹7,200.00, estimate ₹14,400.00 (x2)rules tested on ₹14,400.00 a month");
-    expect(pf).toContain("Monthly: 24 shifts = ₹14,400.00, estimate ₹14,400.00 (x1)rules tested on ₹14,400.00 a month");
+    expect(text('[data-testid="production-pf-esi-week"]')).toBe(
+      "One week: 6 shifts = ₹3,600.00, estimate ₹14,400.00 (x4)rules tested on ₹14,400.00 a month",
+    );
+    expect(pf).toContain(
+      "BiWeekly: 2 such weekseach week tested on ₹14,400.00; the payment adds up the 2 weeks' deductions",
+    );
+    expect(pf).toContain(
+      "Monthly: 4 such weekseach week tested on ₹14,400.00; the payment adds up the 4 weeks' deductions",
+    );
+    expect(pf).not.toContain("(x2)");
+    expect(pf).not.toContain("(x1)");
     expect(text('[data-testid="production-pf-esi-how"]')).toContain("switched ON in Employees - Co Emp");
     expect(pf).not.toContain("flat rates");
     // the production shifts, not the staff one
@@ -602,70 +827,161 @@ describe("Settings -> Production Payroll", () => {
     expect(text('[data-testid="production-cycle-summary-weekly"]')).toContain("Week runsWednesday → Tuesday");
   });
 
-  it("Monthly says it cannot be generated until a first period start is chosen, and the server moves a date forward to the start weekday", async () => {
+  it("Monthly has no first week yet: it says why, the server previews a typed first week's windows, and the save sends only it", async () => {
     await open();
     await openSubTab("Monthly");
-    expect(text('[data-testid="monthly-date-missing"]')).toBe(
-      "Not set: Monthly payroll cannot be generated until you choose it.",
+    expect(page!.text()).toContain("Monthly pay windows");
+    expect(text('[data-testid="monthly-first-start"]')).toContain("Not set");
+    expect(text('[data-testid="monthly-first-start"]')).toContain(
+      "Set the first week of Monthly in Settings -> Production Payroll -> Monthly.",
     );
-    let preview = text('[data-testid="monthly-next-period-preview"]');
-    expect(preview).toContain("Not a complete rule yet");
-    expect(preview).toContain(
-      "Set the first period start date for Monthly in Settings -> Production Payroll -> Monthly.",
+    expect(text('[data-testid="monthly-windows-none"]')).toContain("Set the first week of Monthly");
+    expect(text('[data-testid="monthly-first-week-preview"]')).toContain("No first week");
+    expect(text('[data-testid="monthly-frontier"]')).toContain("No Monthly window is finalized yet");
+    expect(input("#monthly-first-week-input").value).toBe("");
+    // nothing is generated on Monthly: no week start of its own, no first period start, no Reset
+    expect(q("#monthly-week-start-input")).toBeNull();
+    expect(q("#monthly-first-period-input")).toBeNull();
+    expect(buttonNamed("Reset")).toBeUndefined();
+    expect(page!.text()).not.toContain("Next period to generate");
+
+    await page!.type("#monthly-first-week-input", "2026-10-05");
+    expect(requestsTo("/api/payroll/production/consolidated/schedule?cycle=monthly&firstWeek=2026-10-05")).toHaveLength(
+      1,
     );
-    expect(text('[data-testid="monthly-current"]')).toContain("Set the first period start below.");
-    expect(buttonNamed("Save Monthly settings")?.disabled).toBe(false);
+    expect(text('[data-testid="monthly-first-week-preview"]')).toContain(
+      "Worked out by the server for the first week typed",
+    );
+    const lines = text('[data-testid="monthly-proposed-windows"]');
+    expect(lines).toContain("7 Sep – 4 Oct 2026Ready to finalize");
+    expect(lines).toContain("5 Oct – 1 Nov 2026Open · 0 of 4 weeks finalized on Weekly · next due");
+    expect(lines).toContain("2 Nov – 29 Nov 2026Open · 0 of 4 weeks finalized on Weekly");
+    // the window strip shows the typed first week's windows, oldest first, the one due next ringed
+    const strip = [...document.body.querySelectorAll<HTMLElement>('[data-testid="monthly-windows"] li')];
+    expect(strip.map((li) => `${li.dataset.state}${li.dataset.next === "true" ? "*" : ""}`)).toEqual([
+      "ready",
+      "ready",
+      "open*",
+      "open",
+      "open",
+    ]);
+    expect(page!.text()).toContain("Windows with the first week typed (not saved yet)");
 
-    await page!.type("#monthly-first-period-input", "2026-10-07"); // a Wednesday
-    expect(q('[data-testid="monthly-date-missing"]')).toBeNull();
-    preview = text('[data-testid="monthly-next-period-preview"]');
-    // the server's answer: never earlier than chosen, so the first period starts on Mon 12 Oct and has not ended yet
-    expect(preview).toContain("First period startmoved forward to Mon 12 Oct 2026");
-    expect(preview).toContain("12 Oct – 8 Nov 2026 (28 days)");
-    expect(preview).toContain("from Mon 9 Nov 2026, the day after its last day");
-    expect(text('[data-testid="monthly-first-start"]')).toContain("Mon 12 Oct 2026");
-    expect(text('[data-testid="monthly-first-start"]')).toContain("moved forward to the start weekday");
-    expect(page!.text()).toContain("Saved as Mon 12 Oct 2026: a date is moved forward to the start weekday.");
-
-    await press("Save Monthly settings");
-    expect(q('[role="alertdialog"]')).toBeNull();
-    expect(puts).toEqual([{ prodCycles: { monthly: { weekStart: "monday", anchorDate: "2026-10-07" } } }]);
-    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Monthly settings saved" }));
+    await press("Save Monthly first week");
+    expect(text('[role="alertdialog"]')).toContain("First week(none) -> Mon 5 Oct 2026");
+    expect(text('[data-testid="monthly-confirm-first-week"]')).toContain("in 4-week steps from the first week");
+    expect(text('[data-testid="monthly-confirm-first-week"]')).toContain(
+      "Windows then: 10 Aug – 6 Sep 2026, 7 Sep – 4 Oct 2026, 5 Oct – 1 Nov 2026.",
+    );
+    expect(puts).toHaveLength(0);
+    await confirm();
+    expect(puts).toEqual([{ prodCycles: { monthly: { firstWeek: "2026-10-05" } } }]);
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Monthly first week saved" }));
+    // read again: the windows now come from the saved first week
+    expect(text('[data-testid="monthly-first-start"]')).toContain("Mon 5 Oct 2026");
+    expect(text('[data-testid="monthly-first-start"]')).toContain("Saved: every window is counted from it.");
+    expect(input("#monthly-first-week-input").value).toBe("2026-10-05");
+    expect(q('[data-testid="save-bar"]')?.dataset.dirty).toBe("false");
   });
 
-  it("a value the server refuses cannot be saved, and says why", async () => {
+  it("a first week the server refuses cannot be saved, and says why", async () => {
     await open();
-    await openSubTab("Monthly");
-    await page!.type("#monthly-first-period-input", "2026-08-31");
-    expect(text('[data-testid="monthly-preview-problem"]')).toContain("is inside a finalized period");
-    expect(buttonNamed("Save Monthly settings")?.disabled).toBe(true);
+    await openSubTab("BiWeekly");
+    // on or before the last finalized BiWeekly window
+    await page!.type("#biweekly-first-week-input", "2026-09-14");
+    expect(text('[data-testid="biweekly-first-week-problem"]')).toContain(
+      "BiWeekly windows up to Sun 20 Sep 2026 are finalized and never move",
+    );
+    expect(buttonNamed("Save BiWeekly first week")?.disabled).toBe(true);
+    expect(text('[data-testid="save-bar"]')).toContain("are finalized and never move");
+    // the strip keeps the saved windows while the typed date cannot be used
+    expect(page!.text()).toContain("Windows around today");
+    // not the first day of a weekly period
+    await page!.type("#biweekly-first-week-input", "2026-10-07");
+    expect(text('[data-testid="biweekly-first-week-problem"]')).toContain(
+      "is not the first day of a weekly period: the weekly period holding it is 5 Oct – 11 Oct 2026",
+    );
+    expect(buttonNamed("Save BiWeekly first week")?.disabled).toBe(true);
     expect(puts).toHaveLength(0);
   });
 
-  it("a cycle's period save never carries a late value, so it cannot overwrite what Late Detection saved", async () => {
+  it("the BiWeekly save sends only its first week: never a week start, a first period start or a late value", async () => {
     await open();
     await openSubTab("BiWeekly");
-    // BiWeekly has late rules of its own (1 free day, one slab): saving its period leaves them exactly as they are
+    // BiWeekly has late rules of its own (1 free day, one slab) and an old first period start: both stay as they are
     expect(q("#biweekly-late-allowance-input")).toBeNull();
-    await choose("#biweekly-week-start-input", "tuesday");
-    await press("Save BiWeekly settings");
-    await press("Save anyway").catch(() => undefined);
-    const sent = puts[0]?.prodCycles as Record<string, Record<string, unknown>>;
-    expect(Object.keys(sent)).toEqual(["biweekly"]);
-    expect(Object.keys(sent.biweekly).sort()).toEqual(["anchorDate", "weekStart"]);
+    await page!.type("#biweekly-first-week-input", "2026-10-05");
+    expect(text('[data-testid="biweekly-proposed-windows"]')).toContain(
+      "21 Sep – 4 Oct 2026Ready to finalize · next due",
+    );
+    await press("Save BiWeekly first week");
+    expect(text('[role="alertdialog"]')).toContain("First weekMon 21 Sep 2026 (derived) -> Mon 5 Oct 2026");
+    await confirm();
+    expect(puts).toEqual([{ prodCycles: { biweekly: { firstWeek: "2026-10-05" } } }]);
+    expect(stored.biweekly.firstWeek).toBe("2026-10-05");
+    expect(stored.biweekly.weekStart).toBe("monday");
+    expect(stored.biweekly.anchorDate).toBe("2026-09-21");
     expect(stored.biweekly.lateFreeAllowance).toBe(1);
     expect(stored.biweekly.lateSlabs).toEqual([{ fromLates: 1, deductionShifts: 0.5 }]);
-    expect(stored.biweekly.weekStart).toBe("tuesday");
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "BiWeekly first week saved" }));
+    expect(text('[data-testid="biweekly-first-start"]')).toContain("Saved: every window is counted from it.");
   });
 
-  it("keeps a Weekly edit while Monthly is saved, and says so on the pill row", async () => {
+  it("a first week the server refuses on save is not kept, and the refusal is shown", async () => {
+    await open();
+    await openSubTab("BiWeekly");
+    await page!.type("#biweekly-first-week-input", REFUSED_ON_SAVE);
+    await press("Save BiWeekly first week");
+    await confirm();
+    expect(puts).toEqual([{ prodCycles: { biweekly: { firstWeek: REFUSED_ON_SAVE } } }]);
+    expect(toast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Failed to save the BiWeekly first week",
+        description: REFUSED_TEXT,
+        variant: "destructive",
+      }),
+    );
+    expect(stored.biweekly.firstWeek).toBeUndefined();
+    // the typed date stays on screen, not saved
+    expect(input("#biweekly-first-week-input").value).toBe(REFUSED_ON_SAVE);
+    expect(q('[data-testid="save-bar"]')?.dataset.dirty).toBe("true");
+  });
+
+  it("a saved first week says so, and Use the derived first week sends null after asking", async () => {
+    await open({ stored: { ...STORED, biweekly: { ...STORED.biweekly, firstWeek: "2026-10-05" } } });
+    await openSubTab("BiWeekly");
+    expect(text('[data-testid="biweekly-first-start"]')).toContain("Mon 5 Oct 2026");
+    expect(text('[data-testid="biweekly-first-start"]')).toContain("Saved: every window is counted from it.");
+    expect(input("#biweekly-first-week-input").value).toBe("2026-10-05");
+    expect(text('[data-testid="biweekly-first-week-hint"]')).toContain("Saved. Pick the first day of a Weekly week");
+    expect(text('[data-testid="biweekly-first-week-preview"]')).toContain(
+      "With the saved first week: Mon 5 Oct 2026 (saved).",
+    );
+    expect(text('[data-testid="biweekly-saved-windows"]')).toContain("5 Oct – 18 Oct 2026Open · 0 of 2 weeks");
+    await press("Use the derived first week");
+    expect(text('[role="alertdialog"]')).toContain("Use the derived BiWeekly first week?");
+    expect(text('[role="alertdialog"]')).toContain(
+      "First weekMon 5 Oct 2026 -> derived from the old first period start",
+    );
+    expect(puts).toHaveLength(0);
+    await confirm();
+    expect(puts).toEqual([{ prodCycles: { biweekly: { firstWeek: null } } }]);
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "BiWeekly uses the derived first week" }));
+    // back to the first week derived from the old first period start (Mon 21 Sep)
+    expect(text('[data-testid="biweekly-first-start"]')).toContain("Mon 21 Sep 2026");
+    expect(text('[data-testid="biweekly-first-start"]')).toContain("Derived from the old first period start");
+    expect(buttonNamed("Use the derived first week")).toBeUndefined();
+  });
+
+  it("keeps a Weekly edit while Monthly's first week is saved, and says so on the pill row", async () => {
     await open();
     await openSubTab("Weekly");
     await choose("#weekly-week-start-input", "sunday");
     await openSubTab("Monthly");
     expect(page!.text()).toContain("Not saved yet: Weekly");
-    await page!.type("#monthly-first-period-input", "2026-10-05");
-    await press("Save Monthly settings");
+    await page!.type("#monthly-first-week-input", "2026-10-05");
+    await press("Save Monthly first week");
+    await confirm();
     expect(Object.keys(puts[0])).toEqual(["prodCycles"]);
     expect(Object.keys(puts[0].prodCycles as object)).toEqual(["monthly"]);
     expect(page!.text()).toContain("Not saved yet: Weekly");
@@ -675,7 +991,7 @@ describe("Settings -> Production Payroll", () => {
   });
 
   it("tells a branch login the pay periods are one company-wide schedule, which it sees but cannot change", async () => {
-    // 2026-12-03: the server refuses a branch's week start / first period start (company_wide_rule)
+    // 2026-12-03: the server refuses a branch's week start / first period start / first week (company_wide_rule)
     await open({ saved: { companyWideRulesEditable: false } });
     const notice = text('[data-testid="settings-branch-notice"]');
     expect(notice).toContain("one schedule for the whole company");
@@ -684,38 +1000,67 @@ describe("Settings -> Production Payroll", () => {
     expect(input("#weekly-week-start-input").disabled).toBe(true);
     expect(input("#weekly-first-period-input").disabled).toBe(true);
     expect(text('[data-testid="weekly-next"]')).toContain("Mon 5 Oct – Sun 11 Oct 2026");
+    await openSubTab("BiWeekly");
+    expect(text('[data-testid="biweekly-company-wide"]')).toContain("only an administrator can change it");
+    expect(input("#biweekly-first-week-input").disabled).toBe(true);
+    expect(text('[data-testid="biweekly-first-start"]')).toContain("Mon 21 Sep 2026");
   });
 
-  it("shows each cycle at a glance: the week, the length, the first period, the PF / ESI factor and the periods ahead", async () => {
+  it("shows BiWeekly as windows of the Weekly payroll: a derived first week, the frontier and the windows the server counts", async () => {
     await open();
     await openSubTab("BiWeekly");
+    expect(page!.text()).toContain("BiWeekly pay windows");
+    expect(text('[data-testid="biweekly-weekly-rules-line"]')).toContain(
+      "BiWeekly pays 2 consecutive weeks of the Weekly payroll. Weeks, their start day and the late rules are the Weekly ones (Settings -> Production Payroll -> Weekly) and apply to every production worker.",
+    );
+    expect(q('[data-testid="biweekly-weekly-rules-line"] a')?.getAttribute("href")).toBe(
+      "/hr/settings?tab=production_payroll#weekly-week-start",
+    );
+    expect(text('[data-testid="biweekly-length"]')).toContain("2 weeks (14 days)");
     expect(text('[data-testid="biweekly-week-runs"]')).toContain("Monday → Sunday");
-    expect(text('[data-testid="biweekly-length"]')).toContain("14 days");
+    expect(text('[data-testid="biweekly-week-runs"]')).toContain("The Weekly weeks");
+    // no first week saved yet: the one derived from the old first period start (Mon 21 Sep)
     expect(text('[data-testid="biweekly-first-start"]')).toContain("Mon 21 Sep 2026");
-    expect(text('[data-testid="biweekly-factor"]')).toContain("× 2");
-    expect(text('[data-testid="biweekly-factor"]')).toContain("Two weeks' pay times two");
-    expect(text('[data-testid="biweekly-current"]')).toContain("Mon 5 Oct – Sun 18 Oct 2026");
-    expect(text('[data-testid="biweekly-current"]')).toContain("Today is day 8 of 14.");
-    // nothing generated on BiWeekly yet: the first is the latest period that has ended
-    expect(text('[data-testid="biweekly-next"]')).toContain("Mon 21 Sep – Sun 4 Oct 2026");
-    expect(text('[data-testid="biweekly-next"]')).toContain("It has ended: it can be generated now.");
-    expect(
-      [...document.body.querySelectorAll<HTMLElement>('[data-testid="biweekly-strip"] li')].map(
-        (li) => li.dataset.tags,
-      ),
-    ).toEqual(["next", "today", "", ""]);
-    // editing the box moves the card at once, and says it is not saved
-    await choose("#biweekly-week-start-input", "wednesday");
-    expect(text('[data-testid="biweekly-week-runs"]')).toContain("Wednesday → Tuesday");
-    expect(text('[data-testid="biweekly-week-runs-line"]')).toBe("Week runs Wednesday → Tuesday");
-    expect(text('[data-testid="biweekly-first-start"]')).toContain("Wed 23 Sep 2026"); // 21 Sep moved FORWARD
-    expect(q('[data-testid="biweekly-card-unsaved"]')).not.toBeNull();
-
-    await openSubTab("Monthly");
-    expect(text('[data-testid="monthly-length"]')).toContain("Monthly = four weeks (28 days), not a calendar month");
-    expect(text('[data-testid="monthly-first-start"]')).toContain("Not set");
-    expect(text('[data-testid="monthly-next"]')).toContain("Not known yet");
-    expect(q('[data-testid="monthly-strip"]')).toBeNull();
+    expect(text('[data-testid="biweekly-first-start"]')).toContain(
+      "Derived from the old first period start until one is saved.",
+    );
+    expect(input("#biweekly-first-week-input").value).toBe("2026-09-21");
+    expect(text('[data-testid="biweekly-first-week-hint"]')).toContain(
+      "Derived from the old first period start until you save one.",
+    );
+    expect(text('[data-testid="biweekly-first-week-preview"]')).toContain(
+      "With the saved first week: Mon 21 Sep 2026 (derived from the old first period start, not saved yet).",
+    );
+    expect(buttonNamed("Use the derived first week")).toBeUndefined();
+    expect(text('[data-testid="biweekly-factor"]')).toContain("× 4 a week's pay");
+    expect(text('[data-testid="biweekly-frontier"]')).toContain(
+      "The last finalized BiWeekly window ends Sun 20 Sep 2026",
+    );
+    // the windows around today as the server counts them, oldest first, the one due next ringed
+    const strip = [...document.body.querySelectorAll<HTMLElement>('[data-testid="biweekly-windows"] li')];
+    expect(strip.map((li) => `${li.dataset.state}${li.dataset.next === "true" ? "*" : ""}`)).toEqual([
+      "paid",
+      "ready*",
+      "open",
+      "open",
+      "open",
+    ]);
+    expect(strip[1].textContent).toContain(
+      "21 Sep – 4 Oct 2026Ready to finalizeNext due2 of 2 weeks finalized on Weekly",
+    );
+    expect(text('[data-testid="biweekly-saved-windows"]')).toContain("7 Sep – 20 Sep 2026Paid");
+    // retired: no week start of its own, no first period start, no Reset, nothing generated here
+    expect(q("#biweekly-week-start-input")).toBeNull();
+    expect(q("#biweekly-first-period-input")).toBeNull();
+    expect(text('[data-testid="biweekly-week-runs-line"]')).toBe("Week runs Monday → Sunday (the Weekly week)");
+    expect(hrefsIn('[data-setting-id="biweekly-week-start"]')).toContain(
+      "/hr/settings?tab=production_payroll#weekly-week-start",
+    );
+    expect(buttonNamed("Reset")).toBeUndefined();
+    expect(q('[data-testid="biweekly-old-drafts"]')).toBeNull();
+    expect(page!.text()).not.toMatch(/Next period to generate|Can be generated|Confirm/);
+    expect(requestsTo("/api/payroll/production/next-period?cycle=biweekly")).toHaveLength(0);
+    expect(requestsTo("/api/payroll/production/consolidated/schedule?cycle=biweekly")).toHaveLength(1);
 
     await openSubTab("Weekly");
     expect(text('[data-testid="weekly-first-start"]')).toContain("Not needed");
@@ -724,6 +1069,37 @@ describe("Settings -> Production Payroll", () => {
     expect(
       [...document.body.querySelectorAll<HTMLElement>('[data-testid="weekly-strip"] li')].map((li) => li.dataset.tags),
     ).toEqual(["generated", "next", "today", "", ""]);
+    // Weekly generates for every worker; only the Weekly category is paid on it
+    expect(text('[data-testid="weekly-period-section"]')).toContain(
+      "The Weekly page generates these weeks for every production worker, whatever their pay category; only workers in the Weekly category are paid on it",
+    );
+    expect(text('[data-testid="weekly-late-pointer"]')).toContain(
+      "the Weekly late rules apply to every production worker, whatever their pay category",
+    );
+  });
+
+  it("old per-cycle BiWeekly drafts can still be removed; Reset is gone", async () => {
+    await open({ oldDrafts: true });
+    await openSubTab("BiWeekly");
+    expect(text('[data-testid="biweekly-old-drafts"]')).toContain(
+      "Draft BiWeekly payroll generated per period before 4 Dec 2026",
+    );
+    expect(buttonNamed("Reset")).toBeUndefined();
+    await press("See what goes");
+    await page!.type("#biweekly-remove-reason", "old draft");
+    await press("Remove 2 draft payslips");
+    expect(posts).toEqual([
+      {
+        path: "remove",
+        body: {
+          cycle: "biweekly",
+          periodStart: "2026-09-21",
+          periodEnd: "2026-10-04",
+          reason: "old draft",
+          confirm: true,
+        },
+      },
+    ]);
   });
 
   it("shows the schedule's history and frontier, and Reset lists the drafts it removes before it does anything", async () => {
@@ -774,15 +1150,13 @@ describe("Settings -> Production Payroll", () => {
     expect(input("#weekly-week-start-input").disabled).toBe(true);
     expect(input("#weekly-first-period-input").disabled).toBe(true);
     expect(buttonNamed("Save Weekly settings")?.disabled).toBe(true);
+    await openSubTab("BiWeekly");
+    expect(input("#biweekly-first-week-input").disabled).toBe(true);
+    expect(buttonNamed("Save BiWeekly first week")?.disabled).toBe(true);
     await openSubTab("Pay & Bonus");
-    for (const id of [
-      "#default-salary-per-shift-input",
-      "#prod-bonus-percent-input",
-      "#prod-bonus-wage-ceiling-input",
-      "#prod-bonus-eligibility-ceiling-input",
-    ]) {
-      expect(input(id).disabled, id).toBe(true);
-    }
+    expect(input("#default-salary-per-shift-input").disabled).toBe(true);
+    // the production bonus is not edited here any more, only pointed to
+    expect(q("#prod-bonus-percent-input")).toBeNull();
     expect(buttonNamed("Save Pay & Bonus settings")?.disabled).toBe(true);
   });
 
@@ -790,8 +1164,10 @@ describe("Settings -> Production Payroll", () => {
     window.history.replaceState(null, "", "/hr/settings?tab=production_payroll#biweekly-first-period");
     await open();
     expect(tabNamed("BiWeekly")?.getAttribute("aria-selected")).toBe("true");
+    // the BiWeekly first week (the old first-period id, so links to it keep working)
     expect(q('[data-setting-id="biweekly-first-period"]')).not.toBeNull();
-    expect(text('[data-testid="biweekly-next-period-preview"]')).toContain("21 Sep – 4 Oct 2026 (14 days)");
+    expect(q('[data-setting-id="biweekly-first-period"] h4')?.textContent).toBe("First week (BiWeekly)");
+    expect(text('[data-testid="biweekly-first-week-preview"]')).toContain("21 Sep – 4 Oct 2026Ready to finalize");
     page!.unmount();
     window.history.replaceState(null, "", "/hr/settings?tab=production_payroll#default-salary-per-shift");
     await open();
@@ -806,52 +1182,41 @@ describe("Settings -> Production Payroll", () => {
 });
 
 describe("Settings -> Production Payroll -> Pay & Bonus", () => {
-  it("shows the suggested rate and the production bonus, apart from the staff bonus, with the financial year pointing to Staff Payroll", async () => {
+  it("shows the suggested rate, and points the production bonus to its own settings on the Bonus tab", async () => {
     await open();
     await openSubTab("Pay & Bonus");
     expect(page!.text()).toContain("Rate for new production employees");
     expect(page!.text()).toContain("Production statutory bonus");
+    expect(page!.text()).toContain("Production bonus settings moved");
     expect(input("#default-salary-per-shift-input").value).toBe("300");
-    expect(input("#prod-bonus-percent-input").value).toBe("10");
-    expect(input("#prod-bonus-wage-ceiling-input").value).toBe("8000");
-    expect(input("#prod-bonus-eligibility-ceiling-input").value).toBe("25000");
-    // the example follows the production values (10%, ceiling ₹8,000): BiWeekly, 26 payslips of ₹9,600 -> wage 26 x 8,000 = 208,000
-    expect(text('[data-testid="prod-bonus-wage-preview"]')).toContain(
-      "BiWeekly, 26 payslips of ₹9,600wage ₹2,08,000.00",
+    // no bonus box and no financial-year control here: they are on Settings -> Bonus -> Production bonus settings
+    for (const id of [
+      "#prod-bonus-percent-input",
+      "#prod-bonus-wage-ceiling-input",
+      "#prod-bonus-eligibility-ceiling-input",
+      "#fy-start-month-input",
+    ]) {
+      expect(q(id), id).toBeNull();
+    }
+    expect(q('[data-setting-id="prod-bonus-percent"]')).not.toBeNull();
+    expect(q('[data-testid="production-bonus-moved-link"]')?.getAttribute("href")).toBe(
+      "/hr/settings?tab=bonus#production-bonus-percent",
     );
-    expect(text('[data-testid="prod-bonus-eligibility-preview"]')).toContain("latest payslip ₹24,600eligible");
-    // one company-wide value stays on Staff Payroll
-    const pointer = [...document.body.querySelectorAll('[data-testid="prod-bonus-fy-pointer"] a')].map((a) =>
-      a.getAttribute("href"),
-    );
-    expect(pointer).toEqual(["/hr/settings?tab=payroll#bonus-percent", "/hr/settings?tab=payroll#fy-start-month"]);
-    expect(text('[data-testid="prod-bonus-fy-pointer"]')).toContain("now April");
-    // no financial-year control here
-    expect(q("#fy-start-month-input")).toBeNull();
     expect(buttonNamed("Save Pay & Bonus settings")?.disabled).toBe(true);
   });
 
-  it("shows the four values as cards, each with a line and an example, and follows the boxes", async () => {
+  it("shows the suggested rate as a card with a line and an example, follows the box, and points to the bonus", async () => {
     await open();
     await openSubTab("Pay & Bonus");
     const card = (id: string) => text(`[data-testid="pay-bonus-glance-${id}"]`);
     expect(card("default-salary-per-shift")).toContain("₹300 a shift");
     expect(card("default-salary-per-shift")).toContain("Pre-fills Salary Per Shift on Add Employee");
     expect(card("default-salary-per-shift")).toContain("Example: 26 shifts at ₹300 = ₹7,800.00");
-    expect(card("prod-bonus-percent")).toContain("10%");
-    expect(card("prod-bonus-percent")).toContain("Example: BiWeekly, 26 payslips of ₹9,600: bonus ₹20,800.00");
-    expect(card("prod-bonus-wage-ceiling")).toContain("₹8,000 a payslip");
-    expect(card("prod-bonus-wage-ceiling")).toContain("Example: A ₹9,600 payslip counts as ₹8,000");
-    expect(card("prod-bonus-eligibility-ceiling")).toContain("₹25,000");
-    expect(card("prod-bonus-eligibility-ceiling")).toContain("Example: Latest payslip ₹24,600: eligible");
-    expect(text('[data-testid="prod-bonus-formula"]')).toContain("Bonus = bonus wage × 10%");
+    expect(card("prod-bonus")).toContain("Own settings");
     expect(q('[data-testid="pay-bonus-glance-unsaved"]')).toBeNull();
-    await page!.type("#prod-bonus-percent-input", "12");
-    expect(card("prod-bonus-percent")).toContain("12%");
-    expect(text('[data-testid="prod-bonus-formula"]')).toContain("Bonus = bonus wage × 12%");
-    expect(q('[data-testid="pay-bonus-glance-unsaved"]')).not.toBeNull();
     await page!.type("#default-salary-per-shift-input", "0");
     expect(card("default-salary-per-shift")).toContain("No suggestion");
+    expect(q('[data-testid="pay-bonus-glance-unsaved"]')).not.toBeNull();
   });
 
   it("saves the suggested rate alone, sending that one key and no bonus value", async () => {
@@ -868,66 +1233,27 @@ describe("Settings -> Production Payroll -> Pay & Bonus", () => {
     expect(q('[data-testid="save-bar"]')?.dataset.dirty).toBe("false");
   });
 
-  it("asks before it saves the production bonus, lists the changes, and sends only the changed keys", async () => {
+  it("refuses a bad number and does not send anything until it is fixed", async () => {
     await open();
     await openSubTab("Pay & Bonus");
-    await page!.type("#prod-bonus-percent-input", "12.5");
-    await page!.type("#prod-bonus-eligibility-ceiling-input", "30000");
-    await press("Save Pay & Bonus settings");
-    const dialog = text('[role="alertdialog"]');
-    expect(dialog).toContain("Save the new production bonus rules?");
-    expect(dialog).toContain("Production bonus rate");
-    expect(dialog).toContain("10% -> 12.5%");
-    expect(dialog).toContain("Production bonus eligibility limit");
-    expect(dialog).toContain("Staff are not affected");
-    expect(puts).toHaveLength(0);
-    await press("Save changes");
-    expect(puts).toEqual([{ prodBonusPercent: 12.5, prodBonusEligibilityCeiling: 30000 }]);
-    for (const staff of ["bonusPercent", "bonusWageCeiling", "bonusEligibilityCeiling", "bonusFyStartMonth"]) {
-      expect(Object.keys(puts[0])).not.toContain(staff);
-    }
-  });
-
-  it("warns about a bonus rate outside the Act, refuses a bad number, and does not send anything until it is fixed", async () => {
-    await open();
-    await openSubTab("Pay & Bonus");
-    await page!.type("#prod-bonus-percent-input", "5");
-    expect(text('[data-testid="prod-bonus-act-warning"]')).toContain("outside the Payment of Bonus Act's 8.33% to 20%");
-    expect(buttonNamed("Save Pay & Bonus settings")?.disabled).toBe(false);
-    await page!.type("#prod-bonus-wage-ceiling-input", "-5");
-    expect(buttonNamed("Save Pay & Bonus settings")?.disabled).toBe(true);
-    expect(text('[data-testid="production-pay-bonus"]')).toContain("Fix the values marked in red first.");
-    await page!.type("#prod-bonus-wage-ceiling-input", "8000");
     await page!.type("#default-salary-per-shift-input", "300.505");
     expect(buttonNamed("Save Pay & Bonus settings")?.disabled).toBe(true);
+    expect(text('[data-testid="production-pay-bonus"]')).toContain("Fix the values marked in red first.");
     expect(puts).toHaveLength(0);
-  });
-
-  it("keeps the bonus read-only, and says so, while the server does not report it (an older backend)", async () => {
-    await open({
-      saved: { prodBonusPercent: undefined, prodBonusWageCeiling: undefined, prodBonusEligibilityCeiling: undefined },
-    });
-    await openSubTab("Pay & Bonus");
-    expect(input("#prod-bonus-percent-input").disabled).toBe(true);
-    expect(input("#prod-bonus-wage-ceiling-input").disabled).toBe(true);
-    expect(input("#prod-bonus-eligibility-ceiling-input").disabled).toBe(true);
-    expect(document.body.querySelectorAll('[data-testid="prod-bonus-not-reported"]')).toHaveLength(3);
-    // shown from the staff values, as the split starts from them; the suggested rate is still editable
-    expect(input("#prod-bonus-percent-input").value).toBe("8.33");
-    expect(input("#default-salary-per-shift-input").disabled).toBe(false);
   });
 
   it("a Pay & Bonus edit stays while a cycle is saved, and says so on the pill row", async () => {
     await open();
     await openSubTab("Pay & Bonus");
-    await page!.type("#prod-bonus-percent-input", "9");
+    await page!.type("#default-salary-per-shift-input", "325");
     await openSubTab("Monthly");
     expect(page!.text()).toContain("Not saved yet: Pay & Bonus");
-    await page!.type("#monthly-first-period-input", "2026-10-05");
-    await press("Save Monthly settings");
+    await page!.type("#monthly-first-week-input", "2026-10-05");
+    await press("Save Monthly first week");
+    await confirm();
     expect(Object.keys(puts[0])).toEqual(["prodCycles"]);
     await openSubTab("Pay & Bonus");
-    expect(input("#prod-bonus-percent-input").value).toBe("9");
+    expect(input("#default-salary-per-shift-input").value).toBe("325");
   });
 });
 

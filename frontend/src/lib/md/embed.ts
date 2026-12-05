@@ -64,7 +64,7 @@ export const ADMIN_ONLY_HR_PAGES: Readonly<Record<string, string>> = {
   "/hr/sms-control": "SMS Control",
   "/hr/compensation": "Compensation",
   "/hr/promotion": "Promotion",
-  "/hr/increment": "Increment",
+  "/hr/increment": "Promotion & Increment",
   "/hr/bonus": "Bonus",
   "/hr/id-cards": "ID Cards",
   "/hr/chat": "Chat",

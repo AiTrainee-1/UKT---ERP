@@ -549,6 +549,20 @@ def hod_view(f: Filters, ids) -> list[dict]:
 # ───────────────────────────── production ─────────────────────────────
 
 
+def joined_on(ids) -> dict[int, date]:
+    """{employee: the day they joined} where the profile has one (Employee.join_date is text, YYYY-MM-DD). The attendance
+    engine writes "absent" for every day of a month it computes, also the days before someone joined: those are no days
+    off."""
+    from ..models import Employee
+
+    out: dict[int, date] = {}
+    for emp_id, raw in Employee.objects.filter(pk__in=list(ids)).values_list("id", "join_date"):
+        joined = _as_date(raw)
+        if joined is not None:
+            out[emp_id] = joined
+    return out
+
+
 def _working_days(f: Filters, ids):
     """{emp: [(day, status, first, last)]} of the period, holidays (and Sundays the engine marks holiday) included."""
     days: dict[int, list] = defaultdict(list)
@@ -559,16 +573,20 @@ def _working_days(f: Filters, ids):
     return days
 
 
-def production_leave(f: Filters, ids, gaps: set[date] = frozenset()) -> Records:
+def production_leave(f: Filters, ids, gaps: set[date] = frozenset(), joined: dict[int, date] | None = None) -> Records:
     leave_days, out = approved_leave(f, ids)
     today = ist_today()
+    joined = joined_on(ids) if joined is None else joined
     for emp_id, rows in _working_days(f, ids).items():
+        first_day = joined.get(emp_id, date.min)
         for day, status, _first, _last in rows:
-            # Sunday is the weekly off of production (the engine leaves it "absent" when nobody came in to work)
+            # Sunday is the weekly off of production (the engine leaves it "absent" when nobody came in to work); a day
+            # before the employee joined is no day off
             if (
                 status != "absent"
                 or day.weekday() == 6
                 or day >= today
+                or day < first_day
                 or day in gaps
                 or leave_days.get(emp_id, {}).get(day)
             ):
@@ -581,14 +599,17 @@ def production_leave(f: Filters, ids, gaps: set[date] = frozenset()) -> Records:
     return out
 
 
-def continuous_leave(f: Filters, ids, gaps: set[date] = frozenset()) -> Records:
+def continuous_leave(f: Filters, ids, gaps: set[date] = frozenset(), joined: dict[int, date] | None = None) -> Records:
     """Runs of CONTINUOUS_DAYS+ working days off in a row (absent or full-day approved leave); holidays neither count
     nor break a run, a day worked (or a day with no record, or a day whose punches never arrived) ends it. A run counts
-    as ONE, however long."""
+    as ONE, however long. The days before the employee joined are left out."""
     leave_days, _records = approved_leave(f, ids)
     today = ist_today()
+    joined = joined_on(ids) if joined is None else joined
     out: Records = {}
     for emp_id, rows in _working_days(f, ids).items():
+        first_day = joined.get(emp_id, date.min)
+        rows = [r for r in rows if r[0] >= first_day]
         run: list[date] = []
         last_day: date | None = None
 
@@ -697,10 +718,11 @@ def collect(kind: str, f: Filters, ids, keys=None) -> dict[str, Records]:
             )
         return out
     late_rows = late(f, ids) if wanted & {"late", "late_details"} else {}
+    joined = joined_on(ids) if wanted & {"leave", "continuous_leave"} else {}
     fns = {"leave": production_leave, "night_work": night_work, "continuous_leave": continuous_leave}
     for key, fn in fns.items():
         if key in wanted:
-            out[key] = fn(f, ids, gaps) if key in ("leave", "continuous_leave") else fn(f, ids)
+            out[key] = fn(f, ids, gaps, joined) if key in ("leave", "continuous_leave") else fn(f, ids)
     if "late" in wanted:
         out["late"] = late_rows
     if "late_details" in wanted:

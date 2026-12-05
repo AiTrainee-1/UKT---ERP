@@ -211,6 +211,8 @@ class _MoveCase(CycleDbTestCase):
         _settings(prod_cycles=CYCLES_FEB)
 
     def gen(self, cycle, start=None, end=None, emp=None, regenerate=False, expect=201):
+        if cycle in ("biweekly", "monthly"):
+            return self.old_gen(cycle, start, end, emp, regenerate)
         body = {"cycle": cycle}
         if start:
             body.update(periodStart=start.isoformat(), periodEnd=end.isoformat())
@@ -221,6 +223,28 @@ class _MoveCase(CycleDbTestCase):
         r = self.post(GEN, body)
         self.assertEqual(r.status_code, expect, r.content[:400])
         return r.json()
+
+    def old_gen(self, cycle, start, end, emp=None, regenerate=False):
+        """(2026-12-04) BiWeekly / Monthly are never generated any more (production_consolidation.py): their Generate
+        answers 409. These tests check coverage across cycles, so they build the OLD per-cycle rows (history, as the old
+        Generate made them before the change) with the very core it used, run_cycle_period, and answer its counts."""
+        from .production_payroll_views import run_cycle_period
+
+        if emp is not None:
+            people = [emp]
+        else:
+            people = list(
+                Employee.objects.filter(status="active", employment_type="production", production_pay_cycle=cycle)
+            )
+        out = run_cycle_period(cycle, start, end, people, regenerate=regenerate, replace=False)
+        return {
+            "generated": len(out["generated"]),
+            "alreadyGenerated": len(out["already"]),
+            "skipped": len(out["skipped"]),
+            "skippedDetails": out["skipped"],
+            "partialDetails": out["partial"],
+            "replacedDetails": out["replaced"],
+        }
 
     def move(self, emp, cycle):
         # The old cycle's payroll is paid before the move: only a FINAL payroll covers days (2026-11-16); a draft (only
@@ -345,8 +369,6 @@ class SixMovesTests(_MoveCase):
         self.gen("weekly", D(2026, 2, 9), D(2026, 2, 15), other)
         # Weekly's pointer moves on to 16-22 Feb once that week is finalized (Payroll Done, 2026-11-16)
         period = {"cycle": "weekly", "periodStart": "2026-02-09", "periodEnd": "2026-02-15"}
-        # Payroll Done needs Confirm first (2026-12-03)
-        self.assertEqual(self.post("/api/payroll/production/period-confirm", period).status_code, 201)
         done = self.post("/api/payroll/production/period-finalize", period)
         self.assertEqual(done.status_code, 201, done.content)
         self.move(m, "weekly")
@@ -592,17 +614,23 @@ class ReadViewsTests(_MoveCase):
         self.assertIsNotNone(by["RV2"]["payroll"])
 
     def test_a_fully_paid_employee_is_blocked_with_the_reason_and_the_skip_check_lists_part_payers(self):
+        # (2026-12-04) payroll is generated week by week for every worker: the Weekly page's roster and dry run
         Payroll.objects.filter(employee=self.full).delete()
-        # an older payslip, already paid (FINAL), covering the whole month: only a final payroll blocks (2026-11-16)
+        # an older payslip, already paid (FINAL), covering the whole week: only a final payroll blocks (2026-11-16)
         _row(self.full, D(2026, 1, 26), D(2026, 3, 8), cycle=None, payment_status="paid")
-        body = self.get(f"/api/payroll/production/period-status?{self.q}").json()
+        # and one paying 9-10 Feb of RV1's next week
+        _row(self.w, D(2026, 2, 9), D(2026, 2, 10), cycle=None, payment_status="paid")
+        q = "cycle=weekly&periodStart=2026-02-09&periodEnd=2026-02-15"
+        body = self.get(f"/api/payroll/production/period-status?{q}").json()
         by = {e["employeeCode"]: e for e in body["employees"]}
-        self.assertTrue(by["RV2"]["blockedReason"].startswith("Already paid: every day of 2 Feb – 1 Mar 2026"))
+        self.assertTrue(by["RV2"]["blockedReason"].startswith("Already paid: every day of 9 Feb – 15 Feb 2026"))
         self.assertEqual(body["counts"]["blocked"], 1)
-        check = self.get(f"/api/payroll/production/skip-check?{self.q}").json()
-        self.assertEqual(Payroll.objects.filter(period_start=D(2026, 2, 2), period_end=D(2026, 3, 1)).count(), 0)
+        check = self.get(f"/api/payroll/production/skip-check?{q}").json()
+        self.assertEqual(Payroll.objects.filter(period_start=D(2026, 2, 9), period_end=D(2026, 2, 15)).count(), 0)
         self.assertEqual([p["employeeCode"] for p in check["partial"]], ["RV1"])
         self.assertEqual([s["employeeCode"] for s in check["skipped"]], ["RV2"])
+        # a Monthly window is not generated: its roster lives on the consolidated page
+        self.assertEqual(self.get(f"/api/payroll/production/skip-check?{self.q}").status_code, 409)
 
     def test_the_details_page_names_the_days_paid_elsewhere(self):
         self.gen("monthly", D(2026, 2, 2), D(2026, 3, 1), self.w)
@@ -636,7 +664,8 @@ class PreviewTests(_MoveCase):
         body = self.preview([fresh.id], "monthly").json()
         emp = body["employees"][0]
         self.assertEqual((emp["warn"], emp["message"], emp["lastPayroll"]), (False, None, None))
-        self.assertEqual(emp["payRanges"], _iso((D(2026, 2, 2), D(2026, 3, 1))))
+        # (2026-12-04) a move takes effect from the next WEEK generated (the latest ended week: nothing generated yet)
+        self.assertEqual(emp["payRanges"], _iso((D(2026, 3, 2), D(2026, 3, 8))))
         self.assertEqual(body["warnCount"], 0)
 
     def test_the_owners_sentence_with_the_real_cycles_and_dates(self):
@@ -651,20 +680,22 @@ class PreviewTests(_MoveCase):
         emp = body["employees"][0]
         self.assertTrue(emp["warn"])
         # the owner's warning (2026-11-16): up to which day, how many periods, how much, and from when the new cycle pays
+        # (2026-12-04) every category is generated week by week: the move takes effect from the next week generated
         self.assertEqual(
             emp["message"],
             "PV2 Worker has already received salary under Weekly up to 8 Feb 2026: 1 pay period, ₹3,500 net (paid "
             "or finalized). If you move them to Monthly, the salary already paid for that time will not be paid again: "
-            "only the remaining eligible days are calculated under Monthly, from 9 Feb 2026. First Monthly period: 2 "
-            "Feb – 1 Mar 2026, paying 21 days (9 Feb – 1 Mar 2026). They will be listed under New Joiners on the "
-            "Monthly page until HR adds them.",
+            "only the remaining eligible days are calculated under Monthly, from 9 Feb 2026. Next week to generate: 9 "
+            "Feb – 15 Feb 2026, paying 7 days (9 Feb – 15 Feb 2026); it is stamped Monthly and paid on the Monthly "
+            "page. Payroll is still generated every week on the Weekly page; the Monthly page pays the weeks stamped "
+            "Monthly.",
         )
         self.assertEqual(
             (emp["paidThrough"], emp["paysFrom"], emp["oldCycle"]["periods"]), ("2026-02-08", "2026-02-09", 1)
         )
         self.assertEqual(emp["lastPayroll"]["cycle"], "weekly")
-        self.assertEqual(emp["nextPeriod"], {"start": "2026-02-02", "end": "2026-03-01"})
-        self.assertEqual(emp["alreadyPaid"][0]["to"], "2026-02-08")
+        self.assertEqual(emp["nextPeriod"], {"start": "2026-02-09", "end": "2026-02-15"})
+        self.assertEqual(emp["alreadyPaid"], [])  # the next week shares no day with what was paid
         self.assertEqual(self.preview([w.id], "weekly").json()["employees"][0]["warn"], False)  # not a change
 
     def test_catch_up_and_a_bulk_list_where_only_people_with_history_warn(self):
@@ -678,11 +709,14 @@ class PreviewTests(_MoveCase):
         body = self.preview([m.id, fresh.id], "weekly").json()
         by = {e["employeeCode"]: e for e in body["employees"]}
         self.assertEqual((by["PV3"]["warn"], by["PV4"]["warn"], body["warnCount"]), (True, False, 1))
-        self.assertEqual(by["PV3"]["catchUp"][0]["from"], "2026-02-02")
-        # the Weekly period due is the one already generated for PV5 (open until Payroll Done): 9-15 Feb, plus catch-up
+        # the Weekly period due is the one already generated for PV5 (open until Payroll Done): 9-15 Feb. PV3's old
+        # Monthly payslip is a draft of the old per-cycle generation (2026-12-04): the week replaces it, so its days and
+        # the days after it up to the week are caught up there
+        self.assertEqual(by["PV3"]["catchUp"][0]["from"], "2026-01-05")
         self.assertIn(
-            "First Weekly period: 9 Feb – 15 Feb 2026, paying 14 days (2 Feb – 15 Feb 2026). 2 Feb – 8 Feb 2026 were "
-            "not paid by any payroll, so they are added to that first Weekly payroll as catch-up days.",
+            "Next week to generate: 9 Feb – 15 Feb 2026, paying 42 days (5 Jan – 15 Feb 2026), replacing the draft "
+            "payslip for 5 Jan – 1 Feb 2026 (Monthly); it is stamped Weekly and paid on the Weekly page. 5 Jan – 8 Feb "
+            "2026 were not paid by any payroll, so they are added to that week's payroll as catch-up days.",
             by["PV3"]["message"],
         )
 
@@ -695,9 +729,10 @@ class PreviewTests(_MoveCase):
         self.assertIsNone(off["nextPeriod"])
         _settings(prod_cycles={"weekly": {"weekStart": "monday"}})
         body = self.preview([w.id], "biweekly").json()
-        self.assertIsNone(body["nextPeriod"])
-        self.assertIn("Set the first period start date for BiWeekly", body["configError"])
-        self.assertIn("Set the first period start date for BiWeekly", body["employees"][0]["message"])
+        # (2026-12-04) the move takes effect from the next week; BiWeekly still needs its first week to pay it
+        self.assertEqual(body["nextPeriod"], {"start": "2026-02-02", "end": "2026-02-08"})
+        self.assertIn("Set the first week of BiWeekly", body["configError"])
+        self.assertIn("Set the first week of BiWeekly", body["employees"][0]["message"])
 
     def test_permission_scope_and_bad_requests(self):
         w = _worker("PV7", cycle="weekly")

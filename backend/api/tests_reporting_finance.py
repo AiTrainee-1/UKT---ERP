@@ -1582,7 +1582,11 @@ class IncrementHistoryTests(_Case):
         self.assertEqual(self.run_report(self.RID, user=self.b1_user, branchIds=str(self.b2.id))["rows"], [])
         self.assertEqual(self.run_report(self.RID, user=self.b1_user, employeeIds=str(self.e5.id))["rows"], [])
 
-    def test_agrees_with_the_real_increment_endpoint(self):
+    def test_agrees_with_an_applied_increment_request(self):
+        # since 2026-12-04 an increment is an approved Promotion & Increment request, applied (api/salary_revision)
+        from .models import SalaryRevision
+        from .salary_revision import service
+
         SalaryIncrement.objects.all().delete()
         emp = Employee.objects.create(
             employee_code="IN1",
@@ -1596,15 +1600,11 @@ class IncrementHistoryTests(_Case):
             designation=self.d_op,
             branch=self.b1,
         )
-        r = self.client.post(
-            "/api/increments",
-            data=json.dumps(
-                {"employeeId": emp.id, "percent": 10, "effectiveDate": "2026-04-01", "notes": "Annual review"}
-            ),
-            content_type="application/json",
-            **headers(self.admin),
-        )
-        self.assertEqual(r.status_code, 201)
+        body = {"type": "increment", "newAmount": "22000", "effectiveDate": "2026-04-01", "reason": "Annual review"}
+        rev = service.create("staff", emp, body, "Test HR")
+        SalaryRevision.objects.filter(pk=rev.pk).update(status=SalaryRevision.STATUS_APPROVED, decided_by="Boss")
+        rev.refresh_from_db()
+        self.assertEqual(service.apply(rev, "test").status, SalaryRevision.STATUS_APPLIED)
         stored = SalaryIncrement.objects.get(employee=emp)
         emp.refresh_from_db()
         row = self.data(self.run_report(self.RID))[0]

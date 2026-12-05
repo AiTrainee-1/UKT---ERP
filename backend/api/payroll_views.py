@@ -185,8 +185,12 @@ def staff_pay_days(emp: Employee, month: int, year: int) -> int:
 def staff_daily_rate(emp: Employee, month: int, year: int) -> Decimal | None:
     """The per-day salary of a staff month exactly as payroll prices it (salary / staff_pay_days, rounded half-up to the
     paisa); None without a salary. Every screen that previews a late / permission deduction uses this."""
+    from .salary_revision.history import staff_salary_for_month
+
+    # the salary in force for THIS month (Promotion & Increment, 2026-12-04), not just today's profile figure
+    salary = staff_salary_for_month(emp, month, year).amount
     days = staff_pay_days(emp, month, year)
-    return _d2(Decimal(str(emp.salary_amount)) / Decimal(days)) if emp.salary_amount and days else None
+    return _d2(Decimal(str(salary)) / Decimal(days)) if salary and days else None
 
 
 def staff_working_days(emp: Employee, month: int, year: int) -> list[date]:
@@ -525,6 +529,11 @@ def _generate_staff_payroll(emp: Employee, month: int, year: int, settings=None,
         employee=emp, month=month, year=year, week_number=None, source=Payroll.SOURCE_MISSED_PAYROLL
     ).exists():
         raise PayrollSkip(MISSED_PAYROLL_OWNS)
+    # Promotion & Increment (2026-12-04): the salary and split in force for THIS month from the approved change history
+    # (an unsaved copy when it differs from the profile; never saved here)
+    from .salary_revision.history import staff_employee_for_month
+
+    emp = staff_employee_for_month(emp, month, year)
     if not emp.salary_amount:
         raise PayrollSkip("No Salary Amount set on this employee's profile")
 
@@ -1147,6 +1156,11 @@ def _generate_production_payroll(
     ).exists():
         raise PayrollSkip("This salary is already marked Paid: a paid salary is never worked out again.")
 
+    # Promotion & Increment (2026-12-04): the rate per shift in force for THIS period from the approved change history -
+    # a change dated anywhere inside the period pays the whole period (an unsaved copy when it differs; never saved here)
+    from .salary_revision.history import production_employee_for_period
+
+    emp = production_employee_for_period(emp, period_start, period_end)
     if not emp.salary_per_shift or emp.salary_per_shift <= 0:
         raise PayrollSkip("No Salary Per Shift set on this employee's profile")
 
@@ -1289,9 +1303,17 @@ def _generate_production_payroll(
     # any catch-up days (production_coverage.py). `periodDays` is always the period's own length.
     total_days = plan.paid_days
 
+    # Weekly source of truth (owner 2026-12-04, production_consolidation.py): a row of the weekly grid is stamped with the
+    # worker's pay category NOW (weekly / biweekly / monthly / unassigned), which decides the page that pays it; generating
+    # a draft again re-stamps it (a finalized week is never generated again, so its stamp is fixed).
+    from .production_cycles import WEEKLY as _WEEKLY, category_of as _category_of
+
+    pay_category = _category_of(emp) if pay_cycle == _WEEKLY else None
+
     breakdown = {
         "type": "production",
         "payCycle": pay_cycle,
+        "payCategory": pay_category,
         "periodStart": period_start.isoformat(),
         "periodEnd": period_end.isoformat(),
         "dateFrom": date_from.isoformat(),
@@ -1343,6 +1365,7 @@ def _generate_production_payroll(
 
     # Stamped only when a cycle is given, so regenerating a row from an older caller never wipes its cycle.
     cycle_stamp = {"pay_cycle": pay_cycle} if pay_cycle else {}
+    category_stamp = {"pay_category": pay_category} if pay_category else {}
     # Cleared stays Cleared on Generate again (as Staff Payroll does since 2026-11-05).
     cleared = Payroll.objects.filter(
         employee=emp, period_start=period_start, period_end=period_end, status=Payroll.STATUS_PAID
@@ -1353,6 +1376,7 @@ def _generate_production_payroll(
         employee=emp, period_start=period_start, period_end=period_end,
         defaults=dict(
             **cycle_stamp,
+            **category_stamp,
             paid_ranges=plan.stored_ranges(),
             salary_mode="shift",
             month=month, year=year, week_number=None,
@@ -1500,6 +1524,9 @@ def _payroll_json(p: Payroll, employee_name: str | None = None, holidays_by_mont
         "periodStart": p.period_start.isoformat() if p.period_start else None,
         "periodEnd": p.period_end.isoformat() if p.period_end else None,
         "payCycle": p.pay_cycle,
+        # production only (2026-12-04): the pay category the row was stamped with (which page pays it): weekly / biweekly /
+        # monthly / unassigned; null for a row from before (its category is its payCycle) and for staff
+        "payCategory": p.pay_category,
         # production only (2026-11-06): the days the row really pays when the employee changed pay cycle, as
         # [{"from", "to"}]; null = the whole period (and always null for staff)
         "paidRanges": p.paid_ranges,
@@ -2389,15 +2416,9 @@ def _ps_response(ps) -> dict:
         # Compensation (Compensation page's CTC breakdown -does not affect payroll generation)
         "basicPercent": float(ps.basic_percent),
         "hraPercent": float(ps.hra_percent),
-        # Statutory Bonus (Bonus page)
-        "bonusPercent": float(ps.bonus_percent),
-        "bonusWageCeiling": float(ps.bonus_wage_ceiling),
-        "bonusEligibilityCeiling": float(ps.bonus_eligibility_ceiling),
+        # The company financial year (payroll reports, the MD portal). The statutory bonus has its own settings per
+        # category since 2026-12-04 (Settings -> Bonus, /api/bonus-settings/<category>, api/bonus/rules.py).
         "bonusFyStartMonth": ps.bonus_fy_start_month,
-        # Statutory Bonus, PRODUCTION employees (their own rate and ceilings; bonusFyStartMonth is one company value)
-        "prodBonusPercent": float(ps.prod_bonus_percent),
-        "prodBonusWageCeiling": float(ps.prod_bonus_wage_ceiling),
-        "prodBonusEligibilityCeiling": float(ps.prod_bonus_eligibility_ceiling),
         # OT / Compensation (Compensation page's OT detection + announce)
         "otDetectionEnabled": ps.ot_detection_enabled,
         "otThresholdMinutes": ps.ot_threshold_minutes,
@@ -2553,6 +2574,17 @@ COMPANY_WIDE_RULE_KEYS: tuple[str, ...] = (
     "otCompensationType",
 )
 
+# The statutory bonus keys this endpoint took until 2026-12-04: the rules are per category now (api/bonus/rules.py,
+# /api/bonus-settings/<category>), so payroll_settings_view refuses them with where they went.
+MOVED_BONUS_KEYS = (
+    "bonusPercent",
+    "bonusWageCeiling",
+    "bonusEligibilityCeiling",
+    "prodBonusPercent",
+    "prodBonusWageCeiling",
+    "prodBonusEligibilityCeiling",
+)
+
 # Since 2026-11-11 most groups name the Settings SUB-TAB a field is on (settings.payroll.bonus ...). A sub-tab key follows
 # its tab until a role sets it on its own (permission_registry.resolve_permission), so every role keeps the access it had,
 # and a role can now be given one sub-tab of a tab without the others.
@@ -2612,9 +2644,6 @@ FIELD_GROUPS: dict[str, tuple[str, ...]] = {
     "permissionDeductionSlabs": ("settings.late_detection.staff",),
     "basicPercent": ("settings.payroll.rates",),
     "hraPercent": ("settings.payroll.rates",),
-    "bonusPercent": ("settings.payroll.bonus",),
-    "bonusWageCeiling": ("settings.payroll.bonus",),
-    "bonusEligibilityCeiling": ("settings.payroll.bonus",),
     "bonusFyStartMonth": ("settings.payroll.bonus",),
     "compensationFeatureEnabled": ("settings.payroll.ot_compensation",),
     "otDetectionEnabled": ("settings.payroll.ot_compensation",),
@@ -2635,9 +2664,6 @@ FIELD_GROUPS: dict[str, tuple[str, ...]] = {
     "prodPeriodAnchorDate": ("settings.production_payroll",),
     "prodPeriodCustomDays": ("settings.production_payroll",),
     "prodCycles": ("settings.production_payroll",),
-    "prodBonusPercent": ("settings.production_payroll.pay_bonus",),
-    "prodBonusWageCeiling": ("settings.production_payroll.pay_bonus",),
-    "prodBonusEligibilityCeiling": ("settings.production_payroll.pay_bonus",),
     # The production late rules were moved to Late Detection -> Production: the role that owns that tab can save them, and
     # the Production Payroll role keeps the access it had (either group is enough). prodCycles mixes period keys with late
     # keys in ONE json value, so it is judged key by key: see _denied_settings_fields.
@@ -2853,6 +2879,23 @@ def payroll_settings_view(request: Request) -> Response:
 
     data = request.data
 
+    # The staff and production bonus rules moved to their own settings on 2026-12-04 (Settings -> Bonus, PUT
+    # /api/bonus-settings/staff or /production, api/bonus/rules.py): the old keys are refused with where to go, never
+    # stored where nothing reads them any more.
+    moved = [k for k in MOVED_BONUS_KEYS if hasattr(data, "keys") and k in data]
+    if moved:
+        return Response(
+            {
+                "error": "bonus_settings_moved",
+                "message": (
+                    "The bonus rules moved to Settings -> Bonus (Staff bonus settings and Production bonus settings). "
+                    "Reload the page and save them there."
+                ),
+                "fields": moved,
+            },
+            status=400,
+        )
+
     permissions, is_super_admin = _hr_role_permissions(request)
     if not is_super_admin:
         denied_fields = _denied_settings_fields(data, permissions)
@@ -2910,13 +2953,7 @@ def payroll_settings_view(request: Request) -> Response:
         "companyRegistration": ("company_registration", str),
         "basicPercent": ("basic_percent", Decimal),
         "hraPercent": ("hra_percent", Decimal),
-        "bonusPercent": ("bonus_percent", Decimal),
-        "bonusWageCeiling": ("bonus_wage_ceiling", Decimal),
-        "bonusEligibilityCeiling": ("bonus_eligibility_ceiling", Decimal),
         "bonusFyStartMonth": ("bonus_fy_start_month", int),
-        "prodBonusPercent": ("prod_bonus_percent", Decimal),
-        "prodBonusWageCeiling": ("prod_bonus_wage_ceiling", Decimal),
-        "prodBonusEligibilityCeiling": ("prod_bonus_eligibility_ceiling", Decimal),
         "otThresholdMinutes": ("ot_threshold_minutes", int),
         "otCompensationType": ("ot_compensation_type", str),
         "payDay": ("pay_day", int),
@@ -3074,6 +3111,7 @@ def payroll_settings_view(request: Request) -> Response:
     if range_problem:
         return _error(range_problem)
     prod_cycle_changes = []
+    first_week_audit = []
     if "prodCycles" in data:
         # The pay period SCHEDULE (week start, first period start) is one company-wide answer (2026-12-03,
         # production_schedule.py): a branch login keeps only its own late rules, per cycle and key.
@@ -3102,6 +3140,12 @@ def payroll_settings_view(request: Request) -> Response:
             merged_cycles, prod_cycle_changes, cycles_problem = apply_settings_change(
                 before_cycles, merged_cycles, data["prodCycles"], ps=ps
             )
+            if cycles_problem:
+                return _error(cycles_problem)
+            # (2026-12-04) BiWeekly / Monthly first week: a weekly period start after the last finalized window
+            from .production_consolidation import first_week_changes
+
+            first_week_audit, cycles_problem = first_week_changes(ps, before_cycles, merged_cycles, data["prodCycles"])
             if cycles_problem:
                 return _error(cycles_problem)
         ps.prod_cycles = merged_cycles or None
@@ -3172,6 +3216,17 @@ def payroll_settings_view(request: Request) -> Response:
             description="Staff next-morning cut-off changed (Settings > Attendance > Staff)",
             old_values=old, new_values=new,
         )
+    if first_week_audit:
+        # one line per BiWeekly / Monthly first week changed (2026-12-04, production_consolidation.py)
+        from .production_consolidation import first_week_change_text
+
+        for change in first_week_audit:
+            log_action(
+                request, "update", "settings",
+                description=first_week_change_text(change),
+                old_values={"cycle": change["cycle"], **change["old"]},
+                new_values={"cycle": change["cycle"], **change["new"], "frontier": change.get("frontier")},
+            )
     if prod_cycle_changes:
         # one line per cycle whose pay period rule changed: the old and the new rule, and from which day (2026-12-03)
         from .production_schedule_actions import change_text
@@ -3336,15 +3391,6 @@ _AMOUNT = (Decimal("0"), Decimal("99999999.99"), 2)  # DECIMAL(10,2) columns
 _PAYROLL_NUMBER_RANGES: dict[str, tuple[str, tuple[Decimal, Decimal, int], str]] = {
     "basicPercent": ("basic_percent", _PERCENT, "Basic %"),
     "hraPercent": ("hra_percent", _PERCENT, "HRA %"),
-    "bonusPercent": ("bonus_percent", _PERCENT, "Bonus rate"),
-    "bonusWageCeiling": ("bonus_wage_ceiling", _AMOUNT, "Bonus wage ceiling"),
-    "bonusEligibilityCeiling": ("bonus_eligibility_ceiling", _AMOUNT, "Bonus eligibility limit"),
-    # The production Bonus has the very same ranges as the staff one.
-    "prodBonusPercent": ("prod_bonus_percent", _PERCENT, "Production bonus rate"),
-    "prodBonusWageCeiling": ("prod_bonus_wage_ceiling", _AMOUNT, "Production bonus wage ceiling"),
-    "prodBonusEligibilityCeiling": (
-        "prod_bonus_eligibility_ceiling", _AMOUNT, "Production bonus eligibility limit",
-    ),
     "permissionFreeAllowance": (
         "permission_free_allowance", (Decimal("0"), Decimal("999"), 0), "Permission free allowance",
     ),

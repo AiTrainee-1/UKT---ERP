@@ -77,6 +77,12 @@ export type IncrementItem = {
   notes?: string | null;
   addedBy?: string | null;
   createdAt?: string | null;
+  /** Promotion & Increment (2026-12-04): a production rate is "per_shift", a monthly salary "monthly" (older rows: absent). */
+  payBasis?: "monthly" | "per_shift" | null;
+  /** The approved request this change came from (null for a change recorded before approvals existed). */
+  revisionId?: number | null;
+  approvedBy?: string | null;
+  kind?: "staff" | "production" | null;
 };
 
 export type IncrementSummary = {
@@ -124,27 +130,6 @@ export const useIncrementSummary = (code: string, enabled = true) =>
     enabled: enabled && !!code.trim(),
     retry: false,
   });
-
-export const useAddIncrement = () => {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (data: {
-      employeeId: number;
-      percent?: number;
-      amount?: number;
-      effectiveDate?: string;
-      notes?: string;
-    }) =>
-      customFetch<IncrementItem>("/api/increments", {
-        method: "POST",
-        body: JSON.stringify(data),
-      }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/increments/summary"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/employees"] });
-    },
-  });
-};
 
 // ═══════════════════════════════════════════════════════════════════════════
 //  Statutory Bonus (Payment of Bonus Act) -Bonus.tsx

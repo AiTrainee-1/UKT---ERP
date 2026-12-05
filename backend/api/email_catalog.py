@@ -33,6 +33,8 @@ MODULES = {
     "offboarding": "Staff Offboarding",
     # Company Vehicle (2026-11-28): the overdue-return email to HR, sent only when its Settings switch is on
     "vehicles": "Company Vehicle",
+    # Promotion & Increment (2026-12-04, api/salary_revision/): the approver's secure approval link
+    "increment": "Promotion & Increment",
     "other": "Other",
 }
 
@@ -1309,6 +1311,63 @@ _add(
         V("overdue_by", "How late it is", "1 h 20 min"),
         V("purpose", "The trip's purpose", "Bank visit"),
         V("destination", "The trip's destination", "Tirupur"),
+        COMPANY,
+    ),
+)
+
+# ── Promotion & Increment (2026-12-04, api/salary_revision/notify.py) ───────────
+# A salary change waits for its approver (staff: the employee's Department Head; production: the Factory Manager): the
+# request in short and a secure, single-use, expiring Review & Decide button to the public approval page.
+_add(
+    key="salary_approval_request",
+    label="Salary Change Approval Request",
+    module="increment",
+    description=(
+        "Asks the approver (the employee's Department Head for staff, the Factory Manager for production) to approve or "
+        "reject a salary increment, a promotion with a salary change or a salary correction, through a secure, "
+        "single-use link."
+    ),
+    subject="Approval needed: {{request_type}} for {{employee_name}} ({{employee_code}}) | {{company_name}}",
+    heading="Salary change waiting for your approval",
+    details=(
+        ("Employee", "employee_name"),
+        ("Employee code", "employee_code"),
+        ("Department", "department"),
+        ("Request", "request_type"),
+        ("Current", "current_salary"),
+        ("Proposed", "new_salary"),
+        ("Change", "change"),
+        ("Effective from", "effective_from"),
+        ("Reason", "reason"),
+        ("Requested by", "requested_by"),
+    ),
+    accent="#1E3A8A",
+    body=(
+        "Dear **{{approver_name}}**,\n\n"
+        "A **{{request_type}}** for **{{employee_name}}** ({{employee_code}}) needs your approval as "
+        "{{approver_role}}. The salary changes only after you approve it.\n\n"
+        "{{details}}\n\n"
+        "Please open the request with the button below to approve or reject it. The link works once."
+    ),
+    variables=(
+        V("approver_name", "The approver's name", "Suresh Kumar"),
+        V("approver_role", "Department Head or Factory Manager", "Department Head"),
+        V("employee_name", "The employee whose salary changes", "Asha Kumar"),
+        V("employee_code", "Their employee code", "30012"),
+        V("department", "Their department", "Accounts"),
+        V("request_type", "Increment, Promotion or Salary correction", "Increment"),
+        V("current_salary", "The salary now", "₹24,000.00 a month"),
+        V("new_salary", "The proposed salary", "₹26,400.00 a month"),
+        V("change", "The change in amount and percent", "+₹2,400.00 (10.00%)"),
+        V("effective_from", "From when it applies", "December 2026 payroll onwards"),
+        V("reason", "Why HR raised it", "Annual review"),
+        V("requested_by", "Who raised it", "HR Admin"),
+        V(
+            "approval_link",
+            "The secure approval link (the button carries it too)",
+            "https://hrms.example/salary-approval/…",
+        ),
+        V("link_expires", "Until when the link works", "11 Dec 2026, 06:00 PM"),
         COMPANY,
     ),
 )

@@ -155,6 +155,18 @@ def get_next_production_period(ps) -> tuple[date_type, date_type]:
 # Since 2026-12-03 a cycle's rule has a HISTORY (production_schedule.py): a rule changed after a period was finalized
 # applies from the day after the last finalized day only, with one longer changeover period, so the periods already
 # finalized or paid never move. Every helper below reads that schedule, so every caller follows it.
+#
+# Weekly source of truth (owner 2026-12-04, production_consolidation.py): payroll is generated on the WEEKLY schedule only;
+# a BiWeekly / Monthly "period" is now its consolidated WINDOW (2 / 4 weekly periods from the category's first week), so
+# resolve_cycle_period / is_cycle_period / next_cycle_period / recent_cycle_periods answer windows for them, and every
+# reader (the shift register, the salary reports, Missed Payroll) shows the same dates as the BiWeekly / Monthly page. The
+# old per-cycle grid (production_schedule.schedule_of for biweekly / monthly) only describes the history rows.
+
+
+def _consolidated(cycle: str) -> bool:
+    from .production_cycles import CONSOLIDATED
+
+    return cycle in CONSOLIDATED
 
 
 def cycle_anchor(cfg: CycleConfig) -> date_type:
@@ -168,12 +180,22 @@ def cycle_schedule(ps, cycle: str) -> "schedule.Schedule":
 
 
 def resolve_cycle_period(ref_date: date_type, ps, cycle: str) -> tuple[date_type, date_type]:
-    """The (start, end) -both inclusive- of the `cycle` period that `ref_date` falls in."""
+    """The (start, end) -both inclusive- of the `cycle` period that `ref_date` falls in (a BiWeekly / Monthly window since
+    2026-12-04)."""
+    if _consolidated(cycle):
+        from .production_consolidation import grid_for
+
+        return grid_for(ps, cycle).window_of(ref_date)
     return schedule.schedule_of(ps, cycle).period_of(ref_date)
 
 
 def is_cycle_period(period_start: date_type, period_end: date_type, ps, cycle: str) -> bool:
-    """Whether (start, end) is exactly one of the cycle's periods (under the rule in force on its first day)."""
+    """Whether (start, end) is exactly one of the cycle's periods (under the rule in force on its first day); for BiWeekly /
+    Monthly one of its windows."""
+    if _consolidated(cycle):
+        from .production_consolidation import grid_for
+
+        return grid_for(ps, cycle).is_window(period_start, period_end)
     return schedule.schedule_of(ps, cycle).is_period(period_start, period_end)
 
 
@@ -216,7 +238,11 @@ def next_cycle_period(
     * on the very first run, the most recent period that has already ended (a period can be generated only from the day
       after its last day), and for BiWeekly / Monthly never a period before the first period start.
     A Missed Payroll row never moves it. A login scoped to a branch counts only its branch's drafts (the frontier is
-    company-wide: Payroll Done and Mark as Paid are)."""
+    company-wide: Payroll Done and Mark as Paid are). BiWeekly / Monthly (2026-12-04): the window due next."""
+    if _consolidated(cycle):
+        from .production_consolidation import next_window
+
+        return next_window(ps, cycle, today or ist_today())
     return schedule.next_period(ps, cycle, today or ist_today(), branch_id)
 
 
@@ -227,6 +253,10 @@ def recent_cycle_periods(
     holding today (at most 12), and `back` - 1 periods before it. Walks the real periods, so a changeover period of a
     different length is listed as it is."""
     today = today or ist_today()
+    if _consolidated(cycle):
+        from .production_consolidation import recent_windows
+
+        return recent_windows(ps, cycle, today, back=back)
     sched = schedule.schedule_of(ps, cycle)
     first = schedule.next_period(ps, cycle, today, branch_id, sched)
     later = []

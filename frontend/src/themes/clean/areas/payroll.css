@@ -83,7 +83,8 @@ html[data-theme="clean"][data-clean-theme]:not([data-md-theme])
   background: var(--clean-n-200);
 }
 
-/* Bonus: the three summary cards have a solid blue, green and purple icon square; the info card has four pastel ones */
+/* Bonus: the three summary cards have a solid blue, green and purple icon square; the info card has four pastel ones (on
+   the Bonus hub since 2026-12-04 it is the "About the Act" panel, a plain section, not a card) */
 html[data-theme="clean"][data-clean-theme]:not([data-md-theme])
   :is(
     [data-testid="staff-payroll-page"],
@@ -103,7 +104,7 @@ html[data-theme="clean"][data-clean-theme]:not([data-md-theme])
     [data-testid="payroll-details-page"],
     [data-ui-area="payroll"]
   )
-  [data-slot="card"]
+  :is([data-slot="card"], [data-testid="bonus-about-act"])
   [class~="w-9"][class~="h-9"][class~="rounded-xl"][class~="shrink-0"] {
   background-color: var(--clean-primary-soft);
   color: hsl(var(--primary));
@@ -553,4 +554,10 @@ html[data-theme="clean"][data-clean-theme]:not([data-md-theme])
   [data-testid="pcp-generate-dialog"]
   :is(a, button)[class~="text-amber-700"] {
   color: hsl(var(--primary));
+}
+
+/* Payroll details: the attendance calendar board (2026-12-02) blends four soft corner colours with radial gradients,
+   which the generic flattening (bg-gradient-to-*, tailwind-remap.css) does not catch: a flat white board here */
+html[data-theme="clean"][data-clean-theme]:not([data-md-theme]) [data-testid="pd-calendar-board"] {
+  background-image: none;
 }

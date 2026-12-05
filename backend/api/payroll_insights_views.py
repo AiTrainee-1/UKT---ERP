@@ -77,7 +77,7 @@ from .payroll_insights_rules import (
 from .payroll_month_workflow import ON_STATEMENT_Q
 from .payroll_views import company_month_days
 from .production_coverage import row_monthly_factor
-from .production_cycles import CYCLE_LABELS, normalize_cycle
+from .production_cycles import CATEGORY_LABELS, CYCLE_LABELS, normalize_cycle
 from .view_common import error_response as _error
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -101,6 +101,9 @@ class Scope:
     employee_id: int | None = None
     branch_id: int | None = None
     status: str | None = None
+    # production (2026-12-04): the pay category the WEEKLY rows are stamped with (weekly / biweekly / monthly / unassigned),
+    # None or "all" for every row of the week
+    category: str | None = None
 
     def period_info(self) -> dict:
         if self.kind == KIND_STAFF:
@@ -152,6 +155,10 @@ def parse_scope(request: Request, kind: str) -> Scope:
         scope.cycle = normalize_cycle(params.get("cycle"))
         if scope.cycle is None:
             raise ScopeError("cycle is required: weekly, biweekly or monthly")
+        category = (params.get("category") or "").strip().lower() or None
+        if category is not None and category != "all" and category not in CATEGORY_LABELS:
+            raise ScopeError("category must be weekly, biweekly, monthly, unassigned or all")
+        scope.category = category
         scope.period_start, scope.period_end = _day(params, "periodStart"), _day(params, "periodEnd")
         if scope.period_end < scope.period_start:
             raise ScopeError("periodEnd cannot be before periodStart")
@@ -159,6 +166,21 @@ def parse_scope(request: Request, kind: str) -> Scope:
 
 
 _PAYROLL_RELATIONS = ("employee", "employee__department", "employee__designation", "employee__branch")
+
+
+def consolidated_window(scope: Scope) -> bool:
+    """A BiWeekly / Monthly scope that is a consolidated WINDOW (2026-12-04), not an old per-cycle period of history (one
+    with rows generated on that cycle for exactly those dates)."""
+    from .production_cycles import CONSOLIDATED
+
+    if scope.kind != KIND_PRODUCTION or scope.cycle not in CONSOLIDATED:
+        return False
+    return not Payroll.objects.filter(
+        salary_mode=Payroll.SALARY_MODE_SHIFT,
+        pay_cycle=scope.cycle,
+        period_start=scope.period_start,
+        period_end=scope.period_end,
+    ).exists()
 
 
 def scope_payrolls(request: Request, scope: Scope):
@@ -176,15 +198,29 @@ def scope_payrolls(request: Request, scope: Scope):
         # the issues or the rules; a held salary still is (the statement prints HOLD in its Remarks)
         qs = qs.filter(ON_STATEMENT_Q)
     else:
-        qs = qs.filter(
-            salary_mode=Payroll.SALARY_MODE_SHIFT, period_start=scope.period_start, period_end=scope.period_end
-        ).filter(Q(pay_cycle=scope.cycle) | Q(pay_cycle__isnull=True, employee__production_pay_cycle=scope.cycle))
+        from .production_period_workflow import MAIN_Q as PRODUCTION_MAIN_Q, category_q
+
+        if consolidated_window(scope):
+            # a BiWeekly / Monthly WINDOW (2026-12-04, production_consolidation.py): its payroll is the weekly rows stamped
+            # with the category inside it (each week's issues and rules are its own row's)
+            qs = qs.filter(
+                salary_mode=Payroll.SALARY_MODE_SHIFT,
+                pay_cycle="weekly",
+                period_start__gte=scope.period_start,
+                period_end__lte=scope.period_end,
+            ).filter(category_q(scope.cycle))
+        else:
+            qs = qs.filter(
+                salary_mode=Payroll.SALARY_MODE_SHIFT, period_start=scope.period_start, period_end=scope.period_end
+            ).filter(Q(pay_cycle=scope.cycle) | Q(pay_cycle__isnull=True, employee__production_pay_cycle=scope.cycle))
         # a worker parked in the period's New Joiners (joined during it, or moved here from another cycle) is not in the
         # payroll until HR adds them (owner 2026-11-16): not on the statement, the issues or the rules, as on staff; nor
         # is a held worker or a Missed Payroll row (2026-12-03: This Period = production_period_workflow.MAIN_Q)
-        from .production_period_workflow import MAIN_Q as PRODUCTION_MAIN_Q
 
         qs = qs.filter(PRODUCTION_MAIN_Q)
+        # the Weekly page's rows of one pay category (2026-12-04: the week holds every category; each page pays its own)
+        if scope.cycle == "weekly" and scope.category not in (None, "all"):
+            qs = qs.filter(category_q(scope.category))
     qs = scope_to_branch(qs, request, field="employee__branch_id")
     # active employees only (owner 2026-11-10): the issues, rules and Salary Statement of the payroll pages never list a
     # deactivated employee's payroll, as the Payroll list and the exports do not

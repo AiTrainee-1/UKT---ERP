@@ -4,6 +4,7 @@ import { SETTINGS_TAB_MODULE, SUPER_ADMIN_ONLY_TABS } from "./constants";
 import { SETTINGS_GROUPS, searchSettings } from "./kit/catalog";
 import { ALL_SETTINGS } from "./metas";
 import { ATTENDANCE_VIEW_OF } from "./AttendanceTab.meta";
+import { BONUS_SUB_TAB_OF } from "./BonusTab.meta";
 import { LATE_CYCLE_OF, LATE_VIEW_OF } from "./LateDetectionTab.meta";
 import { PAYROLL_SUB_TAB_OF } from "./PayrollTab.meta";
 import { PF_ESI_SUB_TAB_OF } from "./PfEsiTab.meta";
@@ -208,14 +209,8 @@ describe("the Settings tab registry", () => {
     const payroll = ALL_SETTINGS.filter((m) => m.tab === "payroll").map((m) => m.id);
     for (const id of gone) expect(payroll, id).not.toContain(id);
     // Staff Payroll holds staff and company-wide settings only: the suggested rate per shift moved to Production Payroll
-    expect(payroll).toEqual([
-      "pay-day",
-      "fy-start-month",
-      "bonus-percent",
-      "bonus-wage-ceiling",
-      "bonus-eligibility-ceiling",
-      "compensation-features",
-    ]);
+    // (the staff bonus moved to the Bonus tab on 2026-12-04: one pointer is left where it was, #bonus-percent)
+    expect(payroll).toEqual(["pay-day", "fy-start-month", "bonus-percent", "compensation-features"]);
     // the Production Payroll tab keeps a pointer, not a control
     const production = ALL_SETTINGS.filter((m) => m.tab === "production_payroll" && m.id === "prod-pf-esi-where");
     expect(production).toHaveLength(1);
@@ -237,9 +232,9 @@ describe("the Settings tab registry", () => {
     expect(SETTINGS_TAB_MODULE.payroll).toBe("settings.payroll");
     expect(SETTINGS_TAB_MODULE.production_payroll).toBe("settings.production_payroll");
     expect(SETTINGS_TABS.find((t) => t.id === "payroll")?.purpose).toContain("company-wide");
-    // the pay tabs keep their order: Staff Payroll, Production Payroll, PF & ESI
+    // the pay tabs keep their order: Staff Payroll, Production Payroll, PF & ESI, then Bonus (2026-12-04)
     const order = SETTINGS_TABS.filter((t) => t.group === "pay").map((t) => t.id);
-    expect(order.slice(0, 3)).toEqual(["payroll", "production_payroll", "pf_esi"]);
+    expect(order.slice(0, 4)).toEqual(["payroll", "production_payroll", "pf_esi", "bonus"]);
   });
 
   it("puts every Production Payroll setting on a sub-tab, and every moved setting on its new tab", () => {
@@ -252,8 +247,6 @@ describe("the Settings tab registry", () => {
         ...["weekly", "biweekly", "monthly"].flatMap((c) => [`${c}-week-start`, `${c}-first-period`]),
         "default-salary-per-shift",
         "prod-bonus-percent",
-        "prod-bonus-wage-ceiling",
-        "prod-bonus-eligibility-ceiling",
       ].sort(),
     );
     for (const id of ids("production_payroll")) expect(PRODUCTION_SUB_TAB_OF[id], id).toBeTruthy();
@@ -329,12 +322,49 @@ describe("the Settings tab registry", () => {
     expect(find("free permissions")).toContain("permission-free-allowance");
     expect(find("biweekly late")).toEqual(expect.arrayContaining(["biweekly-late-allowance", "biweekly-late-slabs"]));
     expect(find("late production")).toContain("prod-late-switch");
+    // the production bonus is on the Bonus tab now; the old place keeps a pointer that the search finds first
     const production = searchSettings(ALL_SETTINGS, SETTINGS_TABS, "production bonus").map((m) => `${m.tab}#${m.id}`);
-    // the three production bonus settings come first; the staff ones can only follow (they mention production)
-    expect(production.slice(0, 3).sort()).toEqual([
-      "production_payroll#prod-bonus-eligibility-ceiling",
-      "production_payroll#prod-bonus-percent",
-      "production_payroll#prod-bonus-wage-ceiling",
+    expect(production[0]).toBe("production_payroll#prod-bonus-percent");
+    expect(production).toContain("bonus#production-bonus-percent");
+    expect(production.filter((id) => id.startsWith("bonus#staff-"))).toEqual([]);
+    const rate = searchSettings(ALL_SETTINGS, SETTINGS_TABS, "production bonus rate").map((m) => `${m.tab}#${m.id}`);
+    expect(rate[0]).toBe("bonus#production-bonus-percent");
+  });
+});
+
+describe("the Bonus tab (2026-12-04)", () => {
+  const ids = (prefix: string) =>
+    ALL_SETTINGS.filter((m) => m.tab === "bonus" && m.id.startsWith(prefix)).map((m) => m.id.slice(prefix.length));
+
+  it("has the same settings for staff and for production, each on its own page", () => {
+    const staff = ids("staff-bonus-");
+    expect(staff).toEqual([
+      "percent",
+      "band",
+      "wage-ceiling",
+      "eligibility",
+      "min-days",
+      "base",
+      "leavers",
+      "fy-start",
+      "rounding",
     ]);
+    expect(ids("production-bonus-")).toEqual(staff);
+    for (const m of ALL_SETTINGS.filter((x) => x.tab === "bonus")) {
+      expect(BONUS_SUB_TAB_OF[m.id], m.id).toBe(m.id.startsWith("staff-") ? "staff" : "production");
+    }
+  });
+
+  it("is a pay tab with its own permission key and sub-tab keys", () => {
+    const tab = SETTINGS_TABS.find((t) => t.id === "bonus");
+    expect(tab?.group).toBe("pay");
+    expect(tab?.label).toBe("Bonus");
+    expect(SETTINGS_TAB_MODULE.bonus).toBe("settings.bonus");
+    expect(allModuleKeys()).toEqual(
+      expect.arrayContaining(["settings.bonus", "settings.bonus.staff", "settings.bonus.production"]),
+    );
+    expect(searchSettings(ALL_SETTINGS, SETTINGS_TABS, "include leavers").map((m) => m.id)).toEqual(
+      expect.arrayContaining(["staff-bonus-leavers", "production-bonus-leavers"]),
+    );
   });
 });

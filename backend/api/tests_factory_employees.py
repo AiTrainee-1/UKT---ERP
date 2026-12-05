@@ -203,14 +203,17 @@ class FactoryShiftsAndPayrollTests(_FactoryBase):
         )
         row = res.json()["updated"][0]
         self.assertTrue(row["payrollReady"])
-        # back to Staff Payroll: monthly, off every production cycle
+        # back to Staff Payroll: monthly, off every production cycle. The monthly salary set at creation is locked
+        # (Promotion & Increment, 2026-12-04): a different one is refused, the same one (or none sent) keeps it
         res = self.post("/payroll", {"employeeIds": [a.id], "category": "staff", "salaryAmount": "21000"})
+        self.assertEqual((res.status_code, res.json()["refused"][0]["lockCode"]), (400, "salary_locked"))
+        res = self.post("/payroll", {"employeeIds": [a.id], "category": "staff", "salaryAmount": "18000"})
         self.assertEqual(res.status_code, 200, res.content)
         a.refresh_from_db()
         self.assertEqual(
-            (a.employment_type, a.production_pay_cycle, a.salary_amount), ("staff", None, Decimal("21000.00"))
+            (a.employment_type, a.production_pay_cycle, a.salary_amount), ("staff", None, Decimal("18000.00"))
         )
-        self.assertEqual(a.salary_basic + a.salary_da + a.salary_retaining_allowance, Decimal("10500.00"))
+        self.assertEqual(a.salary_basic + a.salary_da + a.salary_retaining_allowance, Decimal("9000.00"))
 
     def test_a_worker_with_payroll_moves_cycle_only_with_a_reason(self):
         a = self.emp("FP2", employmentType="production", salaryAmount=None, salaryPerShift="500")

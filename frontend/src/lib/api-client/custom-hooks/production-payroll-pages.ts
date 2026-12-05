@@ -13,6 +13,13 @@
 // page (POST /api/missed-payroll/move with kind "production"): one entry per worker and calendar month (the month of the
 // period's last day), worked out and paid there.
 // What the worker's app calls Paid: the payment status only (Mark as Paid, or Missed Payroll's Paid), never Cleared.
+//
+// 2026-12-04 (weekly source of truth, ./production-consolidation.ts): payroll is generated on the Weekly page only, for every
+// production worker; BiWeekly / Monthly consolidate the weeks per window. The Confirm step is RETIRED (period-confirm and
+// period-unconfirm answer 410; the status has no confirmed / confirm* keys any more): see the @deprecated notes below. The
+// lists (Hold / New Joiners / Skipped / Not Included) of the WEEKLY page cover every production worker; each row says the
+// worker's `category` and the row's `payroll.payCategory`. For a BiWeekly / Monthly window use useConsolidatedWindow /
+// useConsolidatedRows; these hooks still read their OLD per-cycle periods (history).
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { downloadBlob } from "@/lib/exportUtils";
 import { filenameFromDisposition } from "@/lib/report-download";
@@ -31,7 +38,7 @@ import { getProductionPeriodWorkflowQueryKey } from "./production-cycles";
 
 // ── The period's status (GET /api/payroll/production/period-workflow), with Confirm ──────────────────────────────────
 
-/** Where a pay period stands; "confirmed" is new (2026-12-03): checked by HR, frozen until Undo confirm. */
+/** Where a pay period stands. "confirmed" is retired (2026-12-04): no period is in that state any more. */
 export type ProductionPagesPeriodState = "not_generated" | "generated" | "confirmed" | "finalized" | "paid";
 
 export type ProductionPagesPeriodCounts = ProductionPeriodCounts & {
@@ -41,9 +48,12 @@ export type ProductionPagesPeriodCounts = ProductionPeriodCounts & {
   missedPayroll: number;
 };
 
+/** @deprecated for the Weekly page since 2026-12-04: use ProductionWeekStatus (./production-consolidation.ts). The Confirm
+ * keys below are no longer sent (undefined at run time). */
 export type ProductionPeriodPagesStatus = Omit<ProductionPeriodWorkflow, "state" | "can" | "counts" | "snapshot"> & {
   state: ProductionPagesPeriodState;
   counts: ProductionPagesPeriodCounts;
+  /** @deprecated 2026-12-04: no longer sent. */
   confirmed: boolean;
   /** Confirmed or finalized: no generate, adjust, Mark as Cleared, Excess, Hold, Unhold or Add. */
   frozen: boolean;
@@ -66,7 +76,7 @@ export type ProductionPeriodPagesStatus = Omit<ProductionPeriodWorkflow, "state"
     addedToPayroll?: number;
     backfill?: boolean;
   } | null;
-  /** Why Confirm cannot be pressed now (empty: it can, or the period is already confirmed / finalized). */
+  /** @deprecated 2026-12-04: no longer sent (no Confirm step). */
   confirmBlockers: string[];
   /** Why Payroll Done cannot be pressed now (empty: it can). */
   finalizeBlockers: string[];
@@ -121,7 +131,8 @@ export type ProductionPageCounts = CyclePeriod & {
   /** The period has at least one payroll row (any worker of the company). */
   generated: boolean;
   finalized: boolean;
-  confirmed: boolean;
+  /** @deprecated 2026-12-04: no longer sent (no Confirm step; frozen = finalized). */
+  confirmed?: boolean;
   frozen: boolean;
   /** This Period (the caller's scope) and its NET total. */
   thisPeriod: number;
@@ -139,6 +150,8 @@ export type ProductionPageCounts = CyclePeriod & {
 export type ProductionPagePayroll = CyclePeriod & {
   id: number;
   cycle: PayCycle | null;
+  /** (2026-12-04) The pay category the row is stamped with: the page that pays it. */
+  payCategory?: PayCycle | "unassigned";
   gross: number | null;
   bonus: number | null;
   deductions: number | null;
@@ -178,6 +191,9 @@ export type ProductionPageRow = {
   name: string;
   status: string;
   payCycle: PayCycle | null;
+  /** (2026-12-04) The worker's pay category now ("unassigned" when none) and its label. */
+  category?: PayCycle | "unassigned";
+  categoryLabel?: string;
   departmentId: number | null;
   department: string;
   designation: string;
@@ -251,7 +267,8 @@ type ProductionPageEnvelope<R> = CyclePeriod & {
   missedYear: number;
   state: ProductionPagesPeriodState;
   finalized: boolean;
-  confirmed: boolean;
+  /** @deprecated 2026-12-04: no longer sent (no Confirm step; frozen = finalized). */
+  confirmed?: boolean;
   frozen: boolean;
   count: number;
   rows: R[];
@@ -363,6 +380,10 @@ export type ProductionPaymentBatch = CyclePeriod & {
 
 export type ProductionBatchRow = {
   payrollId: number;
+  /** (2026-12-04) The row's week: a BiWeekly / Monthly window's batch holds several weeks per worker. */
+  periodStart?: string | null;
+  periodEnd?: string | null;
+  payCategory?: PayCycle | "unassigned" | null;
   employeeId: number;
   code: string;
   name: string;
@@ -393,8 +414,25 @@ export type ProductionBatchExport = {
   total: number;
 };
 
+/** One worker of a batch as its bank file pays them (2026-12-04): the sum of their nets in the batch. */
+export type ProductionBatchWorker = {
+  employeeId: number;
+  payrollId: number;
+  payrollIds: number[];
+  code: string;
+  name: string;
+  /** Rows (weeks) of theirs paid in the batch. */
+  weeks: number;
+  amount: number;
+  inBankFile: boolean;
+  /** Why the bank file leaves them out (no bank account / IFSC, zero net). */
+  reason?: string;
+};
+
 export type ProductionBatchDetail = ProductionPaymentBatch & {
   rows: ProductionBatchRow[];
+  /** (2026-12-04) One line per worker: a window's weeks added up, as the bank file pays them. */
+  workers?: ProductionBatchWorker[];
   /** Every download of its bank file, newest first. */
   exports: ProductionBatchExport[];
 };
@@ -410,10 +448,28 @@ export type ProductionBatchList = {
   batches: ProductionPaymentBatch[];
 };
 
+/** One line per WORKER since 2026-12-04: `amount` = the sum of their nets in the batch (`payrollIds`, `weeks`). */
 export type ProductionBankCheck = {
-  included: { employeeId: number; payrollId: number; code: string; name: string; amount: number }[];
+  included: {
+    employeeId: number;
+    payrollId: number;
+    payrollIds?: number[];
+    weeks?: number;
+    code: string;
+    name: string;
+    amount: number;
+  }[];
   total: number;
-  leftOut: { employeeId: number; payrollId: number; code: string; name: string; reason: string }[];
+  leftOut: {
+    employeeId: number;
+    payrollId: number;
+    payrollIds?: number[];
+    weeks?: number;
+    code: string;
+    name: string;
+    reason: string;
+    amount?: number;
+  }[];
   batch: ProductionPaymentBatch;
 };
 
@@ -553,13 +609,13 @@ export function useProductionPageActions() {
   const queryClient = useQueryClient();
   const onSuccess = () => void queryClient.invalidateQueries({ predicate: (q) => refreshedKey(q.queryKey) });
 
-  /** Whole-company login, the Confirm key and the "Mark a salary as cleared" switch; 409 when not possible now. */
+  /** @deprecated 2026-12-04: production has no Confirm step any more; the server answers 410 Gone. */
   const confirm = useMutation({
     mutationFn: ({ cycle, period }: PeriodArgs) =>
       post<ProductionPeriodPagesStatus>("/api/payroll/production/period-confirm", { cycle, ...period }),
     onSuccess,
   });
-  /** Needs a reason (a few words); not once finalized (Unlock first). */
+  /** @deprecated 2026-12-04: no Confirm step any more; the server answers 410 Gone. */
   const unconfirm = useMutation({
     mutationFn: ({ cycle, period, reason }: PeriodArgs & { reason: string }) =>
       post<ProductionPeriodPagesStatus>("/api/payroll/production/period-unconfirm", { cycle, ...period, reason }),

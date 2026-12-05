@@ -12,6 +12,7 @@ import {
   getProductionPeriodsQueryKey,
   useListShifts,
   usePayrollSettings,
+  useSaveConsolidatedFirstWeek,
   useUpdatePayrollSettings,
   type PayCycle,
   type PayrollSettingsItem,
@@ -22,8 +23,9 @@ import { NothingOpen, SubtabViewOnlyNote, useSubtabAccess } from "./kit/subtabs"
 import { addressSetting, saveErrorText, useDraft, useSubTabFromAddress, type Draft } from "./payroll/form";
 import { dayOf } from "./payroll/preview";
 import { BranchNotice } from "./payroll/ui";
+import { ConsolidatedCyclePanel } from "./production-payroll/ConsolidatedCyclePanel";
 import { CyclePanel } from "./production-payroll/CyclePanel";
-import { CYCLE_INFO, CYCLES, type Day } from "./production-payroll/cycles";
+import { CYCLE_INFO, CYCLES, isConsolidated, type ConsolidatedCycle, type Day } from "./production-payroll/cycles";
 import { PayBonusPanel } from "./production-payroll/PayBonusPanel";
 import { ProductionOverview } from "./production-payroll/ProductionOverview";
 import { ShiftPanel } from "./production-payroll/ShiftPanel";
@@ -59,9 +61,11 @@ type Saving = PayCycle | "payBonus";
 
 /**
  * Settings -> Production Payroll. An Overview (read-only: how a production payslip is worked out and where each part is
- * set), one sub-tab per pay cycle (Weekly, BiWeekly, Monthly: each a saved group with its own Save button sending only that
- * cycle's PERIOD keys of `prodCycles`) and Pay & Bonus (the rate suggested for new production employees and the
- * production statutory bonus, saved together, sending only what changed). What a late day costs a production worker is on
+ * set), one sub-tab per pay cycle and Pay & Bonus. Weekly is the payroll source of truth (2026-12-04): its sub-tab saves
+ * the week start and first period start (`prodCycles.weekly`) and its schedule tools. BiWeekly / Monthly generate nothing:
+ * their sub-tabs save only the FIRST WEEK their 2 / 4-week windows are counted from (`prodCycles[cycle].firstWeek`; null =
+ * derived from the old first period start), with the server's preview of the windows. Pay & Bonus (the rate suggested for new production employees; the production
+ * statutory bonus moved to Settings -> Bonus, 2026-12-04, and the sub-tab says so). What a late day costs a production worker is on
  * Late Detection -> Production. Saving one group never resets another's unsaved edits.
  */
 export default function ProductionPayrollTab({ readOnly = false }: { readOnly?: boolean }) {
@@ -100,17 +104,16 @@ export default function ProductionPayrollTab({ readOnly = false }: { readOnly?: 
 
   const runSave = async (
     group: Saving,
-    payload: ProductionPayload,
-    done: (fresh: PayrollSettingsItem) => void,
+    send: () => Promise<PayrollSettingsItem | null>,
+    done: () => void,
     ok: { title: string; description: string },
     failTitle: string,
   ) => {
     setSaving(group);
     try {
-      // The hook types prodCycles as the server answers it (every cycle, every key); a save sends the patch shape.
-      const fresh = await update.mutateAsync(payload as Partial<PayrollSettingsItem>);
-      keepSaved(fresh);
-      done(fresh);
+      const fresh = await send();
+      if (fresh) keepSaved(fresh);
+      done();
       if (group !== "payBonus") refreshCycle(group);
       toast(ok);
     } catch (err) {
@@ -120,18 +123,60 @@ export default function ProductionPayrollTab({ readOnly = false }: { readOnly?: 
     }
   };
 
+  // The hook types prodCycles as the server answers it (every cycle, every key); a save sends the patch shape.
+  const sendSettings = (payload: ProductionPayload) => () =>
+    update.mutateAsync(payload as Partial<PayrollSettingsItem>);
+
   const saveCycle = (cycle: PayCycle) => {
     const draft = drafts[cycle];
     const label = CYCLE_INFO[cycle].label;
     return runSave(
       cycle,
-      cyclePayload(cycle, draft.form),
+      sendSettings(cyclePayload(cycle, draft.form)),
       () => draft.discard(),
       {
         title: `${label} settings saved`,
-        description: `The next period generated on the ${label} payroll page follows them; periods already generated keep their dates and deductions.`,
+        description: `The next week generated on the ${label} payroll page follows them; weeks already generated keep their dates and deductions.`,
       },
       `Failed to save ${label} settings`,
+    );
+  };
+
+  /**
+   * BiWeekly / Monthly: only the first week is sent (PUT {prodCycles: {[cycle]: {firstWeek}}}); null hands the windows
+   * back to the first week derived from the old first period start. The hook refreshes the settings and the windows.
+   */
+  const saveFirstWeek = useSaveConsolidatedFirstWeek();
+  const sendFirstWeek = (cycle: ConsolidatedCycle, firstWeek: string | null) => async () => {
+    await saveFirstWeek.mutateAsync({ cycle, firstWeek });
+    return null;
+  };
+  const saveConsolidated = (cycle: ConsolidatedCycle) => {
+    const draft = drafts[cycle];
+    const label = CYCLE_INFO[cycle].label;
+    const firstWeek = draft.form.firstWeek.trim() || null;
+    return runSave(
+      cycle,
+      sendFirstWeek(cycle, firstWeek),
+      () => draft.discard(),
+      {
+        title: `${label} first week saved`,
+        description: `The ${label} windows after the last finalized one are counted from it; finalized and paid windows keep their weeks.`,
+      },
+      `Failed to save the ${label} first week`,
+    );
+  };
+  const backToDerivedFirstWeek = (cycle: ConsolidatedCycle) => {
+    const label = CYCLE_INFO[cycle].label;
+    return runSave(
+      cycle,
+      sendFirstWeek(cycle, null),
+      () => drafts[cycle].discard(),
+      {
+        title: `${label} uses the derived first week`,
+        description: `The ${label} windows are counted from the first week derived from the old first period start.`,
+      },
+      `Failed to change the ${label} first week`,
     );
   };
 
@@ -139,11 +184,11 @@ export default function ProductionPayrollTab({ readOnly = false }: { readOnly?: 
   const savePayBonus = () =>
     runSave(
       "payBonus",
-      payBonusPayload(payBonus.form, payBonus.changed),
+      sendSettings(payBonusPayload(payBonus.form, payBonus.changed)),
       () => payBonus.discard(),
       {
         title: "Pay & Bonus settings saved",
-        description: `New production employees start from the suggested rate at once; the Bonus page's figures for production workers use the bonus values at once, and a bonus register already generated changes only when Generate is run again.${branchOnly}`,
+        description: `New production employees start from the suggested rate at once.${branchOnly}`,
       },
       "Failed to save Pay & Bonus settings",
     );
@@ -156,9 +201,9 @@ export default function ProductionPayrollTab({ readOnly = false }: { readOnly?: 
     <div className="space-y-4">
       {branchLogin && (
         <BranchNotice>
-          You are signed in to a branch. The pay periods of each cycle are one schedule for the whole company: you see
-          them here, an administrator changes them. The suggested rate and the production bonus you save are kept apart
-          from the company values and apply to your branch's employees.
+          You are signed in to a branch. The Weekly weeks and the BiWeekly / Monthly first weeks are one schedule for
+          the whole company: you see them here, an administrator changes them. The suggested rate you save is kept apart
+          from the company values and applies to your branch's employees.
         </BranchNotice>
       )}
 
@@ -196,22 +241,36 @@ export default function ProductionPayrollTab({ readOnly = false }: { readOnly?: 
         <>
           {subTab === "overview" && <OverviewPanel settings={settings} today={today} />}
 
-          {CYCLES.map(
-            (cycle) =>
-              subTab === cycle && (
-                <CyclePanel
-                  key={cycle}
-                  cycle={cycle}
-                  draft={drafts[cycle]}
-                  saved={saved.cycles[cycle]}
-                  branchLogin={branchLogin}
-                  today={today}
-                  readOnly={sub.readOnly}
-                  saving={saving === cycle}
-                  busy={saving !== null}
-                  onSave={() => saveCycle(cycle)}
-                />
-              ),
+          {CYCLES.map((cycle) =>
+            subTab !== cycle ? null : isConsolidated(cycle) ? (
+              <ConsolidatedCyclePanel
+                key={cycle}
+                cycle={cycle}
+                draft={drafts[cycle]}
+                saved={saved.cycles[cycle]}
+                weeklyWeekStart={saved.cycles.weekly.weekStart}
+                savedProblem={settings.prodCycles?.[cycle]?.firstWeekProblem ?? null}
+                branchLogin={branchLogin}
+                readOnly={sub.readOnly}
+                saving={saving === cycle}
+                busy={saving !== null}
+                onSave={() => saveConsolidated(cycle)}
+                onUseDerived={() => backToDerivedFirstWeek(cycle)}
+              />
+            ) : (
+              <CyclePanel
+                key={cycle}
+                cycle={cycle}
+                draft={drafts[cycle]}
+                saved={saved.cycles[cycle]}
+                branchLogin={branchLogin}
+                today={today}
+                readOnly={sub.readOnly}
+                saving={saving === cycle}
+                busy={saving !== null}
+                onSave={() => saveCycle(cycle)}
+              />
+            ),
           )}
 
           {subTab === "payBonus" && (

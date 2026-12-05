@@ -186,11 +186,15 @@ def _filtered_slip_qs(request: Request, params=None):
             qs = qs.filter(period_start__isnull=False)
     if week_num: qs = qs.filter(week_number=int(week_num))
     if pay_cycle:
-        # One production pay cycle (Weekly / BiWeekly / Monthly): the slips generated on it, plus slips from before the
-        # cycles existed (no cycle stamped) whose employee is assigned to it now -same rule as the payroll list.
+        # One production pay cycle (Weekly / BiWeekly / Monthly): the slips of the workers that page PAYS. Since 2026-12-04
+        # every slip is a weekly one (production_consolidation.py) stamped with the worker's pay category
+        # (breakdown_details.payCategory): a BiWeekly / Monthly page lists the weekly slips stamped with it. A slip from
+        # before the stamp: the cycle it was generated on, or (before the cycles) its employee's cycle now.
         cycle = normalize_cycle(pay_cycle)
+        unstamped = Q(breakdown_details__payCategory__isnull=True) | Q(breakdown_details__payCategory=None)
         qs = qs.filter(
-            Q(pay_cycle=cycle) | Q(pay_cycle__isnull=True, employee__production_pay_cycle=cycle)
+            Q(breakdown_details__payCategory=cycle)
+            | (unstamped & (Q(pay_cycle=cycle) | Q(pay_cycle__isnull=True, employee__production_pay_cycle=cycle)))
         ) if cycle else qs.none()
     return qs
 

@@ -338,3 +338,9 @@ from .employee_profile import (
     EmployeeProfileChange,
     EmployeeProfileDetail,
 )
+
+# Bonus Management split into Staff and Production (owner brief 2026-12-04, models/bonus.py, api/bonus/; migration 0216).
+from .bonus import BonusBranchOverride, BonusSettings, BonusStatusChange
+
+# Promotion & Increment (owner 2026-12-04, models/salary_revision.py, api/salary_revision/; migration 0217).
+from .salary_revision import SalaryApprovalLink, SalaryRevision, SalaryRevisionSettings

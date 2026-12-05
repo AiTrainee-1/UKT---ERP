@@ -23,6 +23,12 @@ The period workflow (owner 2026-11-16, production_period_workflow.py): a period 
 the period, or moved here from another cycle, is parked in its New Joiners until HR adds them; Payroll Done locks the
 period for good (no generate, regenerate, adjust or Cleared on it); Mark as Paid records the day it was paid.
 
+Weekly source of truth (owner 2026-12-04, production_consolidation.py): payroll is GENERATED on the Weekly page only, every
+week, for EVERY active production worker whatever their category (the Weekly roster is all production workers; a worker with
+no category is generated too, stamped "unassigned": not paid or exported until assigned). Each row is stamped with the
+worker's category (Payroll.pay_category). Generate / skip-check for biweekly or monthly answer 409 (code "consolidated"):
+their pages consolidate the weekly payroll per window (production_consolidation_views.py).
+
 The schedule (owner 2026-12-03, production_schedule.py): the periods follow each cycle's dated rule history, so a rule
 changed after a period was finalized starts the day after the last finalized day. Generate with no period, a period picked
 by hand and the automatic run (payroll_auto_generation.py) share production_schedule.pick_period(): a pick that would leave
@@ -64,7 +70,18 @@ from .production_coverage import (
     spans_for_employees,
 )
 from . import production_schedule as schedule
-from .production_cycles import CYCLE_DAYS, CYCLE_LABELS, CYCLES, cycle_config, normalize_cycle
+from .production_cycles import (
+    CATEGORY_LABELS,
+    CONSOLIDATED,
+    CYCLE_DAYS,
+    CYCLE_LABELS,
+    CYCLES,
+    UNASSIGNED,
+    WEEKLY,
+    category_of,
+    cycle_config,
+    normalize_cycle,
+)
 from .production_period import (
     InvalidPeriodConfig,
     next_cycle_period,
@@ -75,6 +92,19 @@ from .production_period import (
 from .user_settings import settings_for
 
 NO_RATE = "No Salary Per Shift set on this employee's profile"
+GENERATED_ON_WEEKLY = (
+    "Payroll is generated on the Weekly page (4 Dec 2026): every production worker is worked out week by week there, "
+    "whatever their category. The {label} page consolidates their weekly payroll per {label} window: finalize and pay it "
+    "there."
+)
+
+
+def _consolidated_refusal(cycle: str) -> Response:
+    """409 for a generate / dry run / roster call of BiWeekly or Monthly: their payroll is the weekly payroll."""
+    label = CYCLE_LABELS[cycle]
+    return Response(
+        {"error": GENERATED_ON_WEEKLY.format(label=label), "code": "consolidated", "cycle": cycle}, status=409
+    )
 
 
 # ── request parsing ────────────────────────────────────────────────────────────
@@ -109,6 +139,13 @@ def _period_of(
         start, end = next_cycle_period(ps, cycle, branch_id=branch_id)
         return start, end, False
     start, end = requested
+    if cycle in CONSOLIDATED:
+        # (2026-12-04) a BiWeekly / Monthly window, or an old per-cycle period that exists (history)
+        from .production_period import is_cycle_period
+
+        if is_cycle_period(start, end, ps, cycle) or (known_ok and schedule.is_known_period(cycle, start, end)):
+            return start, end, True
+        raise ValueError(f"{start.isoformat()} to {end.isoformat()} is not a {CYCLE_LABELS[cycle]} window.")
     sched = schedule.schedule_of(ps, cycle)
     if sched.is_period(start, end):
         return start, end, True
@@ -143,13 +180,13 @@ def _production_employees(request: Request):
 
 
 def _roster(request: Request, cycle: str):
-    """The active production employees assigned to `cycle`, in the caller's branch scope."""
-    return (
-        _production_employees(request)
-        .filter(status="active", production_pay_cycle=cycle)
-        .select_related("department")
-        .order_by("first_name", "last_name", "employee_code")
-    )
+    """The active production employees a cycle's page works on, in the caller's branch scope: on the WEEKLY page every
+    production worker whatever their category, or none (2026-12-04: the weekly payroll is the single source of truth);
+    on BiWeekly / Monthly the workers of that category."""
+    people = _production_employees(request).filter(status="active")
+    if cycle != WEEKLY:
+        people = people.filter(production_pay_cycle=cycle)
+    return people.select_related("department").order_by("first_name", "last_name", "employee_code")
 
 
 def _cycle_payrolls(request: Request, cycle: str, include_parked: bool = False):
@@ -302,12 +339,20 @@ def _next_info(ps, cycle: str, branch_id: int | None = None) -> tuple[dict | Non
         start, end = next_cycle_period(ps, cycle, branch_id=branch_id)
     except InvalidPeriodConfig as exc:
         return None, str(exc)
-    states = workflow.period_states(cycle, [(start, end)])
+    if cycle in CONSOLIDATED:
+        from . import production_consolidation as consolidation
+
+        close = consolidation.window_close(cycle, (start, end))
+        weeks = consolidation.windows_for(ps, cycle).weeks_in((start, end))
+        info = consolidation.week_states(weeks)
+        state = consolidation.window_state(close, [info[w] for w in weeks])
+    else:
+        state = workflow.period_states(cycle, [(start, end)])[(start, end)]["state"]
     return {
         "periodStart": start.isoformat(),
         "periodEnd": end.isoformat(),
         "periodEnded": period_ended(end),
-        "state": states[(start, end)]["state"],
+        "state": state,
     }, None
 
 
@@ -322,35 +367,48 @@ def production_cycles_summary(request: Request) -> Response:
     assigned_counts = dict(
         people.exclude(production_pay_cycle__isnull=True).values_list("production_pay_cycle").annotate(n=Count("id"))
     )
+    # every weekly-grid row of the caller's scope (2026-12-04): its stamp says which page pays it
+    weekly_rows = _cycle_payrolls(request, WEEKLY, include_parked=True)
     cycles = []
     for cycle in CYCLES:
         nxt, problem = _next_info(ps, cycle, get_branch_scope(request))
         cfg = cycle_config(ps, cycle)
-        pending = _cycle_payrolls(request, cycle).filter(status=Payroll.STATUS_PENDING)
-        totals = pending.aggregate(
+        mine = weekly_rows.filter(workflow.category_q(cycle))
+        unpaid = mine.filter(workflow.MAIN_Q).exclude(payment_status=Payroll.PAYMENT_PAID)
+        totals = unpaid.aggregate(
             records=Count("id"), people=Count("employee_id", distinct=True), amount=Sum("final_salary")
         )
-        parked = _cycle_payrolls(request, cycle, include_parked=True).filter(workflow.PARKED_Q).count()
-        cycles.append(
-            {
-                "cycle": cycle,
-                "label": CYCLE_LABELS[cycle],
-                "days": CYCLE_DAYS[cycle],
-                "assigned": assigned_counts.get(cycle, 0),
-                "configured": problem is None,
-                "configError": problem,
-                "weekStart": cfg.week_start,
-                "anchorDate": cfg.anchor_date.isoformat() if cfg.anchor_date else None,
-                "next": nxt,
-                "pending": {
-                    "records": totals["records"] or 0,
-                    "employees": totals["people"] or 0,
-                    "amount": float(totals["amount"] or 0),
-                },
-                # workers waiting in New Joiners (any period of the cycle), not in any payroll until added
-                "parked": parked,
-            }
-        )
+        parked = mine.filter(workflow.PARKED_Q).count()
+        entry = {
+            "cycle": cycle,
+            "label": CYCLE_LABELS[cycle],
+            "days": CYCLE_DAYS[cycle],
+            "assigned": assigned_counts.get(cycle, 0),
+            # (2026-12-04) only Weekly generates (for everybody); BiWeekly / Monthly consolidate weekly payrolls
+            "generates": cycle == WEEKLY,
+            "consolidated": cycle in CONSOLIDATED,
+            "configured": problem is None,
+            "configError": problem,
+            "weekStart": cfg.week_start,
+            "anchorDate": cfg.anchor_date.isoformat() if cfg.anchor_date else None,
+            # the next week to generate (Weekly) or the next window to finalize / pay (BiWeekly / Monthly)
+            "next": nxt,
+            # this category's weekly rows in the regular payroll not paid yet
+            "pending": {
+                "records": totals["records"] or 0,
+                "employees": totals["people"] or 0,
+                "amount": float(totals["amount"] or 0),
+            },
+            # workers of the category waiting in New Joiners on the Weekly page, not in any payroll until added
+            "parked": parked,
+        }
+        if cycle == WEEKLY:
+            entry["roster"] = people.count()
+        else:
+            from .production_consolidation import first_week_json
+
+            entry.update(first_week_json(ps, cycle))
+        cycles.append(entry)
     return Response(
         {
             "cycles": cycles,
@@ -394,6 +452,10 @@ def _periods_between(ps, cycle: str, span_from, span_to) -> list[tuple[date, dat
         raise ValueError("to cannot be before from")
     if (last - first).days > 400:
         raise ValueError("from and to can be at most 400 days apart")
+    if cycle in CONSOLIDATED:
+        from .production_consolidation import windows_for
+
+        return sorted(windows_for(ps, cycle).between(first, last), reverse=True)
     return sorted(schedule.schedule_of(ps, cycle).between(first, last), reverse=True)
 
 
@@ -487,6 +549,10 @@ def production_period_status(request: Request) -> Response:
         start, end, _explicit = _period_of(request.query_params, ps, cycle, get_branch_scope(request), known_ok=True)
     except (ValueError, InvalidPeriodConfig) as exc:
         return _error(str(exc))
+    if cycle in CONSOLIDATED and not schedule.is_known_period(cycle, start, end):
+        # a BiWeekly / Monthly window: its rows are the weekly payroll (GET payroll/production/consolidated/rows); an old
+        # per-cycle period of history is still answered below
+        return _consolidated_refusal(cycle)
 
     roster = list(_roster(request, cycle))
     ids = [e.id for e in roster]
@@ -511,10 +577,13 @@ def production_period_status(request: Request) -> Response:
         # workers with draft payslips of other periods sharing this period's days (replaced when generated with the flag)
         "drafts": 0,
         "draftRows": 0,
+        # (2026-12-04, the Weekly page) the roster by pay category now: weekly / biweekly / monthly / unassigned
+        "categories": {c: 0 for c in (*CYCLES, UNASSIGNED)},
     }
     for emp in roster:
         payroll = existing.get(emp.id)
         plan = plans[emp.id]
+        counts["categories"][category_of(emp)] += 1
         blocked = None
         if payroll is None:
             if close is not None:
@@ -550,6 +619,11 @@ def production_period_status(request: Request) -> Response:
                 "name": _name(emp),
                 "departmentName": emp.department.name if emp.department_id else None,
                 "salaryPerShift": float(emp.salary_per_shift) if emp.salary_per_shift is not None else None,
+                # (2026-12-04) the worker's pay category now, and the one their row of the period is stamped with (the page
+                # that pays it); "unassigned" = no category: generated, never paid or exported until assigned
+                "category": category_of(emp),
+                "categoryLabel": CATEGORY_LABELS[category_of(emp)],
+                "stampedCategory": (payroll.pay_category or payroll.pay_cycle) if payroll is not None else None,
                 "payroll": _payroll_json(payroll, _name(emp)) if payroll is not None else None,
                 "blockedReason": blocked,
                 # the days the payslip pays (or would pay), the days of the period another payroll already paid, and any
@@ -584,7 +658,10 @@ def production_period_status(request: Request) -> Response:
 def _moved_in(employees, cycle: str, existing: dict | None = None) -> dict[int, dict]:
     """employee id -> {previous and new cycle, when, by whom, why} for the workers whose latest move into this cycle came
     from ANOTHER cycle and whose first period here this is (no payroll on the cycle since the move, or the payroll of this
-    period is the one generated since)."""
+    period is the one generated since). None on the WEEKLY page (2026-12-04): every worker is generated weekly whatever
+    their category, so a move arrives nowhere (it only changes the stamp)."""
+    if cycle == WEEKLY:
+        return {}
     moves = workflow.moves_in([e.id for e in employees], cycle)
     out = {}
     for emp in employees:
@@ -611,6 +688,8 @@ def production_skip_check(request: Request) -> Response:
     ps = settings_for(request)
     try:
         cycle = _cycle_of(request.query_params)
+        if cycle in CONSOLIDATED:
+            return _consolidated_refusal(cycle)
         start, end, _explicit = _period_of(request.query_params, ps, cycle, get_branch_scope(request), known_ok=True)
         ids = _ids_of(request.query_params.get("employeeIds"))
     except (ValueError, InvalidPeriodConfig) as exc:
@@ -826,6 +905,8 @@ def production_generate_payroll(request: Request) -> Response:
     ps = settings_for(request)
     try:
         cycle = _cycle_of(request.data)
+        if cycle in CONSOLIDATED:
+            return _consolidated_refusal(cycle)
         requested = _requested(request.data)
         ids = _ids_of(request.data.get("employeeIds"))
         pick = schedule.pick_period(
@@ -971,6 +1052,12 @@ def production_payroll_list(request: Request) -> Response:
             if cycle is None:
                 return _error("cycle must be weekly, biweekly or monthly")
             qs = _cycle_payrolls(request, cycle, include_parked=include_parked)
+            # (2026-12-04) the Weekly page's rows of one pay category: weekly / biweekly / monthly / unassigned
+            category = params.get("category")
+            if category:
+                if category not in CATEGORY_LABELS:
+                    return _error("category must be weekly, biweekly, monthly or unassigned")
+                qs = qs.filter(workflow.category_q(category))
         else:
             qs = scope_to_branch(
                 Payroll.objects.select_related("employee", "employee__department").filter(
@@ -1020,6 +1107,8 @@ def list_row(p: Payroll) -> dict:
     row["departmentId"] = emp.department_id
     row["departmentName"] = emp.department.name if emp.department else None
     row["employeePayCycle"] = emp.production_pay_cycle
+    # (2026-12-04) the pay category the row is stamped with (which page pays it): weekly / biweekly / monthly / unassigned
+    row["payCategory"] = workflow.row_category(p)
     row["joinDate"] = emp.join_date or None
     return row
 

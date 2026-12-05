@@ -321,19 +321,28 @@ class ProductionExcessTests(_Base):
         # a staff month of the same calendar month knows nothing of it
         self.assertEqual(PayrollExcessEntry.objects.filter(period_start__isnull=True).count(), 0)
 
-    def test_only_this_cycles_workers_and_never_staff(self):
+    def test_every_production_worker_whatever_their_category_and_never_staff(self):
+        # the Weekly page works out every production worker (owner 2026-12-04): a Monthly worker and one with no pay
+        # category may get an entry on the week too; the category only says which page pays the week
         ok = _worker("PX_OK")
         other = _worker("PX_OTHER", cycle="monthly")
+        none = _worker("PX_NONE", cycle=None)
         staff = _staff(code="PX_STAFF")
         noshift = _worker("PX_NOSHIFT")
         Employee.objects.filter(pk=noshift.pk).update(salary_per_shift=None)
-        body = self.padd([ok, other, staff, noshift]).json()
-        self.assertEqual([e["employeeId"] for e in body["created"]], [ok.id])
+        body = self.padd([ok, other, none, staff, noshift]).json()
+        self.assertEqual([e["employeeId"] for e in body["created"]], [ok.id, other.id, none.id])
         reasons = {r["employeeId"]: r["reason"] for r in body["refused"]}
-        self.assertEqual(reasons[other.id], "On the Monthly cycle")
+        self.assertEqual(set(reasons), {staff.id, noshift.id})
         self.assertEqual(reasons[staff.id], "Staff employee: not on the Production Payroll")
         self.assertEqual(reasons[noshift.id], "No salary per shift on the profile")
         self.assertEqual(body["created"][0]["periodStart"], START.isoformat())
+        options = {o["id"]: o for o in self.client.get(PROD + "period", PERIOD, **self.auth).json()["employeeOptions"]}
+        self.assertEqual((options[other.id]["eligible"], options[other.id]["reason"]), (True, None))
+        self.assertEqual((options[none.id]["eligible"], options[none.id]["reason"]), (True, None))
+        # the Monthly worker's entry is on their weekly row when the week is generated
+        p = self.generate(other)
+        self.assertEqual((p.bonus, p.final_salary), (Decimal("300.00"), Decimal("2800.00")))
 
     def test_period_overview_history_and_locked_period(self):
         emp = _worker("PX_V")

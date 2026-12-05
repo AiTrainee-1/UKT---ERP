@@ -4,11 +4,14 @@ import { keepPreviousData, useQuery, type QueryClient } from "@tanstack/react-qu
 import { customFetch } from "@/lib/api-client/custom-fetch";
 import type {
   AnalyticsSummary,
+  AnalyticsTab,
   CategoryDetail,
   CategoryEmployee,
   CategoryMeta,
   EmployeeDetail,
   EmployeeHit,
+  EmployeeOption,
+  MonthCounts,
   Pattern,
   Period,
 } from "./types";
@@ -57,7 +60,15 @@ export function normalizeSummary(raw: Partial<AnalyticsSummary> | null | undefin
     departments: r.departments ?? [],
     hods: r.hods ?? [],
     totals: { employeesInScope: 0, employeesWithIssues: 0, needingAttention: 0, high: 0, ...(r.totals ?? {}) },
-    options: { departments: r.options?.departments ?? [] },
+    options: {
+      departments: r.options?.departments ?? [],
+      employees: (r.options?.employees ?? []).map((e): EmployeeOption => ({
+        id: e.id,
+        code: e.code ?? "",
+        name: e.name ?? "",
+        departmentId: e.departmentId ?? null,
+      })),
+    },
   };
 }
 
@@ -151,6 +162,24 @@ const employeeQuery = (id: number, params: Record<string, string>) => ({
 /** One employee in full: every category, every record, the patterns (the employee drill-down). */
 export function useAnalyticsEmployee(id: number | null, params: Record<string, string>) {
   return useQuery<EmployeeDetail>({ ...employeeQuery(id ?? 0, params), enabled: id !== null });
+}
+
+/** The month picker's counts for one year: {"2026-11": 42}. Asked only while the picker is open, kept for 5 minutes. */
+export function useAnalyticsMonths(tab: AnalyticsTab, year: number, enabled: boolean) {
+  return useQuery<Record<string, number>>({
+    queryKey: [ANALYTICS_KEY, "months", tab, year],
+    queryFn: async ({ signal }) => {
+      const r = await customFetch<Partial<MonthCounts>>(
+        `${ANALYTICS_KEY}/months?${qs({ type: tab, year: String(year) })}`,
+        {
+          signal,
+        },
+      );
+      return Object.fromEntries((r?.months ?? []).map((m) => [m.month, m.employees ?? 0]));
+    },
+    enabled,
+    staleTime: 5 * 60_000,
+  });
 }
 
 /** The server's own words for a refusal ("from must be before to"), else a plain sentence. */

@@ -1,12 +1,17 @@
 """
-HR Analytics API (the /hr/analytics page). All GET, HR only, the caller's branch only.
+HR Analytics API (the /hr/analytics/staff and /hr/analytics/production pages). All GET, HR only, the caller's branch only.
 
-    GET /api/hr-analytics/summary          the tab's checks, employees with hits (levels, scores), weekly counts,
+    GET /api/hr-analytics/summary          the type's checks, employees with hits (levels, scores), weekly counts,
                                            departments, the Department Head view (staff), totals, filter options
     GET /api/hr-analytics/category/<key>   one check: every employee in it with their records and pattern
     GET /api/hr-analytics/employee/<id>    one employee: every check's records and pattern, and a timeline
+    GET /api/hr-analytics/months           the month picker: per month of a year, how many employees have records
 
 Common query: type=staff|production, from, to (default this month to today), departmentId, employeeId, q, t_<key>.
+
+Only employees WITH RECORDS IN THE PERIOD are listed and counted (owner 2026-12-04, period.with_records): a real
+attendance day or a punch in it. Each type is a permission of its own (analytics.staff / analytics.production, both
+following `analytics` until a role sets them): a type the caller's role hides is refused here, not only on screen.
 """
 
 from __future__ import annotations
@@ -21,7 +26,16 @@ from ..auth import require_hr
 from ..employee_photo import employee_photo_link, photo_links
 from . import categories as C
 from .collect import collect, count, data_gaps, hod_view, pattern, record_json, weekly
-from .period import FilterError, employee_scope, parse
+from .period import (
+    FilterError,
+    base_scope,
+    employee_scope,
+    months_with_records,
+    narrow,
+    parse,
+    parse_month_query,
+    with_records,
+)
 
 
 def _employee_json(emp, photos) -> dict:
@@ -64,14 +78,57 @@ def _bad(exc: FilterError) -> Response:
     return Response({"error": str(exc)}, status=400)
 
 
-@api_view(["GET"])
-@require_hr
-def summary(request: Request) -> Response:
+def _hidden(request, kind: str) -> bool:
+    """The caller's role hides this type's page (Analytics -> Staff / Production). The middleware already needs
+    `analytics` for every hr-analytics call; a part a role never set follows it, so nothing changes for such a role."""
+    from ..models import HRUser
+    from ..permission_registry import effective_permissions, resolve_permission
+
+    hr_id = (getattr(request, "jwt_user", None) or {}).get("hrUserId")
+    user = HRUser.objects.select_related("role").filter(pk=hr_id, is_active=True).first() if hr_id else None
+    if user is None or user.is_super_admin or user.is_md:
+        return False
+    return resolve_permission(effective_permissions(user), f"analytics.{kind}") not in ("view", "edit")
+
+
+def _refused(kind: str) -> Response:
+    return Response({"error": f"Your role cannot see the {kind} analytics."}, status=403)
+
+
+def _parse(request):
+    """The filters, or the answer that refuses them (400 bad filters, 403 a type the role hides)."""
     try:
         f = parse(request.query_params)
     except FilterError as exc:
-        return _bad(exc)
-    emps = list(employee_scope(f, request))
+        return None, _bad(exc)
+    if _hidden(request, f.type):
+        return None, _refused(f.type)
+    return f, None
+
+
+def _people(base, month_ids: set[int]) -> list[dict]:
+    """The employee picker's choices: everyone with records in the period (`base` = base_scope: the department filter
+    applied, not the employee or the search ones), by name."""
+    rows = (
+        base.filter(pk__in=month_ids)
+        .values_list("id", "employee_code", "first_name", "last_name", "department_id")
+        .order_by("first_name", "last_name", "employee_code")
+    )
+    return [
+        {"id": i, "code": code, "name": f"{first or ''} {last or ''}".strip(), "departmentId": dept}
+        for i, code, first, last, dept in rows
+    ]
+
+
+@api_view(["GET"])
+@require_hr
+def summary(request: Request) -> Response:
+    f, refused = _parse(request)
+    if refused:
+        return refused
+    base = base_scope(f, request)
+    month_ids = with_records(f, base)
+    emps = list(narrow(f, base.filter(pk__in=month_ids)))
     ids = [e.id for e in emps]
     by_cat = collect(f.type, f, ids)
     cats = C.categories(f.type)
@@ -160,7 +217,7 @@ def summary(request: Request) -> Response:
                 "needingAttention": sum(1 for e in employees if e["level"] in ("attention", "high")),
                 "high": sum(1 for e in employees if e["level"] == "high"),
             },
-            "options": _options(request, f.type),
+            "options": {**_options(request, f.type), "employees": _people(base, month_ids)},
         }
     )
 
@@ -168,10 +225,9 @@ def summary(request: Request) -> Response:
 @api_view(["GET"])
 @require_hr
 def category(request: Request, key: str) -> Response:
-    try:
-        f = parse(request.query_params)
-    except FilterError as exc:
-        return _bad(exc)
+    f, refused = _parse(request)
+    if refused:
+        return refused
     cat = C.by_key(f.type, key)
     if cat is None:
         other = "production" if f.type == "staff" else "staff"
@@ -223,12 +279,13 @@ def category(request: Request, key: str) -> Response:
 @api_view(["GET"])
 @require_hr
 def employee(request: Request, pk: int) -> Response:
-    try:
-        f = parse(request.query_params)
-    except FilterError as exc:
-        return _bad(exc)
+    f, refused = _parse(request)
+    if refused:
+        return refused
     f = f.__class__(type=f.type, start=f.start, end=f.end, employee_id=pk, overrides=f.overrides)
-    emp = employee_scope(f, request, use_search=False).first()
+    # one employee opened from a list (or a shared link): any of the type the caller may see, records or not - a period
+    # without any shows every check at 0
+    emp = narrow(f, base_scope(f, request), use_search=False).first()
     if emp is None:
         return Response({"error": "Employee not found"}, status=404)
     by_cat = collect(f.type, f, [emp.id])
@@ -263,5 +320,27 @@ def employee(request: Request, pk: int) -> Response:
             "flags": flags,
             "categories": cats_json,
             "timeline": timeline,
+        }
+    )
+
+
+@api_view(["GET"])
+@require_hr
+def months(request: Request) -> Response:
+    """The month picker of each page: for every month of `year`, how many of the type's employees (the caller's branch)
+    have records in it - the employees that month's page lists."""
+    try:
+        kind, year = parse_month_query(request.query_params)
+    except FilterError as exc:
+        return _bad(exc)
+    if _hidden(request, kind):
+        return _refused(kind)
+    f = parse({"type": kind}, need_type=True)
+    counts = months_with_records(kind, base_scope(f, request), year)
+    return Response(
+        {
+            "type": kind,
+            "year": year,
+            "months": [{"month": f"{year}-{m:02d}", "employees": counts[m]} for m in range(1, 13)],
         }
     )

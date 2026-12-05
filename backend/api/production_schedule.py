@@ -531,11 +531,19 @@ class ReplaceRule:
         drafts = getattr(plan, "drafts", None) or []
         if not drafts or self.schedule is None:
             return False
-        return all(
+        return all(self._replaceable(d) for d in drafts)
+
+    def _replaceable(self, d) -> bool:
+        from .production_cycles import CONSOLIDATED
+
+        # Weekly source of truth (owner 2026-12-04): the old per-cycle BiWeekly / Monthly drafts are replaced by the week
+        # without the tick (they can never be finalized or paid any more: switch-over decision (e))
+        if self.cycle == WEEKLY and d.cycle in CONSOLIDATED:
+            return True
+        return (
             d.cycle == self.cycle
             and (self.edge is None or d.period_start > self.edge)
             and not self.schedule.is_period(d.period_start, d.period_end)
-            for d in drafts
         )
 
 

@@ -13,9 +13,16 @@ export const LATE_SECTIONS = {
   production: "Production late detection",
 } as const;
 
-/** Each pay cycle's section heading on the Production page ("Weekly late deductions"). */
+/**
+ * Each pay cycle's section heading on the Production page ("Weekly late deductions"). BiWeekly / Monthly are retired
+ * (2026-12-04): every production worker's weeks are judged by the Weekly late rules, so their stored values are shown
+ * "(not used)", read-only, and never sent.
+ */
 export const CYCLE_LATE_SECTIONS: Record<PayCycle, string> = Object.fromEntries(
-  CYCLES.map((cycle) => [cycle, `${CYCLE_INFO[cycle].label} late deductions`]),
+  CYCLES.map((cycle) => [
+    cycle,
+    `${CYCLE_INFO[cycle].label} late deductions${cycle === "weekly" ? "" : " (not used)"}`,
+  ]),
 ) as Record<PayCycle, string>;
 
 const S = LATE_SECTIONS;
@@ -26,10 +33,15 @@ const CYCLE_WORDS: Record<PayCycle, string[]> = {
   monthly: ["monthly", "four weeks", "4 weeks", "28 days"],
 };
 
+/** Why a BiWeekly / Monthly late setting is not used any more (2026-12-04). */
+const retiredPurpose = (label: string, weeks: number) =>
+  `Not used: ${label} pays ${weeks} consecutive weeks of the Weekly payroll, and every week is judged by the Weekly late rules, whatever the worker's pay category. The value saved before 4 Dec 2026 is kept, read-only.`;
+
 /** The two setting blocks of one pay cycle's late rules on the Production page. */
 function cycleBlocks(cycle: PayCycle): LateSettingMeta[] {
-  const { label, days } = CYCLE_INFO[cycle];
+  const { label, days, weeks } = CYCLE_INFO[cycle];
   const words = CYCLE_WORDS[cycle];
+  const retired = cycle !== "weekly";
   return [
     {
       id: `${cycle}-late-allowance`,
@@ -37,7 +49,9 @@ function cycleBlocks(cycle: PayCycle): LateSettingMeta[] {
       cycle,
       section: CYCLE_LATE_SECTIONS[cycle],
       title: `Free late days a period (${label})`,
-      purpose: `How many late days a production worker on the ${label} cycle may have in one ${days}-day period before anything is deducted. The shared production value applies until this cycle is given a value of its own.`,
+      purpose: retired
+        ? retiredPurpose(label, weeks)
+        : `How many late days a production worker may have in one ${days}-day week before anything is deducted. Every production worker's weeks are judged by it, whatever their pay category (Weekly, BiWeekly or Monthly). The shared production value applies until a value of its own is saved.`,
       keywords: [...words, "free allowance", "late", "per period", "production"],
     },
     {
@@ -46,7 +60,9 @@ function cycleBlocks(cycle: PayCycle): LateSettingMeta[] {
       cycle,
       section: CYCLE_LATE_SECTIONS[cycle],
       title: `Deduction slabs (${label})`,
-      purpose: `How many shifts of pay a worker on the ${label} cycle loses once they reach a number of billable lates (lates beyond the free allowance) in one period. The highest row reached applies, and the last row holds beyond it.`,
+      purpose: retired
+        ? retiredPurpose(label, weeks)
+        : `How many shifts of pay a production worker loses once they reach a number of billable lates (lates beyond the free allowance) in one week, whatever their pay category. The highest row reached applies, and the last row holds beyond it.`,
       keywords: [...words, "slab", "deduct shifts", "billable lates", "penalty", "production"],
     },
   ];
@@ -118,7 +134,7 @@ const BLOCKS: LateSettingMeta[] = [
     section: S.production,
     title: "Deduct pay for late production workers",
     purpose:
-      "The on/off switch for production late deductions on every pay cycle. When on, each worker's punches are checked against the start and the grace of their day's group on the Production Shifts tab (days before that tab's rules start use the production shift assigned in Manage Shifts), and late days beyond their cycle's free allowance cost shifts of pay.",
+      "The on/off switch for production late deductions, for every production worker. When on, each worker's punches are checked against the start and the grace of their day's group on the Production Shifts tab (days before that tab's rules start use the production shift assigned in Manage Shifts), and late days in a week beyond the Weekly free allowance cost shifts of pay.",
     keywords: ["late detection", "production", "enable", "deduction", "late", "switch"],
   },
   {

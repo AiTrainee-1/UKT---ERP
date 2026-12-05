@@ -231,6 +231,24 @@ describe("the save sends only the keys this page owns, so it never overwrites a 
     expect([...periodKeys].sort()).toEqual(["anchorDate", "weekStart"]);
   });
 
+  it("a Weekly edit sends Weekly alone: the retired BiWeekly / Monthly late values and the first week are never sent", () => {
+    // 2026-12-04: every week is judged by the Weekly late rules; the page shows BiWeekly / Monthly read-only
+    const withFirstWeek = {
+      ...SETTINGS,
+      prodCycles: {
+        ...SETTINGS.prodCycles,
+        biweekly: { ...SETTINGS.prodCycles!.biweekly, firstWeek: "2026-02-02", firstWeekSaved: true },
+      },
+    } as PayrollSettingsItem;
+    const before = savedProductionLate(withFirstWeek);
+    expect(Object.keys(before.cycles.biweekly).sort()).toEqual(["lateFreeAllowance", "lateSlabs"]);
+    const edited: ProductionLateForm = structuredClone(before);
+    edited.cycles.weekly.lateFreeAllowance = "2";
+    const sent = productionLatePayload(edited, before);
+    expect(sent).toEqual({ prodCycles: { weekly: { lateFreeAllowance: 2 } } });
+    expect(changedCycles(edited, before)).toEqual(["weekly"]);
+  });
+
   it("hands the late rules back to the shared ones with nulls, touching nothing else", () => {
     expect(sharedLatePayload("biweekly")).toEqual({
       prodCycles: { biweekly: { lateFreeAllowance: null, lateSlabs: null } },

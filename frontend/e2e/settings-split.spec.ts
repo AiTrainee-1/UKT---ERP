@@ -6,8 +6,9 @@ import { HR_PASSWORD, HR_USERNAME, loginAsHr } from "./helpers";
 // Staff | Production pill switch; the production late rules moved from Production Payroll to Late Detection -> Production; and
 // Late Detection -> Staff prices permissions separately behind a switch. Whatever a case changes is put back through the API.
 //
-// What needs the newest server (the production bonus keys and the permission pricing keys) is tested when the server reports
-// them and, when it does not, the page is checked to say so and keep them read-only.
+// What needs the newest server (the permission pricing keys) is tested when the server reports them and, when it does not,
+// the page is checked to say so and keep them read-only. The staff and production bonus have their own settings on
+// Settings -> Bonus since 2026-12-04 (/api/bonus-settings/<category>): the old sub-tabs only point there.
 
 const PATH = "/api/payroll-settings";
 
@@ -75,11 +76,6 @@ test.afterAll(async ({ browser }, testInfo) => {
     prodAttendanceMode: original.prodAttendanceMode ?? "strict",
     lateFreeAllowance: original.lateFreeAllowance ?? 3,
   };
-  if (original.prodBonusPercent !== undefined) {
-    back.prodBonusPercent = original.prodBonusPercent;
-    back.prodBonusWageCeiling = original.prodBonusWageCeiling;
-    back.prodBonusEligibilityCeiling = original.prodBonusEligibilityCeiling;
-  }
   if (original.permissionPricingEnabled !== undefined) {
     back.permissionPricingEnabled = original.permissionPricingEnabled;
     back.permissionFreeAllowance = original.permissionFreeAllowance;
@@ -98,7 +94,10 @@ test("Staff Payroll keeps only staff and company-wide settings, and says the pay
   await openSettings(page, "/hr/settings?tab=payroll", '[data-setting-id="pay-day"]');
   await expect(pill(page, "Staff Payroll")).toHaveAttribute("aria-selected", "true");
   await expect(page.getByTestId("settings-panel-payroll")).toContainText("Staff Payroll");
-  for (const name of ["Payroll Rules", "Bonus", "OT / Compensation"]) await expect(pill(page, name)).toBeVisible();
+  // (the Settings navigation has a "Bonus" tab of its own since the bonus split: look inside the Staff Payroll panel)
+  const staffPill = (name: string) =>
+    page.getByTestId("settings-panel-payroll").getByRole("tab", { name, exact: true });
+  for (const name of ["Payroll Rules", "Bonus", "OT / Compensation"]) await expect(staffPill(name)).toBeVisible();
   await expect(pill(page, "Payroll Rules")).toHaveAttribute("aria-selected", "true");
 
   const note = page.getByTestId("calendar-applies-to-everyone");
@@ -109,10 +108,15 @@ test("Staff Payroll keeps only staff and company-wide settings, and says the pay
   await expect(page.locator('[data-setting-id="default-salary-per-shift"]')).toHaveCount(0);
   await expect(page.locator("#default-salary-per-shift-input")).toHaveCount(0);
 
-  // the Bonus sub-tab is the staff bonus
-  await pill(page, "Bonus").click();
-  await expect(page.locator('[data-setting-id="bonus-percent"] h4')).toHaveText("Staff bonus rate");
-  await expect(page.getByTestId("bonus-fy-pointer")).toContainText("staff and production alike");
+  // the Bonus sub-tab keeps the staff bonus address, and says where the staff bonus settings went (Settings -> Bonus,
+  // owner 2026-12-04): nothing to type here any more
+  await staffPill("Bonus").click();
+  await expect(page.locator('[data-setting-id="bonus-percent"] h4')).toHaveText("Staff bonus settings moved");
+  await expect(page.getByTestId("staff-bonus-moved-link")).toHaveAttribute(
+    "href",
+    "/hr/settings?tab=bonus#staff-bonus-percent",
+  );
+  await expect(page.locator("#bonus-percent-input")).toHaveCount(0);
 });
 
 test("Production Payroll has Overview, Weekly, BiWeekly, Monthly and Pay & Bonus, and no late rules or attendance sub-tab", async ({
@@ -148,6 +152,8 @@ test("Pay & Bonus saves the suggested rate per shift on its own, and the Add Emp
 }) => {
   await loginAsHr(page);
   const rate = 345.5;
+  const prodBonusBefore = (await api(page, "GET", "/api/bonus-settings/production")).body?.settings;
+  expect(prodBonusBefore).toBeTruthy();
   await openSettings(
     page,
     "/hr/settings?tab=production_payroll#default-salary-per-shift",
@@ -159,9 +165,9 @@ test("Pay & Bonus saves the suggested rate per shift on its own, and the Add Emp
   await expect(page.getByText("Pay & Bonus settings saved").first()).toBeVisible();
   const saved = await settingsOf(page);
   expect(saved.defaultSalaryPerShift).toBe(rate);
-  // only that value was sent: the staff bonus and the financial year are as they were
-  expect(saved.bonusPercent).toBe(original.bonusPercent);
+  // only that value was sent: the financial year is as it was, and the bonus (its own settings since 2026-12-04) too
   expect(saved.bonusFyStartMonth).toBe(original.bonusFyStartMonth);
+  expect((await api(page, "GET", "/api/bonus-settings/production")).body?.settings).toEqual(prodBonusBefore);
 
   // the Add Employee form starts a new production employee from it
   await page.goto("/hr/employees/new");
@@ -170,37 +176,43 @@ test("Pay & Bonus saves the suggested rate per shift on its own, and the Add Emp
   await expect(page.getByPlaceholder("e.g. 300")).toHaveValue(String(rate));
 });
 
-test("the production bonus is its own setting: saved from Pay & Bonus when the server has it, read-only and said so when it does not", async ({
+test("the production bonus is its own setting: Pay & Bonus says it moved, and Settings -> Bonus saves it apart from the staff bonus", async ({
   page,
 }) => {
   await loginAsHr(page);
-  const before = await settingsOf(page);
-  await openSettings(page, "/hr/settings?tab=production_payroll#prod-bonus-percent", "#prod-bonus-percent-input");
-  await expect(page.getByTestId("prod-bonus-fy-pointer")).toContainText("Staff Payroll");
+  // Pay & Bonus keeps the old address and says where the production bonus went (Settings -> Bonus, owner 2026-12-04)
+  await openSettings(
+    page,
+    "/hr/settings?tab=production_payroll#prod-bonus-percent",
+    '[data-testid="production-bonus-moved-link"]',
+  );
+  await expect(pill(page, "Pay & Bonus")).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator('[data-setting-id="prod-bonus-percent"] h4')).toHaveText("Production bonus settings moved");
+  await expect(page.getByTestId("production-bonus-moved-link")).toHaveAttribute(
+    "href",
+    "/hr/settings?tab=bonus#production-bonus-percent",
+  );
+  await expect(page.locator("#prod-bonus-percent-input")).toHaveCount(0);
   await expect(page.locator("#fy-start-month-input")).toHaveCount(0);
 
-  test.info().annotations.push({
-    type: "server",
-    description:
-      before.prodBonusPercent === undefined ? "does not report the production bonus" : "reports the production bonus",
-  });
-  if (before.prodBonusPercent === undefined) {
-    // an older server: the three values are shown, locked, with the reason
-    await expect(page.locator("#prod-bonus-percent-input")).toBeDisabled();
-    await expect(page.getByTestId("prod-bonus-not-reported")).toHaveCount(3);
-    return;
-  }
-  await page.locator("#prod-bonus-percent-input").fill("9.5");
-  await page.getByRole("button", { name: "Save Pay & Bonus settings" }).click();
+  // the production bonus is saved from Settings -> Bonus -> Production bonus settings, and never touches the staff one
+  const staffBefore = (await api(page, "GET", "/api/bonus-settings/staff")).body?.settings;
+  const prodBefore = (await api(page, "GET", "/api/bonus-settings/production")).body?.settings;
+  expect(staffBefore).toBeTruthy();
+  expect(prodBefore).toBeTruthy();
+  await openSettings(page, "/hr/settings?tab=bonus#production-bonus-percent", "#production-bonus-percent-input");
+  await expect(pill(page, "Production bonus settings")).toHaveAttribute("aria-selected", "true");
+  await page.locator("#production-bonus-percent-input").fill("9.5");
+  await page.getByRole("button", { name: "Save production bonus settings" }).click();
   await expect(page.getByRole("alertdialog")).toContainText("Save the new production bonus rules?");
   await page.getByTestId("confirm-settings-save").click();
-  await expect(page.getByText("Pay & Bonus settings saved").first()).toBeVisible();
-  const after = await settingsOf(page);
-  expect(after.prodBonusPercent).toBe(9.5);
+  await expect(page.getByText("Production bonus settings saved").first()).toBeVisible();
+  expect((await api(page, "GET", "/api/bonus-settings/production")).body?.settings.percent).toBe(9.5);
   // the staff bonus is a different setting: untouched
-  expect(after.bonusPercent).toBe(before.bonusPercent);
-  expect(after.bonusWageCeiling).toBe(before.bonusWageCeiling);
-  expect(after.bonusFyStartMonth).toBe(before.bonusFyStartMonth);
+  expect((await api(page, "GET", "/api/bonus-settings/staff")).body?.settings).toEqual(staffBefore);
+  // put the production rate back
+  const back = await api(page, "PUT", "/api/bonus-settings/production", { percent: prodBefore.percent });
+  expect(back.status, JSON.stringify(back.body)).toBe(200);
 });
 
 // ── Attendance, Production Shifts and Late Detection: the Staff | Production pills ──
@@ -284,7 +296,9 @@ test("Late Detection: Staff is today's two policies plus the permission pricing,
   await expect(page.locator("#weekly-late-allowance-input")).toBeVisible();
   await expect(page.locator("#late-free-allowance")).toHaveCount(0);
   await pill(page, "BiWeekly").click();
-  await expect(page.locator("#biweekly-late-allowance-input")).toBeVisible();
+  // BiWeekly / Monthly late rules are retired (the Weekly ones price every week): shown read-only, nothing to type
+  await expect(page.getByTestId("biweekly-late-retired")).toBeVisible();
+  await expect(page.locator("#biweekly-late-allowance-input")).toHaveCount(0);
   await expect(page.locator("#weekly-late-allowance-input")).toHaveCount(0);
 
   // a setting's own address opens its page and its cycle; a refresh keeps the page
@@ -361,7 +375,10 @@ test("saving a late rule from Late Detection and a period rule from Production P
   // 5. and the Production Payroll Overview reads both from the one server answer
   await openSettings(page, "/hr/settings?tab=production_payroll", '[data-testid="production-cycle-summary-weekly"]');
   await expect(page.getByTestId("production-cycle-summary-weekly")).toContainText("Wednesday → Tuesday"); // the summary reads "Week runs Wednesday → Tuesday"
-  await expect(page.getByTestId("production-cycle-summary-weekly")).toContainText("(shared)");
+  // the late line is the Weekly rules (they price every production worker's week since 2026-12-04), here the shared
+  // values again: Weekly's own 6 free days were handed back
+  await expect(page.getByTestId("production-cycle-summary-weekly")).toContainText("(Weekly rules)");
+  await expect(page.getByTestId("production-cycle-summary-weekly")).not.toContainText("6 free");
   await resetCycles(page);
 });
 
@@ -505,6 +522,7 @@ test("every moved setting keeps its id: the old Production Payroll addresses of 
     '[data-setting-id="prod-shifts-earned"]',
   );
   await expect(pill(page, "Overview")).toHaveAttribute("aria-selected", "true");
-  await openSettings(page, "/hr/settings?tab=production_payroll#monthly-first-period", "#monthly-first-period-input");
+  // the old first-period address now opens the Monthly first week (the week its windows are counted from)
+  await openSettings(page, "/hr/settings?tab=production_payroll#monthly-first-period", "#monthly-first-week-input");
   await expect(pill(page, "Monthly")).toHaveAttribute("aria-selected", "true");
 });

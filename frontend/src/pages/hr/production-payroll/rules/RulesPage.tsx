@@ -15,7 +15,8 @@ import type { ProductionSubPageProps } from "../pages/types";
 const KEY = "production_payroll.payroll.rules";
 
 /**
- * Rules (owner 2026-12-03): the rules this cycle's payroll is worked out with - the settings in force and the rules
+ * Rules (owner 2026-12-03; Weekly page only since 2026-12-04, the week's rules apply to every production worker): the
+ * rules the week's payroll is worked out with - the settings in force and the rules
  * assigned to each worker (the production rules view, unchanged) - with "Change in Settings" opening Settings ->
  * Production Payroll on this cycle, then the shared Automatic generation section (the same one as Staff Payroll's Rules,
  * read / write as it is: its Production cycles switch belongs to it), and how production payroll works.
@@ -38,10 +39,10 @@ export function RulesPage({ cycle, period, label }: ProductionSubPageProps) {
             <BookOpenCheck size={16} />
           </span>
           <div className="min-w-0">
-            <h3 className="text-sm font-bold text-slate-900">Rules of the {info.label} cycle</h3>
+            <h3 className="text-sm font-bold text-slate-900">Rules of production payroll</h3>
             <p className="mt-0.5 text-xs leading-snug text-slate-500">
-              What {label} is worked out with. The period, its week start and the late rules of the cycle are changed in
-              Settings; each rule below links to where it is changed.
+              What {label} is worked out with, for every production worker. The week, its start day and the late rules
+              are changed in Settings; each rule below links to where it is changed.
             </p>
           </div>
         </div>
@@ -66,20 +67,20 @@ export function RulesPage({ cycle, period, label }: ProductionSubPageProps) {
         bodyClassName="space-y-1.5 text-xs text-gray-600"
       >
         <p>
-          <strong>{info.label}:</strong> {info.calculation.toLowerCase()}, a {info.days}-day period. Pay = total shifts
+          <strong>{info.label}:</strong> {info.calculation.toLowerCase()}, a {info.days}-day week. Pay = total shifts
           earned × salary per shift, computed from the punch-time coverage of the shift segments set in Manage Shifts
           (Production).
         </p>
         <p>
-          <strong>Who is paid here</strong> is decided on{" "}
+          <strong>Each worker&apos;s pay category</strong> (Weekly, BiWeekly or Monthly) is set on{" "}
           <Link href="/hr/employees/productionEmployee" className="font-semibold text-amber-700 underline">
             Production Employees
           </Link>
-          ; the period of this cycle is in{" "}
+          ; the week and the first week of the BiWeekly and Monthly windows are in{" "}
           <Link href={settingsHref} className="font-semibold text-amber-700 underline">
             Settings → Production Payroll
           </Link>{" "}
-          and its late rules are in{" "}
+          and the late rules (one set for every production worker) are in{" "}
           <Link
             href="/hr/settings?tab=late_detection&view=production"
             className="font-semibold text-amber-700 underline"
@@ -89,17 +90,19 @@ export function RulesPage({ cycle, period, label }: ProductionSubPageProps) {
           .
         </p>
         <p>
-          <strong>A period is generated only once it has ended</strong> (from the day after its last day), so the night
+          <strong>A week is generated only once it has ended</strong> (from the day after its last day), so the night
           shifts of its last day are complete. Workers who joined during the period or moved here from another pay cycle
           wait in <strong>New Joiners</strong> until you add them; a day already paid on another cycle is never paid
           again. A held salary waits on <strong>Hold</strong> until Unhold.
         </p>
         <p>
-          <strong>Confirm</strong> marks every record of This Period Cleared and freezes the period (Undo confirm opens
-          it again, with a reason); <strong>Finalize</strong> (Payroll Done) locks it for good;{" "}
-          <strong>Mark as Paid</strong> records the day the wages were paid and makes the period&apos;s numbered payment
-          batch, with its own statements and bank file. After Finalize, anyone left out can only be paid through Missed
-          Payroll.
+          <strong>Weekly payroll is the only place payroll is generated.</strong> Each week is generated for every
+          production worker and each row is marked with the worker&apos;s pay category. <strong>Finalize</strong>{" "}
+          (Payroll Done) locks the week for every category (Unlock opens it again, with a reason, until it is paid);{" "}
+          <strong>Mark as Paid</strong> records the day the Weekly workers were paid and makes the week&apos;s numbered
+          payment batch, with its own bank file. BiWeekly workers are paid every 2 weeks and Monthly workers every 4
+          weeks, from their finalized weeks, on their own page. After Finalize, anyone left out can only be paid through
+          Missed Payroll.
         </p>
       </SectionCard>
     </div>

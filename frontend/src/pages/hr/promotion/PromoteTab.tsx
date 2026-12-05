@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { Link } from "wouter";
 import {
   ArrowRight,
   Award,
@@ -256,6 +257,16 @@ function PromoteForm({
       <CardContent className="space-y-4 p-4">
         <p className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-emerald-700">
           <TrendingUp size={13} /> Promote to
+        </p>
+        <p className="text-xs text-gray-600" data-testid="promotion-salary-note">
+          This changes the designation or department only. A promotion with a salary change is raised on{" "}
+          <Link
+            href={`/hr/increment/${employee.employmentType === "production" ? "production" : "staff"}?employee=${employee.id}`}
+            className="font-semibold text-blue-700 hover:underline"
+          >
+            Promotion &amp; Increment
+          </Link>
+          , where it is approved before it takes effect.
         </p>
 
         <div className="grid gap-3 sm:grid-cols-2">

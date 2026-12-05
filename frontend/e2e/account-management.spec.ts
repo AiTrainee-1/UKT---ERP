@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 import { loginAsHr } from "./helpers";
 
@@ -15,6 +16,17 @@ async function api(page: Page, method: string, url: string, data?: unknown) {
 
 type Account = { id: number; username: string; isActive: boolean; isSuperAdmin: boolean; roleId?: number | null };
 type RoleRow = { id: number; name: string; permissions: Record<string, string> };
+
+/** The permission keys "set every module" never raises: each is given only on its own row (`explicit` in the tree). */
+const OWN_ROW_ONLY: string[] = [];
+(function collect(node: unknown) {
+  if (Array.isArray(node)) node.forEach(collect);
+  else if (node && typeof node === "object") {
+    const n = node as { key?: string; explicit?: boolean };
+    if (n.explicit && n.key) OWN_ROW_ONLY.push(n.key);
+    Object.values(node).forEach(collect);
+  }
+})(JSON.parse(readFileSync(new URL("../src/lib/permission-tree.json", import.meta.url), "utf-8")).groups);
 
 const accounts = async (page: Page) => (await api(page, "GET", "/api/hr-users")).body as Account[];
 const roles = async (page: Page) => (await api(page, "GET", "/api/roles")).body as RoleRow[];
@@ -252,9 +264,11 @@ test("a role is built with search, set-every-module, copy-from and sub-module ex
   await expect(page.getByTestId("no-modules")).toBeVisible();
   await page.getByRole("button", { name: "Clear module search" }).click();
 
-  // every module at once
+  // every module at once, except the parts given only on their own row (the "see password" features are off unless set
+  // there, 2026-11-19): they stay hidden
   await page.getByTestId("set-all-view").click();
-  await expect(page.getByTestId("count-view")).toHaveText(String(total));
+  await expect(page.getByTestId("count-view")).toHaveText(String(total - OWN_ROW_ONLY.length));
+  await expect(page.getByTestId("count-hidden")).toHaveText(String(OWN_ROW_ONLY.length));
   await expect(page.getByTestId("count-edit")).toHaveText("0");
 
   // copy from another role replaces the list, and says it is not saved yet

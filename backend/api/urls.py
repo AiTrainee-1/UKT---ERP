@@ -206,7 +206,6 @@ from .growth_views import (
     employee_monthly_attendance, attendance_day_override, attendance_override_requests,
     promotions, promotion_detail,
     increment_summary, add_increment, increment_dashboard, increment_history,
-    bonus_calculate, bonus_generate, bonus_list, bonus_detail, bonus_export,
     idcard_data, verify_employee, email_idcard, idcard_whatsapp,
 )
 from .compensation_views import (
@@ -718,11 +717,8 @@ urlpatterns = [
     path("increments/dashboard", increment_dashboard),
     path("increments/history", increment_history),
     path("increments", add_increment),
-    path("bonus/calculate", bonus_calculate),
-    path("bonus/generate", bonus_generate),
-    path("bonus/export", bonus_export),
-    path("bonus", bonus_list),
-    path("bonus/<int:pk>", bonus_detail),
+    # ── Bonus Management: hub, Staff Bonus, Production Bonus and their settings (api/bonus/, 2026-12-04) ──
+    path("", include("api.urls_bonus")),
     path("compensation", compensation_list),
     path("compensation/ot", overtime_list),
     path("compensation/ot/announce", overtime_announce),
@@ -1163,6 +1159,8 @@ urlpatterns = [
     path("", include("api.urls_payroll_auto_generation")),
     # ── Production Payroll: the pay-cycle schedule, Reset, Remove generated payroll (production_schedule_views.py; 2026-12-03) ──
     path("", include("api.urls_production_schedule")),
+    # Production Payroll -> BiWeekly / Monthly consolidated windows (2026-12-04, production_consolidation.py)
+    path("", include("api.urls_production_consolidation")),
     # ── Employees -> Factory Employees (factory_employee_views.py; 2026-11-20) ──
     path("", include("api.urls_factory_employees")),
     # ── Employees -> Contractor Employees (contractors, contract workers, presence; api/contract_workforce/, 2026-12-01) ──
@@ -1185,4 +1183,6 @@ urlpatterns = [
     path("", include("api.urls_hod_monitor")),
     path("", include("api.forms_module.urls")),  # Forms: employee data collection & verification (2026-12-01)
     path("", include("api.urls_employee_profile")),  # Employee Profile sections + Documents (2026-12-01)
+    # ── Promotion & Increment: salary change requests, the Factory Manager, the approver's public link (2026-12-04) ──
+    path("", include("api.salary_revision.urls")),
 ]

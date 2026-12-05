@@ -1,22 +1,11 @@
-// Increment: the rules behind the page (filters, summary figures, who is due, the checks on the form), apart from the
-// screens so they can be tested on their own. Nothing here works out what an increment does to the salary on the
-// server: the one calculation the page shows, the preview, is `projectSalary` in ../career/common, which is that same
-// arithmetic.
+// Increment hub: the rules behind its History / Due / Insights tabs (filters, summary figures, who is due), apart from
+// the screens so they can be tested on their own. Salary changes themselves are requests raised on the Staff / Production
+// pages (./requests): nothing here changes a salary.
 
 import { matchesNamedOrgOption } from "@/lib/departments";
 import type { Employee } from "@/lib/api-client";
 import type { IncrementItem } from "@/lib/api-client/custom-hooks";
-import {
-  checkPercent,
-  compareNumber,
-  compareText,
-  distinct,
-  HIGH_INCREMENT_PERCENT,
-  matchesWords,
-  projectSalary,
-  sortBy,
-  type SortDir,
-} from "../career/common";
+import { compareNumber, compareText, distinct, matchesWords, sortBy, type SortDir } from "../career/common";
 import { inRange, monthKey, monthsBetween, parseYmd, periodRange, formatMonth, type Period } from "../career/dates";
 
 /** An increment as the history endpoint sends it: the employee's department, designation, branch and type come with it. */
@@ -332,62 +321,6 @@ export function filterDue(rows: DueRow[], f: DueFilters): DueRow[] {
     if (f.basis !== "all" && basis !== f.basis) return false;
     return matchesWords(f.query, fullName(e), e.employeeCode, e.designationTitle, e.departmentName);
   });
-}
-
-// ─── The form ───────────────────────────────────────────────────────────────────────────────────────────────────────
-
-/** An increment this soon after the last one is worth a second look. */
-export const RECENT_INCREMENT_MONTHS = 6;
-
-export type IncrementCheck = {
-  /** Why the form cannot be submitted yet. */
-  errors: string[];
-  /** Worth a second look; does not stop it. */
-  warnings: string[];
-  /** The salary after the increment, to the paisa, when the percentage is valid. */
-  projection: { newSalary: number; increase: number } | null;
-};
-
-export function checkIncrement(
-  input: { percent: string; effectiveDate: string; currentSalary: number; joinDate?: string | null },
-  today: string,
-  last?: LastIncrement | null,
-): IncrementCheck {
-  const errors: string[] = [];
-  const warnings: string[] = [];
-  const percent = checkPercent(input.percent);
-  if (!(input.currentSalary > 0)) {
-    errors.push("This employee has no base salary on record. Set the salary on the employee's profile first.");
-  } else if (!percent.ok) {
-    errors.push(percent.message);
-  }
-  if (!parseYmd(input.effectiveDate)) {
-    errors.push("Pick the effective date.");
-  } else {
-    if (input.joinDate && input.effectiveDate < input.joinDate.slice(0, 10)) {
-      warnings.push("The effective date is before their joining date.");
-    }
-    if (last && input.effectiveDate < last.date)
-      warnings.push("The effective date is earlier than their last increment.");
-    if (input.effectiveDate > today) {
-      warnings.push(
-        "This date is in the future, but the salary on their record still changes as soon as you apply it.",
-      );
-    }
-  }
-  if (percent.ok && percent.value >= HIGH_INCREMENT_PERCENT) {
-    warnings.push(`${percent.value}% is a large increase. Check the percentage before applying.`);
-  }
-  if (last) {
-    const ago = monthsBetween(last.date, today);
-    if (ago != null && ago >= 0 && ago < RECENT_INCREMENT_MONTHS) {
-      warnings.push(
-        `Their last increment (${last.percent}%) was only ${ago < 1 ? "this month" : `${ago} month${ago === 1 ? "" : "s"} ago`}.`,
-      );
-    }
-  }
-  const projection = input.currentSalary > 0 ? projectSalary(input.currentSalary, input.percent) : null;
-  return { errors, warnings, projection };
 }
 
 export type SalaryStep = {

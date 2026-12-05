@@ -1,6 +1,8 @@
 import { useMemo, useState } from "react";
 import { Hourglass, UserCog } from "lucide-react";
 import { Chip, EmptyNote, SectionCard, SkeletonRows } from "@/components/payroll/kit/parts";
+import { Table, TableBody, TableCell, TableHeader, TableRow } from "@/components/ui/table";
+import { FROM } from "@/pages/hr/settlement/table-kit";
 import { cn } from "@/lib/utils";
 import { DEFAULT_HOD_SORT, hodNeedsLook, hoursText, pct, sortHods, type HodSort, type HodSortKey } from "./logic";
 import { PersonAvatar, SortHeader } from "./parts";
@@ -73,12 +75,12 @@ export function HodView({ hods, loading }: { hods: HodRow[]; loading: boolean })
         <EmptyNote icon={UserCog} title="No Department Head has requests in this period" />
       ) : (
         <>
-          <div className="hidden overflow-x-auto rounded-xl border border-slate-100 md:block">
-            <table className="w-full min-w-[720px] text-sm" data-testid="hod-table">
+          <div className="hidden overflow-hidden rounded-xl border border-slate-100 md:block">
+            <Table data-testid="hod-table">
               <caption className="sr-only">Department Heads and their requests</caption>
-              <thead className="bg-slate-50/80">
-                <tr>
-                  <SortHeader label="Department Head" column="name" sort={sort} onSort={onSort} />
+              <TableHeader>
+                <TableRow className="hover:bg-transparent">
+                  <SortHeader label="Department Head" column="name" sort={sort} onSort={onSort} className="pl-4" />
                   <SortHeader label="Decided" column="decided" sort={sort} onSort={onSort} align="right" />
                   <SortHeader label="Rejected" column="rejectionRate" sort={sort} onSort={onSort} />
                   <SortHeader
@@ -87,32 +89,40 @@ export function HodView({ hods, loading }: { hods: HodRow[]; loading: boolean })
                     sort={sort}
                     onSort={onSort}
                     align="right"
+                    className={FROM.lg}
                   />
                   <SortHeader label="Waiting now" column="waitingNow" sort={sort} onSort={onSort} />
-                  <SortHeader label="Oldest" column="oldestWaitingHours" sort={sort} onSort={onSort} align="right" />
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
+                  <SortHeader
+                    label="Oldest"
+                    column="oldestWaitingHours"
+                    sort={sort}
+                    onSort={onSort}
+                    align="right"
+                    className="pr-4"
+                  />
+                </TableRow>
+              </TableHeader>
+              <TableBody>
                 {rows.map((h) => (
-                  <tr
+                  <TableRow
                     key={h.employeeId}
-                    className={cn("bg-white", hodNeedsLook(h) && "bg-amber-50/40")}
+                    className={cn(hodNeedsLook(h) && "bg-amber-50/40")}
                     data-testid={`hod-row-${h.employeeId}`}
                   >
-                    <td className="px-3 py-2.5">
-                      <div className="flex items-center gap-2.5">
+                    <TableCell className="pl-4">
+                      <div className="flex min-w-0 items-center gap-2.5">
                         <PersonAvatar name={h.name} size={32} />
                         <div className="min-w-0">
-                          <p className="truncate font-semibold text-slate-900">{h.name}</p>
-                          <p className="truncate text-[11px] text-slate-500">
+                          <p className="max-w-[14rem] truncate text-sm font-semibold text-slate-900">{h.name}</p>
+                          <p className="max-w-[14rem] truncate text-xs text-muted-foreground">
                             <span className="font-mono">{h.code}</span>
                             {h.department ? ` · ${h.department}` : ""}
                           </p>
                         </div>
                       </div>
-                    </td>
-                    <td className="px-3 py-2.5 text-right font-semibold tabular-nums">{h.decided}</td>
-                    <td className="px-3 py-2.5">
+                    </TableCell>
+                    <TableCell className="text-right font-semibold tabular-nums">{h.decided}</TableCell>
+                    <TableCell>
                       {h.decided > 0 ? (
                         <div className="space-y-0.5">
                           <RateBar rate={h.rejectionRate} />
@@ -123,20 +133,20 @@ export function HodView({ hods, loading }: { hods: HodRow[]; loading: boolean })
                       ) : (
                         <span className="text-xs text-slate-400">None decided</span>
                       )}
-                    </td>
-                    <td className="px-3 py-2.5 text-right tabular-nums text-slate-700">
+                    </TableCell>
+                    <TableCell className={cn(FROM.lg, "text-right tabular-nums text-slate-700")}>
                       {hoursText(h.avgResponseHours)}
-                    </td>
-                    <td className="px-3 py-2.5">
+                    </TableCell>
+                    <TableCell>
                       <Waiting h={h} />
-                    </td>
-                    <td className="px-3 py-2.5 text-right text-xs tabular-nums text-slate-600">
-                      {h.oldestWaitingHours ? hoursText(h.oldestWaitingHours) : "-"}
-                    </td>
-                  </tr>
+                    </TableCell>
+                    <TableCell className="pr-4 text-right text-xs tabular-nums text-slate-600">
+                      {h.oldestWaitingHours ? hoursText(h.oldestWaitingHours) : "—"}
+                    </TableCell>
+                  </TableRow>
                 ))}
-              </tbody>
-            </table>
+              </TableBody>
+            </Table>
           </div>
           <ul className="space-y-2 md:hidden" data-testid="hod-cards">
             {rows.map((h) => (

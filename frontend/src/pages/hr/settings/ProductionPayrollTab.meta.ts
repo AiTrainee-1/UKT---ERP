@@ -1,6 +1,6 @@
 import type { PayCycle } from "@/lib/api-client/custom-hooks";
 import type { SettingMeta } from "./kit/catalog";
-import { CYCLE_INFO, CYCLES } from "./production-payroll/cycles";
+import { CYCLE_INFO, CYCLES, isConsolidated } from "./production-payroll/cycles";
 
 /** The sub-tabs: the read-only Overview, one per pay cycle (its period rule), and Pay & Bonus. */
 export type ProductionPayrollSubTab = "overview" | PayCycle | "payBonus";
@@ -14,9 +14,15 @@ export const PRODUCTION_SECTIONS = {
   bonus: "Production statutory bonus",
 } as const;
 
-/** Each cycle's section heading ("Weekly pay period"). What a late day costs is on Late Detection -> Production. */
+/**
+ * Each cycle's section heading: "Weekly pay period"; "BiWeekly pay windows" / "Monthly pay windows" (2026-12-04: windows
+ * of 2 / 4 weeks of the Weekly payroll). What a late day costs is on Late Detection -> Production (the Weekly rules).
+ */
 export const CYCLE_SECTIONS: Record<PayCycle, { period: string }> = Object.fromEntries(
-  CYCLES.map((cycle) => [cycle, { period: `${CYCLE_INFO[cycle].label} pay period` }]),
+  CYCLES.map((cycle) => [
+    cycle,
+    { period: `${CYCLE_INFO[cycle].label} ${isConsolidated(cycle) ? "pay windows" : "pay period"}` },
+  ]),
 ) as Record<PayCycle, { period: string }>;
 
 const S = PRODUCTION_SECTIONS;
@@ -27,18 +33,42 @@ const CYCLE_WORDS: Record<PayCycle, string[]> = {
   monthly: ["monthly", "four weeks", "4 weeks", "28 days"],
 };
 
-/** The two setting blocks of one cycle's sub-tab: its period rule. */
+/**
+ * The two setting blocks of one cycle's sub-tab. Weekly: its period rule (week start, first period start). BiWeekly /
+ * Monthly (2026-12-04): the weeks they follow (the Weekly ones, read only) and their first week. The ids stay the same, so
+ * old links (#biweekly-first-period) still open the right block.
+ */
 function cycleBlocks(cycle: PayCycle): ProductionSettingMeta[] {
   const { label, weeks, days, every } = CYCLE_INFO[cycle];
   const length = weeks === 1 ? "one whole week" : `${weeks} whole weeks`;
   const words = CYCLE_WORDS[cycle];
+  if (isConsolidated(cycle)) {
+    return [
+      {
+        id: `${cycle}-week-start`,
+        subTab: cycle,
+        section: CYCLE_SECTIONS[cycle].period,
+        title: `Weeks (${label})`,
+        purpose: `${label} has no week start of its own: its windows are made of the Weekly weeks, so changing the Weekly week start moves them too. Payroll is generated only on the Weekly page, for every production worker.`,
+        keywords: [...words, "week start", "weekday", "weekly weeks", "window", "pay period"],
+      },
+      {
+        id: `${cycle}-first-period`,
+        subTab: cycle,
+        section: CYCLE_SECTIONS[cycle].period,
+        title: `First week (${label})`,
+        purpose: `The weekly period the ${label} windows are counted from: every window is ${weeks} consecutive weeks of the Weekly payroll, forwards and backwards from it. It must be the first day of a weekly period and after the last finalized ${label} window. Until one is saved it is derived from the old first period start.`,
+        keywords: [...words, "first week", "window", "anchor", "start date", "first period", "counted from"],
+      },
+    ];
+  }
   return [
     {
       id: `${cycle}-week-start`,
       subTab: cycle,
       section: CYCLE_SECTIONS[cycle].period,
       title: `Week starts on (${label})`,
-      purpose: `Which weekday each ${label} pay period starts on, any of the seven; the week ends the day before (Monday → Sunday, Wednesday → Tuesday). A ${label} period is ${length}, ${days} days, paid ${every}.`,
+      purpose: `Which weekday each ${label} pay period starts on, any of the seven; the week ends the day before (Monday → Sunday, Wednesday → Tuesday). A ${label} period is ${length}, ${days} days, paid ${every}. The BiWeekly and Monthly windows are made of these weeks.`,
       keywords: [
         ...words,
         "week start",
@@ -60,9 +90,7 @@ function cycleBlocks(cycle: PayCycle): ProductionSettingMeta[] {
       section: CYCLE_SECTIONS[cycle].period,
       title: `First period starts on (${label})`,
       purpose:
-        cycle === "weekly"
-          ? "Optional for Weekly: every week starts on the weekday above whatever date is here, so Weekly periods are the same with or without it. It is kept so the three cycles are set up the same way."
-          : `The date the ${label} periods are counted from, forwards and backwards: it decides which week a ${weeks}-week period begins on. Any date works, it is moved forward to the start weekday; a date inside a finalized period is refused. Without it, ${label} payroll cannot be generated.`,
+        "Optional for Weekly: every week starts on the weekday above whatever date is here, so Weekly periods are the same with or without it.",
       keywords: [...words, "anchor", "start date", "first period", "counted from"],
     },
   ];
@@ -94,7 +122,7 @@ const BLOCKS: ProductionSettingMeta[] = [
     section: S.shift,
     title: "PF and ESI on production payslips",
     purpose:
-      "Production PF and ESI are rules on the PF & ESI tab, Production page: a salary range, what it is measured on and a percentage. Only workers switched ON in Employees, Co Emp pay them. Here you only see how the pay cycle scales a month.",
+      "Production PF and ESI are rules on the PF & ESI tab, Production page: a salary range, what it is measured on and a percentage. Only workers switched ON in Employees, Co Emp pay them. Here you only see how a week's pay is scaled to a month, the same for every pay category.",
     keywords: ["pf", "esi", "provident fund", "production", "monthly estimate", "co emp", "rules", "pf & esi"],
   },
   {
@@ -120,28 +148,10 @@ const BLOCKS: ProductionSettingMeta[] = [
     id: "prod-bonus-percent",
     subTab: "payBonus",
     section: S.bonus,
-    title: "Production bonus rate",
+    title: "Production bonus settings moved",
     purpose:
-      "The share of an eligible production worker's bonus wage for the financial year that is paid as statutory bonus. The Payment of Bonus Act allows 8.33% to 20%. Staff have their own rate on Staff Payroll.",
-    keywords: ["bonus percent", "8.33", "payment of bonus act", "statutory", "production", "worker"],
-  },
-  {
-    id: "prod-bonus-wage-ceiling",
-    subTab: "payBonus",
-    section: S.bonus,
-    title: "Production bonus wage ceiling",
-    purpose:
-      "The most of one payslip's pay that counts towards a worker's bonus wage: a payslip above it counts as this amount (a production payslip's Basic is its whole period pay). Staff have their own ceiling.",
-    keywords: ["7000", "wage ceiling", "bonus", "cap", "production", "per payslip"],
-  },
-  {
-    id: "prod-bonus-eligibility-ceiling",
-    subTab: "payBonus",
-    section: S.bonus,
-    title: "Production bonus eligibility limit",
-    purpose:
-      "Who gets a bonus at all: a production worker whose latest payslip in the year is above this amount gets none. Staff have their own limit.",
-    keywords: ["eligibility ceiling", "21000", "bonus", "eligible", "production"],
+      "The production statutory bonus has its own settings now, apart from staff: Settings, Bonus, Production bonus settings (rate, wage ceiling, eligibility limit, minimum days, wage base, leavers, financial year and rounding).",
+    keywords: ["bonus", "production bonus", "moved", "where"],
   },
 ];
 

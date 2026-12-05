@@ -12,7 +12,9 @@ const hrApp: Loader = () => import("@/components/md/MdHrApp");
 // The MD's copies of the HR pages (and its own Dashboard) run inside MdHrApp: its chunk and the page's.
 const EMBEDDED: [prefix: string, load: Loader][] = [
   ["/md/dashboard", () => import("@/pages/md/home")],
-  ["/md/analytics", () => import("@/pages/hr/Analytics")],
+  // Analytics: a page per type since 2026-12-04; the bare address redirects (Staff first), so its link brings both in
+  ["/md/analytics/production", () => import("@/pages/hr/analytics/ProductionAnalytics")],
+  ["/md/analytics", () => Promise.all([import("@/pages/hr/Analytics"), import("@/pages/hr/analytics/StaffAnalytics")])],
   ["/md/employees", () => import("@/pages/hr/Employees")],
   ["/md/branches", () => import("@/pages/hr/Branches")],
   ["/md/attendance/search", () => import("@/pages/hr/AttendancePunchSearch")],

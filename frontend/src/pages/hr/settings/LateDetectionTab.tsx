@@ -478,13 +478,13 @@ export default function LateDetectionTab({ readOnly = false }: { readOnly?: bool
         testId="confirm-production-late"
         onConfirm={() => void saveProduction()}
         consequences={[
-          "Production payslips generated from now on use it, on the cycles it changes, backfilled past periods included. Payslips already generated keep their late deduction until their period is generated again.",
+          "Production payslips generated on the Weekly page from now on use it, for every production worker whatever their pay category (BiWeekly and Monthly only add up those weeks), backfilled past weeks included. Payslips already generated keep their late deduction until their week is generated again.",
           ...(productionShared.length > 0
             ? [
-                `${productionShared.join(", ")} ${productionShared.length === 1 ? "stops" : "stop"} following the shared production values and ${productionShared.length === 1 ? "keeps" : "keep"} these as ${productionShared.length === 1 ? "its" : "their"} own; the other cycles are not affected.`,
+                `${productionShared.join(", ")} ${productionShared.length === 1 ? "stops" : "stop"} following the shared production values and ${productionShared.length === 1 ? "keeps" : "keep"} these as ${productionShared.length === 1 ? "its" : "their"} own.`,
               ]
             : []),
-          "The pay period rules of the cycles (week start, first period start) are not changed by this save.",
+          "The pay period rules of the cycles (the Weekly week start, the BiWeekly and Monthly first weeks) are not changed by this save.",
           ...(companyWideEditable
             ? []
             : ["You are signed in for a branch: this applies to your branch's employees only."]),

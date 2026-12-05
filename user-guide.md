@@ -210,6 +210,37 @@ The HR portal has a **sidebar** on the left with sections for each module. On mo
 
 **When to use it:** Start here every day to check the overall pulse of the organization and spot urgent items.
 
+#### Analytics: Staff Analytics and Production Analytics (month by month, 4 Dec 2026)
+
+**Where:** the sidebar, right under Dashboard: **Analytics → Staff Analytics** (`/hr/analytics/staff`) and **Analytics →
+Production Analytics** (`/hr/analytics/production`). Each is a page of its own with only its own checks (Staff: leave,
+late, missing punches, On-Duty, permissions, attendance edits and the Department Heads; Production: days off, late,
+night work, continuous leave, late details), its own filters and its own Excel / PDF export. Opening plain
+`/hr/analytics`, or an old link with `?tab=production`, lands on the right page.
+
+**Pick the month first.** The month sits at the top right: `‹ November 2026 ›`. The arrows step a month; tapping the
+month's name opens the year with its twelve months, and under each month the number of employees who have records in
+it (`none` when nobody has). A month after this one cannot be picked. The month is always in the address
+(`?month=2026-11`), so a reload or a link you send opens the same month.
+
+**Only employees with records in that month are shown.** "Records" means attendance that month: a day they worked
+(punches, half a shift, production shifts) or a day of approved leave. Someone who joined after the month, left before
+it, is inactive and had nothing then, or simply has no data that month does not appear anywhere on the page: not in the
+figures, the lists, the employee picker or the exports. Someone who joined in the middle of the month and worked is
+shown, and the days before they joined are never counted as days off. Someone who has left since is still shown for the
+months they worked. (A person with no punches and no leave for the whole month is not listed for that month; the
+Employees → Investigation page is where long absences are followed.)
+
+**Narrow it further:** the "Days of the month" select (Whole month, one Monday-Sunday week of it, or a Custom range with
+From / To), the department, one employee (only those with records are offered) and the search. **Clear** puts the
+filters back and keeps the month. The figures at the top, the "Employees needing attention" list (its level select:
+Needing attention, High, Attention, Watch, Everyone with an issue), the category cards and the drill-downs all follow
+the same month and filters.
+
+**Who can open them:** Account Management → a role's **Analytics** with its two pages, **Staff Analytics** and
+**Production Analytics**. A role that never set them follows Analytics, which follows Attendance, so nobody lost or
+gained access; hiding one page also stops the server from answering for that type.
+
 ---
 
 ### 4.2 Employees
@@ -244,7 +275,7 @@ For a salaried employee (Salary Type **Monthly** or **Weekly**) the salary is al
 - **You can change any amount.** For example, put most of the first portion into Basic. The two portions show a live total with a green tick when correct or how much is over / short in red.
 - **The 50% + 50% rule is mandatory.** Save is blocked until each portion is exactly half of the salary (so the two halves add up to the salary). **Reset to automatic split** puts the equal split back.
 - **Older employees** with no split on record get a suggested split on their Edit page; saving records it. Employees paid **per shift** (Production) have no monthly amount, so no split.
-- **When the salary changes** (Edit Employee, an Increment, or a bulk update) the split is re-worked to the new salary, keeping the way each half was shared.
+- **When the salary changes** (only through an approved Promotion & Increment request since 4 Dec 2026, see 4.16) the split is re-worked to the new salary, keeping the way each half was shared, unless the request gives its own split.
 - **Bulk upload:** the last eight template columns (Basic … CA) hold the split. Leave them blank and it is done for you; if you fill them, blanks count as 0 and each half must be exactly 50%. A template downloaded before these columns existed still uploads. So does one downloaded before two column names were corrected (RHA is now **HRA**, Retention Allowance is now **Retaining Allowance**): the old headers are read as the new ones.
 - **Nothing else changes.** The split is a record of how the salary is made up; payroll, attendance and salary slips still calculate from the Salary Amount exactly as before.
 
@@ -1052,19 +1083,29 @@ Each segment is worth a specific pay proportion. If a production worker only att
 
 > From the start date of the production shift rules (Settings → Production Shifts) a production day earns the shifts of the rules' own table (up to 3.00 a day with the default table) instead of these segments; earlier days keep the segments.
 
-#### Pay Cycles: Weekly, BiWeekly, Monthly
+#### Pay Cycles: Weekly, BiWeekly, Monthly (Weekly payroll is the only place payroll is made, from 4 Dec 2026)
 
-Production payroll is not paid by calendar month. Every production employee is paid on **one of three pay cycles**, and each cycle has its own page under **Production Payroll** in the sidebar:
+Production payroll is not paid by calendar month. Every production employee has **one pay category**: Weekly, BiWeekly or Monthly. Each category has its own page under **Production Payroll** in the sidebar, but **payroll is generated only on the Weekly page**, every week, for **every** production worker whatever their category:
 
-| Page | Period | Calculation |
-|------|--------|-------------|
-| **Weekly** | 7 days | one-week calculation |
-| **BiWeekly** | 14 days | two-week calculation |
-| **Monthly** | 28 days (four weeks) | four-week calculation |
+| Page | What you do there | Who it pays |
+|------|-------------------|-------------|
+| **Weekly** | **Generate**, **Finalize** and **Mark as Paid**, one week at a time | the Weekly workers |
+| **BiWeekly** | **Finalize** and **Mark as Paid** only, one window of **2 weeks** at a time | the BiWeekly workers |
+| **Monthly** | **Finalize** and **Mark as Paid** only, one window of **4 weeks** at a time | the Monthly workers |
 
-**Who is paid on which page** is decided on **Employees → Production Employees** (see below): an employee is paid only on the page of the cycle they are assigned to, and an employee who is not assigned yet is in no payroll at all.
+- **The Weekly page is the source of truth.** Each week's payroll row of a worker is marked with their pay category. The BiWeekly and Monthly pages never work pay out themselves: they add up the finalized weeks of their own workers.
+- **Each page pays only its own workers.** Mark as Paid on the Weekly page pays the Weekly workers of that week; the BiWeekly and Monthly workers of the same week are paid later, with their window, on their own page. A week is never paid twice: once a page has paid a worker's week, no other page can.
+- **A window can be finalized only when every week in it is finalized on the Weekly page.** Finalize first on the Weekly page, week by week, then finalize the window.
+- **There is no Confirm step any more.** The steps are Generate → Finalize (Payroll Done) → Mark as Paid.
+- **The same late rules for everyone.** Every production worker's late days are priced with the Weekly late rules (Settings → Production Payroll → Weekly). The separate BiWeekly and Monthly late settings are no longer used.
 
-**The production Bonus has its own settings.** Staff and production employees no longer share one bonus rate: **Settings → Staff Payroll → Bonus** holds the *staff* bonus rate, wage ceiling and eligibility limit, and **Settings → Production Payroll → Pay & Bonus** holds the *production* ones. Each employee is calculated with the settings of their own kind (the bonus preview, the generated register and the reports all agree), and a unit can have its own production values like it can for staff. The financial-year start month is one value for staff and production (**Staff Payroll → Payroll Rules**). Set it from the company (administrator) login: the bonus calculation reads the value of the employee's own unit, while the reports and the MD portal read the company's, so a different value saved from a unit's login would make the same financial year mean different months in different places. When this was introduced the production values were set equal to what production was already paid under, so **no bonus changed** until you edit a production value.
+**Who is paid on which page** is decided on **Employees → Production Employees** (see below). A worker with **no pay category** is still generated on the Weekly page, but no page pays them, and a week that has them in it **cannot be finalized** until they get a category (or are held).
+
+**Bonus management (from 4 Dec 2026): staff and production apart.** **Bonus Management** (sidebar, HR Operations) has three pages. **Overview** (`/hr/bonus`) shows a card for Staff and one for Production: the current and the two previous financial years (Not generated / In progress / All approved / All paid, how many employees, the total), the current year's live preview while it has no register, the rules the category follows, and links to its page and its settings. **Staff Bonus** (`/hr/bonus/staff`) and **Production Bonus** (`/hr/bonus/production`) each have their own financial-year picker, search, department and status filters, **Generate** (asks first; a row already **Paid** is never changed by Generate again), **Export** (Excel of that category only) and, on every row, **Approve**, **Mark as paid** or one step back (each change asks for an optional note and is kept in the row's **Status history**: who, when, from and to). Old links to `/hr/bonus?category=staff` or `?category=production` open the category's page.
+
+The rules are on **Settings → Bonus**, two pages: **Staff bonus settings** and **Production bonus settings**. Each page has its own rate and the band the rate must stay in (8.33% to 20% by the Act; widen it only on purpose), wage ceiling (per payslip), eligibility limit, **minimum days worked** (30; shown on every row, and it leaves people out only when **Leave out employees below the minimum** is switched on, which is off at first), **bonus wage base** (staff: Basic, or gross earned; production: the whole period pay, or the Basic share of the worker's rate split), **include employees who left during the year** (off at first), the **financial year start month** and **rounding** (to the paisa at first; or to the nearest rupee, or up). Saving one category never changes the other, every save asks first with the changes listed, and the Activity Log keeps the old and new values. A unit's login saves values for its own unit only. When this was introduced both categories started from the values in use that day, so **no bonus changed**. Staff Payroll → Bonus and Production Payroll → Pay & Bonus now only point here; the company financial year on Staff Payroll → Payroll Rules is still used by the reports and the MD portal.
+
+*Before 4 Dec 2026:* **The production Bonus has its own settings.** Staff and production employees no longer share one bonus rate: **Settings → Staff Payroll → Bonus** holds the *staff* bonus rate, wage ceiling and eligibility limit, and **Settings → Production Payroll → Pay & Bonus** holds the *production* ones. Each employee is calculated with the settings of their own kind (the bonus preview, the generated register and the reports all agree), and a unit can have its own production values like it can for staff. The financial-year start month is one value for staff and production (**Staff Payroll → Payroll Rules**). Set it from the company (administrator) login: the bonus calculation reads the value of the employee's own unit, while the reports and the MD portal read the company's, so a different value saved from a unit's login would make the same financial year mean different months in different places. When this was introduced the production values were set equal to what production was already paid under, so **no bonus changed** until you edit a production value.
 
 **The production ceilings apply to each payslip, not to a month.** A production payslip holds the pay of one pay period (a week, two weeks or four weeks), so the bonus works like this: for every payslip of the financial year it takes the payslip's pay or the wage ceiling, whichever is lower, adds them up, and takes the bonus rate of that sum; the worker is eligible when the latest payslip of the year is at or below the eligibility limit. A year holds 52 Weekly payslips, 26 BiWeekly payslips or 13 Monthly payslips (a production month is four weeks), so one ceiling means very different things on the three cycles: choose the ceiling and the limit for the cycle the worker is paid on. Example with production rate 12%, wage ceiling 5,000 and eligibility limit 15,000:
 
@@ -1074,15 +1115,17 @@ Production payroll is not paid by calendar month. Every production employee is p
 
 The same yearly pay of about 130,000 earns 15,600 on the Weekly and BiWeekly cycles and 7,800 on the Monthly cycle. The Bonus screen says **Applied per payslip** for this reason.
 
-**Where the periods come from:** **Settings → Production Payroll → Weekly / BiWeekly / Monthly** — the weekday a week starts on (any of the seven: a Monday week runs Monday to Sunday, a Wednesday week Wednesday to Tuesday, a Sunday week Sunday to Saturday) and the date the first period starts. Weekly needs no date; BiWeekly and Monthly do (it decides how the weeks pair up), and their page says so until it is set. The same tabs hold each cycle's free late days and late-deduction slabs.
+**Where the weeks and windows come from:** **Settings → Production Payroll → Weekly** sets the weekday a week starts on (any of the seven: a Monday week runs Monday to Sunday, a Wednesday week Wednesday to Tuesday, a Sunday week Sunday to Saturday), and the late days and late-deduction slabs every production worker is priced with. **Settings → Production Payroll → BiWeekly / Monthly** each set a **first week**: the week the first window starts with. From it the windows are counted in blocks of 2 weeks (BiWeekly) or 4 weeks (Monthly). The settings page shows the windows around today, and a first week you type is previewed before you save it. A first week must start after the last finalized window, so a finalized window never moves. Until a first week is set, the BiWeekly or Monthly page says so and links to the setting. Only the company (administrator) login can change it.
 
 #### Production Employees (Employees → Production Employees)
 
-Lists **only production employees**. Tabs: **All**, **Unassigned**, **Weekly**, **BiWeekly**, **Monthly** (each with its count). Pick employees (the box in the header selects everyone in the current list) and press **Assign to Weekly / BiWeekly / Monthly**, or use the **Assign** menu on one row. **Remove from cycle** takes someone off their cycle. Moving someone from one cycle to another asks first (and so does putting an unassigned employee who was paid before on a cycle). Payroll already generated keeps the cycle it was generated on; new production employees start **Unassigned**. A production employee with no **Salary per shift** is flagged: payroll skips them until it is set.
+Lists **only production employees**. Tabs: **All**, **Unassigned**, **Weekly**, **BiWeekly**, **Monthly** (each with its count). Pick employees (the box in the header selects everyone in the current list) and press **Assign to Weekly / BiWeekly / Monthly**, or use the **Assign** menu on one row. **Remove from cycle** takes someone off their cycle. Moving someone from one cycle to another asks first (and so does putting an unassigned employee who was paid before on a cycle). Payroll already generated keeps the cycle it was generated on; new production employees start **Unassigned**. From 4 Dec 2026 a worker's category decides **which page pays** their weeks: a week not finalized yet takes the new category when it is generated again on the Weekly page, and a finalized week keeps the category it was finalized with. An Unassigned worker is generated on the Weekly page but paid by nobody, and stops the week from being finalized, so give every worker a category. A production employee with no **Salary per shift** is flagged: payroll skips them until it is set.
 
 #### Moving an employee to another cycle: no day is ever paid twice
 
 When an employee moves between Weekly, BiWeekly and Monthly (any of the six ways), the system remembers which days their payroll has already paid and never pays those days again; it also never loses a day.
+
+> From 4 Dec 2026 every week is generated on the Weekly page, so a move only changes which page pays the worker's next weeks (see *Pay Cycles* above). The rules below still protect the days that BiWeekly or Monthly payroll paid before that date: such a week shows as *already paid* for the worker and is not paid again.
 
 - **The warning before the move.** The confirmation lists, for every selected employee who already has payroll, a sentence with the real cycles and dates, for example: *"This employee was previously assigned to Weekly Payroll, and payroll has already been generated for the previous period (2 Nov – 8 Nov 2026). If you change the payroll category to Monthly, the system will calculate salary only for the remaining unpaid days (9 Nov – 29 Nov 2026). Previously generated salary will not be calculated or paid again."* Employees who have never been paid get no warning. If the new cycle has no first period start yet (BiWeekly / Monthly), the warning says so.
 - **Part of a period.** On the new cycle, the first payroll pays only the days nobody paid yet. The Employees tab of the cycle page says it plainly on the employee's row, e.g. *"Pays 9–29 Nov only · 2–8 Nov already paid on Weekly"*, and so do the Generate Payroll dialog and the payroll's Details page. Days already paid on a Staff Payroll month count too.
@@ -1095,20 +1138,47 @@ When an employee moves between Weekly, BiWeekly and Monthly (any of the six ways
 
 Multiple **named shifts** can be set up (e.g., Day Shift, Night Shift) with their own in/out times. Each production employee is assigned to a shift, and their attendance is evaluated against that shift's windows.
 
-#### Generating Production Payroll
+#### Generating Production Payroll (Weekly page only)
 
-On the page of a cycle (Weekly, BiWeekly or Monthly):
 1. Sync attendance.
-2. Pick the **pay period** (the next one due is selected; an older one can be opened by typing a date inside it). A period can be generated once it has ended.
-3. **Payroll** tab → **Generate Payroll** pays everyone assigned to the cycle who has no payroll for the period yet. **Skipped Employees** shows who would be skipped and why (no salary per shift, or every day of the period is already paid on another payslip), without writing anything.
-4. **Employees** tab → generate **one employee** (or a few selected ones) on their own; a payslip can be **generated again** after correcting attendance (this replaces the payslip: bonus / deduction adjustments on it are lost). A payslip marked **Cleared stays Cleared** when it is generated again, as on Staff Payroll: only its figures are worked out again.
-5. Review each payslip's breakdown, **Mark as Cleared**, then use the **Salary** and **Payslip** tabs (all limited to this cycle).
+2. Open **Production Payroll → Weekly** and pick the **week** (the next one due is selected; an older one can be opened by typing a date inside it). A week can be generated once it has ended.
+3. **Payroll** tab → **Generate Payroll** works out the week for **every production worker** who has no payroll for it yet, whatever their pay category. The dialog says how many there are of each category (for example *40 Weekly · 12 BiWeekly · 8 Monthly · 2 with no pay category*). **Skipped** shows who would be skipped and why (no salary per shift, or every day of the week is already paid on another payslip), without writing anything.
+4. **Employees** tab → generate **one worker** (or a few selected ones) on their own; a payslip can be **generated again** after correcting attendance (this replaces the payslip: bonus / deduction adjustments on it are lost). A payslip marked **Cleared stays Cleared** when it is generated again: only its figures are worked out again. Each row shows the worker's pay category.
+5. Check the week, then **Finalize** (Payroll Done). This locks the week for **every** category: nothing in it can be generated, recomputed, adjusted, cleared or held again. **Unlock** (with a reason) opens it again while nothing in it is paid and its BiWeekly / Monthly window is not finalized.
+6. **Mark as Paid** on the Weekly page pays the **Weekly** workers of the week and makes one numbered payment batch with its bank file. The BiWeekly and Monthly workers of the week are paid with their window on their own page.
 
-Generating is safe to repeat: employees who already have payroll for the period are left as they are (pending or Cleared) unless you press Generate again for them, and no working day is ever paid twice (see *Moving an employee to another cycle* above).
+Generating is safe to repeat: workers who already have payroll for the week are left as they are (pending or Cleared) unless you press Generate again for them, and no working day is ever paid twice.
 
-#### What Each Cycle Page Shows
+The BiWeekly and Monthly pages have **no Generate button**. If a window is waiting for a week, its page names the week and links to it on the Weekly page.
 
-Each cycle page (Weekly, BiWeekly, Monthly) is built like the Staff Payroll page, for **one pay period** at a time (chosen in the Pay period box, or by typing a date inside it). The tab, the period, the view and the filters are kept in the page's address, so a reload and Back from a Details page return to the same screen.
+#### The Weekly page (from 4 Dec 2026)
+
+- **This Period** shows the week's steps (Generated → Finalized → Paid) with one button for the next step, and four tiles: how many **Weekly**, **BiWeekly**, **Monthly** and **no pay category** workers the week has, their net, and which page pays them. Click a tile to list only that category. Every payroll row says which page pays it (for example *BiWeekly worker · Paid on the BiWeekly page*).
+- **A red warning lists the workers with no pay category.** While any are in the week, **Finalize** is off and says why. The warning links to Production Employees: give them a category and press Generate Payroll again, or hold them from their row.
+- **Mark as Paid, the payment batch, the bank file and the Salary Statement on this page cover the Weekly workers only.** The page says so above the list.
+- Sub-pages under Payroll: **This Period**, **Hold**, **New Joiners**, **Skipped**, **Not Included**, **Moved out** and **Rules**, as before.
+
+#### The BiWeekly and Monthly pages (from 4 Dec 2026)
+
+Nothing is generated here. One row of sub-tabs:
+
+- **This Window.** Pick a window (2 weeks for BiWeekly, 4 weeks for Monthly; the window due next opens first, and the arrows move one window back or forward). The page lists the window's **weeks** with where each stands on the Weekly page (*Finalized*, *Generated*, *Not generated yet*), each with a link to that week on the Weekly page. Then come the steps **Weeks finalized → Finalized → Paid** with one button:
+  - **Finalize** is on only when every week of the window is finalized on the Weekly page. Otherwise it is off and names the weeks it is waiting for. If the server still refuses (a week was unlocked meanwhile), the dialog lists those weeks with links.
+  - **Unlock** (with a reason) opens a finalized window again while nothing in it is paid.
+  - **Mark as Paid** asks for the day the wages were paid (not in the future, not before the window ends), marks every worker of the window Paid and makes **one numbered payment batch**. Its bank file pays each worker **one line: the sum of their weeks**. Held workers are not paid.
+  - Tiles show the window's **Workers**, **To be paid**, **Paid**, **On hold** and **With a week missing**; click one to filter the list.
+  - **The list has one row per worker** with their weeks added up (weeks in the payroll, shifts and days, gross, deductions, net, payment). **Show the weeks** opens each week's own figures with a link to its payroll details, and the window total. Tick workers to **Hold** (until Unhold, with an optional reason) or **Unhold** them; this is possible only while the window is not finalized.
+  - **Payment batches** appear once the window is paid, each with its bank file and download history.
+  - **Export** gives the window's **Salary Statement** (PDF, or Excel with a *Weekly details* sheet) and the list as Excel / CSV.
+- **Hold.** The held workers of the window, with **Unhold**.
+- **Moved out.** Workers who moved to another pay category and what this page paid them.
+- **History.** The old BiWeekly / Monthly pay periods from before 4 Dec 2026, **read only**, with their payment batches and bank files. An old period that was finalized but not paid can still be marked paid.
+
+The old Employees, Excess, Payslip, New Joiners, Skipped, Not Included and Rules tabs are not on these pages: all of that is done per week on the Weekly page.
+
+#### What the Weekly page's tabs show
+
+The Weekly page is built like the Staff Payroll page, for **one week** at a time (chosen in the Pay period box, or by typing a date inside it). The tab, the week, the view and the filters are kept in the page's address, so a reload and Back from a Details page return to the same screen.
 - **Payroll tab:** the same dashboard and the same four views as Staff Payroll: **Records**, **Issues** (every detection of the period with the day it was detected: absent days, late arrivals, missing punches, half shifts, **No attendance** for a worker with no shift at all in the period, late deductions, advance recovery, missing bank / PF / ESI details), **Skipped** (the employees on the cycle who cannot be paid: no salary per shift, or dates that overlap payroll already paid, with the reason) and **Rules** (the cycle's period and late rules from Settings → Production Payroll, and the rules each worker is paid under). Since 6 Nov 2026 the tab works like Staff Payroll's, on all three cycle pages alike: **Records** is a **table** by default (**Cards** is one click away and the choice is kept in the address), listed **one department at a time** with a strip of department tabs above the list (each tab shows how many employees it has; the line under it the department's net payable; the first department by name opens, the filter bar has no department box any more). The filters, the counts at the top, the dashboard, the exports and the bank file still cover every department. **Export** gives the **Production Salary Statement** as **Excel** or **PDF** (the old *Payroll register* Excel / CSV are gone): the printed statement of the cycle and pay period on the page, the same file as **Reports → HR Reports → Production Salary Statement**, in the same printed format as Staff's Salary Payroll Statement (see 4.5): unit by unit (Head Office first, units by name, no unit last; a unit login gets its own unit only), every unit on a new PDF page with *(contd.)* bands, same-name departments under one heading, a Sub total per department with one blank row before the next, each unit's own totals block (Total Employees and every money column) and Final Summary, the grand TOTAL, the company **Final Summary** (Total Employees, Gross Earned, **Detection Amount** = the late deduction, Total Deduction, Net Pay), the signature block (Prepared By, Checked By, HRM, Auditor, MD) and the **PF, ESI & TDS details** last. Its columns are SNO, ID NO, Name, Designation, **Rate / Shift**, **Days Paid** (the days this payslip pays: the whole period; after a move to another cycle only the days no other payroll paid, plus any catch-up days - Remarks then says *PART PERIOD 4 OF 7 DAYS* or *9 DAYS INCL. CATCH-UP*), **Days Worked**, **Absent**, **Shifts**, **Gross Earned** (shifts × rate, plus any bonus), **PF**, **ESI**, **TDS**, **Advance** (advance and term-loan repayments recovered from this period), **Others** (the late deduction), **Total Deduction**, **NET**, Remarks and Unit. As on the staff statement, **ESI** and **NET** are rounded **up** to the next rupee (Total Deduction adds the rounded ESI), only **active** employees are listed, and it follows the Cleared / Pending filter. The figures are the Salary tab's own (one builder). It needs access to the Reports page as well as Production Payroll. **Export bank file** gives the bank sheet (with the **Employee Code** column after Beneficiary Code) for every payslip the filters leave, all departments.
 - **Employees tab:** the cycle's roster for the period, each worker marked Not generated / Generated - pending / Paid / Cannot be generated, with their rules and issues, **Generate** for one worker (or **Generate again** for a generated payslip, pending or Cleared) and **Details** for a generated one. A worker who changed cycle shows which days are paid (*"Pays 9–29 Nov only · 2–8 Nov already paid on Weekly"*, *"+ catch-up 2–15 Nov from Monthly"*).
 - **Salary tab: the Production Salary Statement** for the period, grouped by department, with the columns SNO, ID NO, Name, Designation, Rate / shift, Days paid, Days worked, Absent, Late, Shifts, E salary, Advance, ESI / EF, PF, TDS, Others, Total Deduction, NET and Remarks (Scroll / Pages views, Excel / PDF / Print, adjust and Pay on each row). *E salary* is shifts earned × rate per shift plus HR bonus.
@@ -1696,9 +1766,19 @@ You can **add**, **edit** and **delete** rules. The **first rule that fits** an 
 
 | Setting | What it controls |
 |---------|-----------------|
-| Weekly / BiWeekly / Monthly (4 weeks) | Per pay cycle: the day a week starts, the date the first period starts, the free late days and the late-deduction slabs |
+| Weekly | The day a week starts, and the free late days and late-deduction slabs used for **every** production worker (from 4 Dec 2026) |
+| BiWeekly / Monthly (4 weeks) | The **first week** the windows are counted from (2 weeks for BiWeekly, 4 for Monthly), with a preview of the windows; their own late settings are no longer used |
 | Late Detection | The switch for production late deductions and what counts as late (Strict / Simple) |
 | Attendance & Shift | Read-only overview of how a production payslip is worked out; shift windows live in Manage Shifts |
+
+---
+
+#### Bonus (from 4 Dec 2026)
+
+| Setting | What it controls |
+|---------|-----------------|
+| Staff bonus settings | The staff statutory bonus: rate and allowed band, wage ceiling, eligibility limit, minimum days (and whether it is enforced), wage base (Basic or gross), leavers, financial year start month, rounding |
+| Production bonus settings | The same rules for production workers, kept apart (wage base: whole period pay or the Basic share of the rate split) |
 
 ---
 
@@ -2107,6 +2187,34 @@ Every scan is recorded, refused ones too, except a repeat tea-break scan inside 
 - The desk only ever sees **its own branch's** visitors.
 
 **Signing out, and when HR changes something:** exactly as the gate monitor: **Sign out** signs out only this screen and returns to `/reception-login`; a password reset, a new username or **Sign out everywhere** brings the screen back to the sign-in page ("This desk was signed out..."), and switching the desk off says so.
+
+### 4.16 Promotion & Increment (salary changes)
+
+From 4 Dec 2026 an employee's salary is **fixed when they are created**. After that it can only change through an approved
+request on **HR -> Promotion & Increment** (Staff or Production). Edit Employee, the Employee Profile, Bulk Upload and
+Factory Employees show the salary read-only and refuse a change; an empty salary can still be filled in once. The
+**Salary Type** (Monthly / Weekly) is fixed the same way when the employee is created: Edit Employee and the Employee
+Profile show it read-only, and Bulk Upload refuses a row that changes it. Production pay follows approved rate changes:
+each week is paid at the rate in force for that week (a change dated inside a week pays the whole week).
+
+1. **Raise a request**: pick the employee, choose **Increment** (a raise), **Promotion** (a new designation or department
+   with a new salary) or **Salary correction** (fix a wrong figure or split), enter the new salary (staff: monthly, with its
+   50% + 50% split; production: the rate per shift, with Basic and optional other parts adding up to the rate), the
+   effective date and the reason. Save it as a draft or send it at once. One request per employee can be open at a time.
+2. **Who approves**: a staff employee's **Department Head**; a production worker's **Factory Manager** (set in User
+   Management -> Approval Workflow Control -> Factory Manager). If there is none, the request cannot be sent: assign one
+   first.
+3. **The approver gets a secure link** by email and WhatsApp. It opens a page with the employee, the current and new
+   salary, the effective period and the reason, with **Approve** and **Reject** (a reject needs a reason). The link works
+   once and for 7 days; HR can **Resend** it (the old link stops working) or **Cancel** the request. HR sees who approved
+   and when.
+4. **When it takes effect**: from the payroll period that holds the effective date: staff from that whole **month**,
+   production from that whole **week**, and every later one. A date inside a month or week that is already finalized or
+   paid is refused, with the first date you can use. A future date is written on the profile on that day automatically;
+   payroll for that period already uses the new salary. If payroll for that period was already generated (and not
+   finalized), generate it again.
+
+A promotion **without** a salary change is still done on the Promotion page and needs no approval.
 
 ---
 
@@ -2693,7 +2801,7 @@ When an HR user's permission for a specific module is set to "View Only," they c
 | See today's overall attendance | HR Dashboard |
 | Add a new employee | Employees → Add Employee |
 | Fix an attendance record | Attendance → select month → click cell |
-| Run payroll for this month | Staff Payroll / Production Payroll → Generate |
+| Run payroll for this month | Staff Payroll → Generate; Production Payroll → **Weekly** → Generate (BiWeekly / Monthly only finalize and pay) |
 | Download all salary slips | Staff Payroll → Bulk Export |
 | Approve an advance request | Settlement → Pending Approval tab |
 | Check who is on field duty today | Geo Attendance (sidebar) → Live Map |

@@ -130,6 +130,8 @@ export default function HistoryTab({
           "Percent",
           "Effective date",
           "Recorded by",
+          "Approved by",
+          "Pay basis",
           "Notes",
         ],
         rows: shown.map((r) => [
@@ -145,9 +147,11 @@ export default function HistoryTab({
           r.percent,
           r.effectiveDate,
           r.addedBy,
+          r.approvedBy ?? "",
+          r.payBasis === "per_shift" ? "Per shift" : "Monthly",
           r.notes,
         ]),
-        widths: [12, 24, 18, 20, 16, 12, 16, 16, 14, 10, 14, 18, 30],
+        widths: [12, 24, 18, 20, 16, 12, 16, 16, 14, 10, 14, 18, 18, 12, 30],
       });
     } catch {
       toast({ title: "Could not create the Excel file", variant: "destructive" });
@@ -387,6 +391,7 @@ export default function HistoryTab({
                           <span className="text-gray-500">{formatMoney(r.previousSalary)}</span>
                           <ArrowRight size={12} className="mx-1.5 inline text-green-500" aria-label="became" />
                           <span className="font-semibold text-gray-900">{formatMoney(r.newSalary)}</span>
+                          {r.payBasis === "per_shift" && <span className="text-xs text-gray-500">/shift</span>}
                           {r.notes && (
                             <span className="block max-w-[16rem] truncate text-xs text-gray-400">{r.notes}</span>
                           )}
@@ -400,7 +405,17 @@ export default function HistoryTab({
                         <TableCell className="whitespace-nowrap text-sm font-semibold text-gray-700">
                           {formatDate(r.effectiveDate)}
                         </TableCell>
-                        <TableCell className="text-xs text-gray-500">{r.addedBy ?? "-"}</TableCell>
+                        <TableCell className="text-xs text-gray-500">
+                          {r.addedBy ?? "-"}
+                          {r.approvedBy && (
+                            <span
+                              className="block text-[11px] text-emerald-700"
+                              data-testid={`increment-approved-${r.id}`}
+                            >
+                              Approved by {r.approvedBy}
+                            </span>
+                          )}
+                        </TableCell>
                         <TableCell className="text-right">
                           <RowActions r={r} onTimeline={onTimeline} onApply={onApply} />
                         </TableCell>
@@ -430,11 +445,15 @@ export default function HistoryTab({
                       <span className="text-gray-500">{formatMoney(r.previousSalary)}</span>
                       <ArrowRight size={12} className="mx-1.5 inline text-green-500" aria-label="became" />
                       <span className="font-semibold text-gray-900">{formatMoney(r.newSalary)}</span>
+                      {r.payBasis === "per_shift" && <span className="text-xs text-gray-500">/shift</span>}
                       <span className="ml-2 text-xs font-semibold text-green-700/70">+{formatMoney(amountOf(r))}</span>
                     </p>
                     {r.notes && <p className="text-xs text-gray-500">{r.notes}</p>}
                     <div className="flex items-center justify-between">
-                      <span className="text-[11px] text-gray-400">{r.addedBy ? `by ${r.addedBy}` : ""}</span>
+                      <span className="text-[11px] text-gray-400">
+                        {r.addedBy ? `by ${r.addedBy}` : ""}
+                        {r.approvedBy ? ` · approved by ${r.approvedBy}` : ""}
+                      </span>
                       <RowActions r={r} onTimeline={onTimeline} onApply={onApply} />
                     </div>
                   </div>
@@ -487,8 +506,8 @@ function RowActions({
           variant="ghost"
           size="icon"
           onClick={() => onApply(r.employeeId)}
-          title="Give another increment"
-          aria-label={`Give ${r.employeeName} another increment`}
+          title="Raise another salary change"
+          aria-label={`Raise another salary change for ${r.employeeName}`}
           data-testid={`increment-again-${r.id}`}
         >
           <TrendingUp size={15} className="text-green-600" />

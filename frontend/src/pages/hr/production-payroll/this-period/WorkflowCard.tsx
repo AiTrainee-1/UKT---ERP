@@ -1,17 +1,5 @@
 import { useState } from "react";
-import {
-  AlertTriangle,
-  CheckCircle2,
-  Circle,
-  ClipboardCheck,
-  Loader2,
-  Lock,
-  LockOpen,
-  RotateCcw,
-  ShieldCheck,
-  Wallet,
-  Wand2,
-} from "lucide-react";
+import { AlertTriangle, CheckCircle2, Circle, Loader2, Lock, LockOpen, ShieldCheck, Wallet, Wand2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -27,12 +15,11 @@ import { ToastAction } from "@/components/ui/toast";
 import { dateTime, inr, plural } from "@/components/payroll/kit/format";
 import { useToast } from "@/hooks/use-toast";
 import {
-  useProductionPageActions,
   useProductionPeriodActions,
   type CyclePeriod,
   type PayCycle,
   type ProductionPaymentBatch,
-  type ProductionPeriodPagesStatus,
+  type ProductionWeekStatus,
 } from "@/lib/api-client/custom-hooks";
 import { useLevel } from "@/lib/tab-access";
 import { cn } from "@/lib/utils";
@@ -43,10 +30,10 @@ import { FINALIZE_QUESTION, MARK_PAID_QUESTION, paidOnProblem, todayIso } from "
 import {
   WORKFLOW_ACTION_LABEL,
   WORKFLOW_KEY,
-  confirmPoints,
   finalizeSummary,
   finalizeWarnings,
   markPaidToast,
+  weekPayCounts,
   workflowNext,
   workflowSteps,
   type WorkflowAction,
@@ -56,21 +43,18 @@ import {
 
 const ICON: Record<WorkflowStepKey, typeof Wand2> = {
   generated: Wand2,
-  confirmed: ClipboardCheck,
   finalized: Lock,
   paid: Wallet,
 };
 
-const ACTION_ICON: Record<WorkflowAction, typeof Wand2> = { confirm: ClipboardCheck, finalize: Lock, markPaid: Wallet };
+const ACTION_ICON: Record<WorkflowAction, typeof Wand2> = { finalize: Lock, markPaid: Wallet };
 const ACTION_STYLE: Record<WorkflowAction, string> = {
-  confirm: "bg-amber-600 hover:bg-amber-700",
   finalize: "bg-violet-600 hover:bg-violet-700",
   markPaid: "bg-emerald-600 hover:bg-emerald-700",
 };
 const ACTION_HINT: Record<WorkflowAction, string> = {
-  confirm: "You checked the period: mark every record Cleared and freeze it",
-  finalize: "Payroll Done: lock this period's payroll for good",
-  markPaid: "Record the day this period's wages were paid (it makes the payment batch)",
+  finalize: "Payroll Done: lock this week's payroll for every pay category",
+  markPaid: "Record the day the Weekly workers were paid (it makes the payment batch)",
 };
 
 const errorText = (err: unknown) => (err instanceof Error ? err.message.replace(/^HTTP \d+[^:]*:\s*/, "") : undefined);
@@ -128,14 +112,17 @@ function StepItem({ step }: { step: WorkflowStep }) {
   );
 }
 
-type Open = WorkflowAction | "unconfirm" | "unlock" | null;
+type Open = WorkflowAction | "unlock" | null;
 
 /**
- * The period's workflow on This Period (owner 2026-12-03, Staff Payroll's month workflow per pay period): Generated ->
- * Confirmed -> Finalized (the old Payroll Done) -> Paid, each with when and by whom, and ONE button for the next step this
- * login may take (Confirm, Finalize, Mark as Paid), with the way back beside it (Undo confirm, Unlock), each behind a
- * dialog that says what it does. Mark as Paid makes the period's numbered payment batch: its toast names it, with View
- * batch. A unit login sees the steps, read only.
+ * The week's workflow on This Period (owner 2026-12-04, no Confirm step): Generated -> Finalized (Payroll Done, locks the
+ * week for every pay category) -> Paid (the Weekly workers), each with when and by whom, and ONE button for the next step
+ * this login may take (Finalize, Mark as Paid), with Unlock beside it while nothing is paid, each behind a dialog that says
+ * what it does. Mark as Paid makes the week's numbered payment batch: its toast names it, with View batch. A unit login
+ * sees the steps, read only.
+ *
+ * `history` (a BiWeekly / Monthly page's OLD per-cycle period): the same steps, read only, except Mark as Paid of an old
+ * finalized, unpaid period.
  */
 export function WorkflowCard({
   cycle,
@@ -143,18 +130,19 @@ export function WorkflowCard({
   label,
   status,
   onViewBatch,
+  history = false,
 }: {
   cycle: PayCycle;
   period: CyclePeriod;
   /** "Weekly 2 Feb - 8 Feb 2026" */
   label: string;
-  status: ProductionPeriodPagesStatus | undefined;
-  /** "View batch" in Mark as Paid's toast: open the batch on This Period. */
+  status: ProductionWeekStatus | undefined;
+  /** "View batch" in Mark as Paid's toast: open the batch. */
   onViewBatch: (batch: ProductionPaymentBatch) => void;
+  history?: boolean;
 }) {
   const { toast } = useToast();
   const level = useLevel();
-  const { confirm, unconfirm } = useProductionPageActions();
   const { finalize, markPaid, unlock } = useProductionPeriodActions();
   const [open, setOpen] = useState<Open>(null);
   const [paidOn, setPaidOn] = useState(todayIso());
@@ -166,9 +154,16 @@ export function WorkflowCard({
 
   const steps = workflowSteps(status, now);
   // a step whose key this role may only view is shown, closed (the server refuses it too)
-  const next = workflowNext(status, (step) => level(WORKFLOW_KEY[step]) === "edit");
+  const fullNext = workflowNext(status, (step) => level(WORKFLOW_KEY[step]) === "edit");
+  // an old per-cycle period (history) only ever offers Mark as Paid of a finalized, unpaid period
+  const next = history
+    ? fullNext.action === "markPaid"
+      ? { ...fullNext, undo: null }
+      : { action: null, allowed: false, blocked: "", undo: null }
+    : fullNext;
   const close = () => setOpen(null);
   const paidProblem = paidOnProblem(paidOn, status.periodEnd);
+  const pay = history ? { toPay: status.counts.notPaid, otherPages: [] } : weekPayCounts(status);
 
   // every action: a toast with the server's own words when it is refused
   const run = async (what: string, act: () => Promise<void>) => {
@@ -182,26 +177,19 @@ export function WorkflowCard({
     }
   };
 
-  const doConfirm = () =>
-    run("confirm the period", async () => {
-      const result = await confirm.mutateAsync({ cycle, period });
-      toast({
-        title: `${label} is confirmed`,
-        description: `${plural(result.counts?.inPayroll ?? status.counts.inPayroll, "record")} marked Cleared. The period stays frozen until Undo confirm; Finalize locks it for good.`,
-      });
-    });
   const doFinalize = () =>
-    run("finalize the pay period", async () => {
+    run("finalize the week", async () => {
       await finalize.mutateAsync({ cycle, period });
       toast({
         title: `${label} is finalized`,
-        description: "Payroll Done: it is locked for good. Press Mark as Paid once the wages are paid.",
+        description:
+          "Payroll Done: the week is locked for every pay category. Press Mark as Paid once the Weekly workers are paid; BiWeekly and Monthly workers are paid with their window on their own page.",
       });
     });
   const doMarkPaid = () =>
     run("mark the period as paid", async () => {
       // Mark as Paid answers the period's status with the payment batch it made (production-payroll-pages.ts)
-      const result = (await markPaid.mutateAsync({ cycle, period, paidOn })) as unknown as ProductionPeriodPagesStatus;
+      const result = (await markPaid.mutateAsync({ cycle, period, paidOn })) as unknown as ProductionWeekStatus;
       const batch = result.batch ?? null;
       toast({
         ...markPaidToast(result, label, paidOn),
@@ -212,20 +200,12 @@ export function WorkflowCard({
         ) : undefined,
       });
     });
-  const doUnconfirm = (reason: string) =>
-    run("undo the confirm", async () => {
-      await unconfirm.mutateAsync({ cycle, period, reason });
-      toast({
-        title: `${label} is open again`,
-        description: "It can be generated, held and changed again. Press Confirm once it is checked.",
-      });
-    });
   const doUnlock = (reason: string) =>
-    run("unlock the pay period", async () => {
+    run("unlock the week", async () => {
       await unlock.mutateAsync({ cycle, period, reason });
       toast({
         title: `${label} is unlocked`,
-        description: "It is back to Confirmed. Press Undo confirm to change it, or Finalize again.",
+        description: "It is open again: it can be generated, held and changed. Finalize it again once it is checked.",
       });
     });
 
@@ -235,12 +215,12 @@ export function WorkflowCard({
   return (
     <section
       className="rounded-2xl border border-slate-100 bg-white/70 p-2.5"
-      aria-label={`${label}: the period's workflow`}
+      aria-label={`${label}: the workflow`}
       data-testid="pcp-workflow"
       data-state={status.state}
     >
       <div className="flex flex-col gap-2.5 xl:flex-row xl:items-center">
-        <ol className="grid min-w-0 flex-1 grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+        <ol className="grid min-w-0 flex-1 grid-cols-1 gap-2 sm:grid-cols-3">
           {steps.map((step) => (
             <StepItem key={step.key} step={step} />
           ))}
@@ -267,23 +247,12 @@ export function WorkflowCard({
                 </Button>
               </span>
             )}
-            {next.undo === "unconfirm" && (
-              <Button
-                variant="outline"
-                className="h-9 gap-2 text-slate-700"
-                onClick={() => setOpen("unconfirm")}
-                title="Open the period again to change it (a reason is asked)"
-                data-testid="pcp-unconfirm-open"
-              >
-                <RotateCcw size={14} /> Undo confirm
-              </Button>
-            )}
             {next.undo === "unlock" && (
               <Button
                 variant="outline"
                 className="h-9 gap-2 border-violet-200 text-violet-700 hover:bg-violet-50"
                 onClick={() => setOpen("unlock")}
-                title="Nothing is paid yet: take the period back to Confirmed (a reason is asked)"
+                title="Nothing is paid yet: open the week again (a reason is asked)"
                 data-testid="pcp-unlock-open"
               >
                 <LockOpen size={14} /> Unlock
@@ -308,43 +277,11 @@ export function WorkflowCard({
       )}
       {!status.wholeCompany && (
         <p className="px-1 pt-2 text-[11px] text-muted-foreground" data-testid="pcp-workflow-readonly">
-          A unit login sees where the period stands; only a whole-company login can confirm, finalize or mark it paid.
+          A unit login sees where the period stands; only a whole-company login can finalize it or mark it paid.
         </p>
       )}
 
-      {/* Confirm: what it does, Cancel / Yes */}
-      <Dialog open={open === "confirm"} onOpenChange={(o) => !o && close()}>
-        <DialogContent className="max-w-lg" data-testid="pcp-confirm-dialog">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <ClipboardCheck size={16} className="text-amber-600" /> Confirm {label}
-            </DialogTitle>
-            <DialogDescription className="text-sm font-medium text-gray-800" data-testid="pcp-confirm-question">
-              Have you checked the payroll of {label}? Confirming marks every record Cleared and freezes the period.
-            </DialogDescription>
-          </DialogHeader>
-          <ul className="list-disc space-y-1 pl-5 text-xs text-gray-600" data-testid="pcp-confirm-points">
-            {confirmPoints(status).map((p) => (
-              <li key={p}>{p}</li>
-            ))}
-          </ul>
-          <DialogFooter className="gap-2">
-            <Button variant="outline" onClick={close} data-testid="pcp-confirm-cancel">
-              Cancel
-            </Button>
-            <Button
-              className="gap-1.5 bg-amber-600 font-bold text-white hover:bg-amber-700"
-              disabled={confirm.isPending}
-              onClick={() => void doConfirm()}
-              data-testid="pcp-confirm-yes"
-            >
-              {confirm.isPending && <Loader2 size={14} className="animate-spin" />} Yes, confirm
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* Finalize (the old Payroll Done): the owner's question, what is still open, Yes / Cancel */}
+      {/* Finalize (Payroll Done): the owner's question, what is still open, Yes / Cancel */}
       <Dialog open={open === "finalize"} onOpenChange={(o) => !o && close()}>
         <DialogContent className="max-w-lg" data-testid="pcp-finalize-dialog">
           <DialogHeader>
@@ -383,7 +320,7 @@ export function WorkflowCard({
               onClick={() => void doFinalize()}
               data-testid="pcp-finalize-yes"
             >
-              {finalize.isPending && <Loader2 size={14} className="animate-spin" />} Yes
+              {finalize.isPending && <Loader2 size={14} className="animate-spin" />} Yes, finalize
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -424,12 +361,26 @@ export function WorkflowCard({
               </p>
             )}
             <p className="text-xs" data-testid="pcp-paid-count">
-              {plural(status.counts.notPaid, "worker")} will be marked Paid, in one new payment batch
+              {history
+                ? `${plural(pay.toPay, "worker")} will be marked Paid, in one new payment batch.`
+                : `${plural(pay.toPay, "Weekly worker")} will be marked Paid, in one new payment batch.`}
               {status.counts.onHold + status.counts.parked > 0
-                ? `; ${status.counts.onHold + status.counts.parked} held or new worker(s) are not (pay them through Missed Payroll)`
+                ? ` ${status.counts.onHold + status.counts.parked} held or new worker(s) are not (pay them through Missed Payroll).`
                 : ""}
-              .
             </p>
+            {pay.otherPages.length > 0 && (
+              <p className="text-xs" data-testid="pcp-paid-other-pages">
+                Not paid here:{" "}
+                {pay.otherPages
+                  .map((o) =>
+                    o.category === "unassigned"
+                      ? `${plural(o.inPayroll, "worker")} with no pay category (nobody pays them until assigned)`
+                      : `${plural(o.inPayroll, `${o.label} worker`)} (paid with their window on the ${o.label} page)`,
+                  )
+                  .join("; ")}
+                .
+              </p>
+            )}
           </div>
           {status.snapshot && !status.snapshot.backfill && (
             <p className="text-[11px] text-muted-foreground" data-testid="pcp-snapshot">
@@ -456,25 +407,11 @@ export function WorkflowCard({
       </Dialog>
 
       <ReasonDialog
-        open={open === "unconfirm"}
-        onClose={close}
-        title={`Undo confirm: ${label}`}
-        icon={RotateCcw}
-        consequence="The period opens again: it can be generated, held, added to and changed with Excess / Detection. The records stay Cleared. Press Confirm again before you finalize it."
-        question="Why are you undoing the confirm?"
-        placeholder="For example: attendance corrected for two workers"
-        confirmLabel="Undo confirm"
-        tone="slate"
-        busy={unconfirm.isPending}
-        onSubmit={doUnconfirm}
-        testId="pcp-unconfirm"
-      />
-      <ReasonDialog
         open={open === "unlock"}
         onClose={close}
         title={`Unlock ${label}`}
         icon={LockOpen}
-        consequence="Finalize (Payroll Done) is undone and the period goes back to Confirmed (nothing in it is paid yet). To change it, press Undo confirm next; then Confirm and Finalize it again."
+        consequence="Finalize (Payroll Done) is undone and the week is open again (nothing in it is paid yet): it can be generated, held and changed. Finalize it again once it is checked. A week inside a finalized BiWeekly or Monthly window cannot be unlocked until that window is unlocked."
         question="Why are you unlocking it?"
         placeholder="For example: a salary has to be corrected"
         confirmLabel="Yes, unlock"

@@ -201,6 +201,8 @@ Template-driven generator (colors/fonts/corner style/logo, configurable in Setti
 ### 4.9 Promotions, Increments & Bonus
 Department/designation change history, salary increment tracking against each employee's initial-salary baseline, bonus tracking.
 
+**Bonus split (2026-12-04, migration 0216):** the module is `api/bonus/` (`rules.py` = per-category settings with validation and branch overlay, `engine.py` = the calculation, `views.py` = endpoints, routed by `urls_bonus.py`). `BonusSettings` (one row per category, `staff` / `production`) holds percent, min/max percent (band), wage ceiling, eligibility ceiling, min days worked + `enforce_min_days`, `fy_start_month`, `base` ("" = category default: staff Basic, production whole period pay; production "basic" = the slip's pay x `salary_basic` / `salary_per_shift` when the rate split exists, else whole pay with a note), `include_leavers`, `rounding` (paise = the old quantize; rupee; rupee_up). `BonusBranchOverride` keeps only the values a branch changed. `Bonus` gained `category` (db_default 'staff') and `days_worked`; `BonusStatusChange` audits every status change (plus Activity Log). 0216 copied the old `PayrollSettings` / `BranchSettingsOverride` staff (`bonus_*`) and production (`prod_bonus_*`) values and `bonus_fy_start_month` into both categories (band widened if a stored rate was outside 8.33-20), so results are identical (`tests_bonus_split.IdenticalResultsTests` compares with a frozen copy of the old engine). The old PayrollSettings bonus fields stay in the table but are no longer read or written (`/api/payroll-settings` refuses them with 400 `bonus_settings_moved`); `bonus_fy_start_month` remains the company FY for reports and the MD portal. Generate never changes a Paid row. Permission keys: `bonus.staff` / `bonus.production` (+ `.generate` / `.export`, inheriting `bonus.generate` / `bonus.export`), `settings.bonus.staff` / `.production` (inheriting `settings.payroll.bonus` / `settings.production_payroll.pay_bonus`). The old `growth_views.bonus_*` functions are no longer routed. *History below.*
+
 **Statutory bonus is set separately for staff and production (October 2026).** Staff use `bonus_percent` / `bonus_wage_ceiling` / `bonus_eligibility_ceiling` (API `bonusPercent` / `bonusWageCeiling` / `bonusEligibilityCeiling`, group `settings.payroll`); production use `prod_bonus_percent` / `prod_bonus_wage_ceiling` / `prod_bonus_eligibility_ceiling` (API `prodBonusPercent` / `prodBonusWageCeiling` / `prodBonusEligibilityCeiling`, group `settings.production_payroll`, the same validation ranges, branch-overridable like the staff ones). `growth_views.bonus_rules_for(emp, settings)` picks the set by `Employee.employment_type` and is the only place that decides it: the bonus preview (`/api/bonus/calculate`), the generated register (`/api/bonus/generate`, including the stored `bonus_percent_applied`) and the demo data all use it. `bonus_fy_start_month` / `bonusFyStartMonth` stays ONE value shared by staff and production, but it is NOT enforced company-wide: it is in neither `COMPANY_WIDE_RULE_KEYS` nor `user_settings.COMPANY_WIDE_FIELDS`, so a branch login with `settings.payroll` can save its own (a `BranchSettingsOverride`), and the bonus engine reads it per employee through `settings_for_employee` while the Report Center (`payroll_core_common`) and the MD portal (`md_portal/common.py`) read only the universal row; the value is meant to be set from the company (admin) login. **The ceilings are per payslip:** `_calculate_bonus_for_employee` sums `min(slip.basic, wage ceiling)` over every payslip of the financial year (matched on the slip's month / year, which for production is the month the period ENDS in) and judges eligibility on the latest payslip; a production payslip puts the whole period gross in `basic`, so a year is 52 Weekly, 26 BiWeekly or 13 Monthly (four-week) payslips (pinned by `ProductionBonusPerPayslipTests` in `tests_prod_bonus.py`). Migration 0128 adds the columns (with database defaults) and 0129 **copies** the current staff values into the production twins, for the universal row and for every branch override that sets one of the three keys, so no bonus changes until HR edits a production value; it never invents a value and is safe to run twice.
 
 ### 4.10 Reports (Report Center)
@@ -464,7 +466,7 @@ Owner brief 2026-11-20 for `/hr/payroll`, then "the same in production payroll".
 
 - **Tabs:** the Salary tab of Staff Payroll and of every Production Payroll cycle is now the **Excess** tab (same tab value and permission keys `salary` / `production_payroll.salary`; the on-screen statement is gone, the Export menu keeps the statement files). The Payslip tab lists only the employees in the generated payroll (`payslips/staff`, `payslips/production`, keys `salary_slip` / `production_payroll.payslip`). The Payroll tab has a **Not included** view (`payroll/not-included`, `payroll/production/not-included`, keys `payroll.not_included` / `production_payroll.payroll.not_included`) with each excluded employee's reason (inactive, no salary, joined after, on hold, new joiner, paid separately, other cycle, no cycle, not generated, the engine's own skip reason from a rolled-back dry run, or the other payroll).
 - **Payroll integration (the only engine change):** `_generate_staff_payroll` and `_generate_production_payroll` used to save `bonus = 0`, so an amount HR set on a payroll disappeared on Generate again (the owner's bug). Both now set `bonus` = the scope's active excess - detection and include it in the NET (and add an `excess` block to the breakdown); no rule of the calculation changed. Every add / change / remove also updates an already generated payroll at once (`apply_scope`: bonus, NET = gross + OT + bonus - deductions rounded up, the slip's bonuses / net / breakdown) with an UPDATE, so nothing is counted twice and the row's computed time stays. The staff `PATCH /api/payroll/<id>` and the production PATCH refuse a CHANGED bonus (400, "Add an excess or a detection on the Excess tab"); re-sending the same value is accepted. Payslips print "Excess (added by HR)" and "Detection (taken off by HR)" lines when the slip's breakdown has them (`salary_slip_figures._bonus_lines`), otherwise one "Bonus" line.
-- **Who may get one:** staff - active, with a monthly salary, joined by the month's end; production - active, with a salary per shift, joined by the period's end, on this cycle now or already in the period's payroll, not marked Paid. Never a future month / period or one finalized with Payroll Done (409).
+- **Who may get one:** staff - active, with a monthly salary, joined by the month's end; production - active, with a salary per shift, joined by the period's end, not marked Paid, whatever their pay category (none too): since the weekly source of truth (2026-12-04) the Excess tab is on the **Weekly** page only, which works out every production worker, so the entry is on that week's row (stamped with the category) and a BiWeekly / Monthly worker's amount is paid with the week in its window (the window adds up the weekly rows' bonus and NET). Adding on a BiWeekly / Monthly window is refused (409, code `consolidated`; each worker's picker reason says "Entered on the Weekly page"): an entry keyed to a window would be on no payroll row. Never a future month / period or one finalized with Payroll Done (409).
 - **Migration 0171** carries any bonus already on a staff month payroll into a "migrated" entry so the next regeneration keeps it (dev had none); **0172** adds the period fields (`pay_cycle`, `period_start`, `period_end`) for production entries.
 
 ### 4.23 Factory Employees (2026-11-20, migration 0173)
@@ -493,7 +495,9 @@ HR -> Payroll -> **Missed Payroll** (`/hr/missed-payroll`, key `missed_payroll`,
 
 ### 4.26 HR Analytics: who needs attention and why (2026-11-21, no migration)
 
-`/hr/analytics` (permission node `analytics`, tabs `analytics.staff` / `analytics.production`, inherits Attendance), backend package `api/hr_analytics/` (`period.py` filters, `categories.py` checks + thresholds + levels, `collect.py` the records, `views.py`). Read only; every number is a count of records HR can open. **Staff checks:** leave (approved leave + CL days), late (`is_late` days), missing_punch (missing-punch requests + days with an odd punch count, one per date), on_duty (requests), on_duty_no_punch (approved On-Duty days with fewer than 4 non-rejected punches; today's running one not judged), absent_on_leave (absent on a full-day approved leave / CL day), attendance_edits (AttendanceOverrideRequest minus withdrawn + manual days), hod_rejected / hod_waiting (HOD step > 48 h, waiting now or answered late) / hod_corrections (corrections with a HOD decision), permissions. **Production checks:** leave = days off (approved leave + absent working days; Sundays = weekly off, holidays and data gaps left out), late, night_work (>= 60 min worked between 22:00 and 06:00 from first/last punch, past midnight when last < first), continuous_leave (runs of 3+ working days off, counted as runs), late_details (informational: never raises a level). **Thresholds** are per month (`Category.per_month`, page override `t_<key>`) scaled to the period and rounded half up (a calendar month asks the monthly number). **Levels:** high = a count >= 2 x threshold or 3+ flags; attention = 1+ flag; watch = hits under every threshold. **Data gaps** (`collect.data_gaps`): a day on which fewer than 1 in 10 of that type's people due that day have attendance (punches never arrived) is left out of the absence checks and reported as `period.dataGaps`. HOD view: per employee's current head (`hod_scope.effective_owner_map`), decided / rejected / average response hours / waiting now / waiting > 48 h. LeaveRequest dates are text (`_as_date`). Tests: `tests_hr_analytics.py`.
+`/hr/analytics/staff` and `/hr/analytics/production` (since 2026-12-04 a page per type; the bare `/hr/analytics` and old `?tab=` links redirect; permission node `analytics` inheriting Attendance, pages `analytics.staff` / `analytics.production` following it, `viewCheck`: the views refuse a type the role hides with 403), backend package `api/hr_analytics/` (`period.py` filters, `categories.py` checks + thresholds + levels, `collect.py` the records, `views.py`). Read only; every number is a count of records HR can open. **Staff checks:** leave (approved leave + CL days), late (`is_late` days), missing_punch (missing-punch requests + days with an odd punch count, one per date), on_duty (requests), on_duty_no_punch (approved On-Duty days with fewer than 4 non-rejected punches; today's running one not judged), absent_on_leave (absent on a full-day approved leave / CL day), attendance_edits (AttendanceOverrideRequest minus withdrawn + manual days), hod_rejected / hod_waiting (HOD step > 48 h, waiting now or answered late) / hod_corrections (corrections with a HOD decision), permissions. **Production checks:** leave = days off (approved leave + absent working days; Sundays = weekly off, holidays and data gaps left out), late, night_work (>= 60 min worked between 22:00 and 06:00 from first/last punch, past midnight when last < first), continuous_leave (runs of 3+ working days off, counted as runs), late_details (informational: never raises a level). **Thresholds** are per month (`Category.per_month`, page override `t_<key>`) scaled to the period and rounded half up (a calendar month asks the monthly number). **Levels:** high = a count >= 2 x threshold or 3+ flags; attention = 1+ flag; watch = hits under every threshold. **Data gaps** (`collect.data_gaps`): a day on which fewer than 1 in 10 of that type's people due that day have attendance (punches never arrived) is left out of the absence checks and reported as `period.dataGaps`. HOD view: per employee's current head (`hod_scope.effective_owner_map`), decided / rejected / average response hours / waiting now / waiting > 48 h. LeaveRequest dates are text (`_as_date`). Tests: `tests_hr_analytics.py`.
+
+**Month by month (2026-12-04).** The pages pick a month (`?month=YYYY-MM` in the page address; a Mon-Sun week of it or a custom range as a second choice) and list ONLY the employees with records in the period: `period.with_records` = the type's employees (branch scope, department; any status today) with a real `AttendanceDayRecord` in the period (`REAL_RECORD`: status present / half_shift / on_leave, or punches, a first punch, `shifts_earned > 0`; a bare `absent` / `holiday` row the engine wrote for the whole roster does not count) or an `AttendanceLog` punch. It decides `employees`, `totals.employeesInScope`, the categories, departments, the HOD view, the drill-downs and the new `options.employees` (the employee picker: `{id, code, name, departmentId}`, department applied, not the employee / search filters). The employee drill-down opens any employee of the type in the caller's scope (inactive included; a period without records shows every check at 0). Production `leave` (days off) and `continuous_leave` skip days before `Employee.join_date` (text, read with `_as_date`; `collect.joined_on`). `data_gaps` is unchanged. **`GET /api/hr-analytics/months?type=staff|production&year=YYYY`** (2015 to this year, default this year) answers `{type, year, months[{month: "YYYY-MM", employees}]}` (12 entries) with the same rule per calendar month, two queries (`period.months_with_records`). Tests: `tests_hr_analytics.RecordsInThePeriodTests`, `tests_permission_tree.PureRules`.
 
 ### 4.27 Automatic On-Duty tracking alerts (2026-11-21, migration 0175)
 
@@ -796,6 +800,8 @@ hired + filled + New Joinees source; the resignation hook; dashboard; settings; 
 check. Gemini is never called (no key, `requests.Session.post` refuses; a fake session stands in).
 
 ### 4.37 Production pay-cycle schedule: realign after a rule change, Reset, Remove, automatic generation (2026-12-03, no migration)
+**Since 2026-12-04 (4.38) only the WEEKLY schedule generates; BiWeekly / Monthly are consolidated windows of weeks. What follows
+about BiWeekly / Monthly periods, their Reset, their generation and Confirm now describes history.**
 Owner: "until a period is Done/Finalized I must be able to change payroll dates, timings and slab configurations without
 issues; the system realigns periods automatically without affecting finalized or paid records". `production_schedule.py`
 (pure maths + frontier / pointer / gap / guards), `production_schedule_actions.py` (Settings save, preview, Reset, Remove),
@@ -843,6 +849,134 @@ issues; the system realigns periods automatically without affecting finalized or
   meaning; either switch makes the daily run due; Run now does the production cycles while their switch is on. Run rows
   keep production entries in `months` (`kind: "production"`); the API lists them apart (`production`).
 
+### 4.38 Production Payroll: WEEKLY payroll is the single source of truth (2026-12-04, migration 0215)
+Owner (4 Dec 2026, replaces the three-generation design of 3 Dec): the company pays production workers from WEEKLY payroll
+sheets, so payroll is generated ONLY on the Weekly page, every week, for ALL production workers; the worker's category
+(`Employee.production_pay_cycle`) decides only WHEN they are paid and WHICH page's statement and bank file include them.
+`production_consolidation.py` (windows, the consolidated rows, finalize / unlock / pay / hold, the statement, the first-week
+setting), `production_consolidation_views.py` + `urls_production_consolidation.py` (endpoints), the Weekly page's rules in
+`production_period_workflow.py`. Contract: `frontend/src/lib/api-client/custom-hooks/production-consolidation.ts`. Tests:
+`tests_production_weekly_source.py` (31) plus the updated production suites.
+- **Weekly generation for all.** `POST /api/payroll/production/generate` with `cycle=weekly` works out every ACTIVE production
+  worker whatever their category (the Weekly roster, the Weekly lists Hold / New Joiners / Skipped / Not Included and the
+  automatic run all cover every production worker). Every row keeps `pay_cycle = "weekly"` (the grid: lock, frontier,
+  schedule, Excess, coverage all key on it, unchanged) and is stamped `Payroll.pay_category` (migration 0215, additive) with
+  the worker's category at generation: `weekly` / `biweekly` / `monthly`, or `unassigned` (no category: worked out, never
+  paid or exported until assigned). Generating a draft again re-stamps it; a finalized week is never generated again, so its
+  stamp is fixed. The slip's breakdown carries `payCategory`; `_payroll_json`, the list and the lists' rows say it. A
+  NULL stamp (a row from before) reads as its `pay_cycle`. Generate / skip-check for `biweekly` / `monthly` answer **409
+  `{code: "consolidated"}`** ("Payroll is generated on the Weekly page"); so does period-status for one of their windows.
+  The same weekly rules apply to everyone: the Weekly cycle's late rules, PF / ESI judged on the week x4, advances as for a
+  week (the first week ending in the month takes its instalment). The BiWeekly / Monthly late settings are no longer read
+  by the payroll engine (kept stored; the standalone Salary Slip page still uses the Monthly ones for a calendar month).
+  A category move parks nobody any more (transfer parking is only for old per-cycle rows); a new joiner of any category is
+  parked in the week's New Joiners as before.
+- **Week finalize / pay (the Weekly page).** No Confirm step (owner decision (d)): `period-confirm` / `period-unconfirm`
+  answer **410**, `is_frozen` = finalized only (a Confirm row left from 3 / 4 Dec freezes nothing; Unlock removes it), and
+  the status / lists no longer send the confirm keys. Payroll Done of a week locks it for every category; it is refused
+  while This Period holds an UNASSIGNED worker ("assign them and generate again, or Hold them"). Mark as Paid pays only the
+  rows stamped Weekly (`production_period_workflow.payable_rows`) and makes the week's batch; BiWeekly / Monthly-stamped rows
+  wait for their window. The week status adds `categories` (This Period per category, which page pays it), `stampChanges`
+  (rows stamped otherwise than the worker's category now) and `unassignedBlocked`. A week inside a FINALIZED BiWeekly /
+  Monthly window cannot be unlocked (unlock the window first).
+- **Windows.** BiWeekly = 2, Monthly = 4 consecutive weekly periods (13 Monthly windows a year), counted from the category's
+  **first week** `prod_cycles[c]["firstWeek"]` (Settings, company-wide like every schedule key). Until HR saves one it is
+  DERIVED at read time: the first weekly period starting on or after the old first period start (`anchorDate` moved back to
+  its weekday) - so no data step was needed. The windows are walked on the weekly schedule (its history included), so they
+  follow the weeks. A finalized window is a `ProductionPeriodClose(cycle = category, the window's dates, snapshot
+  {consolidated: true, weeks, inPayroll, rows, mainNet, onHold, newJoiners})`; its dates never move: a grid window is cut so it
+  never reaches into a finalized one on either side (only possible after a first-week change). A saved first week must be the
+  first day of a weekly period and after the last finalized window (400 otherwise; one audit line per change).
+  `production_period.resolve_cycle_period / is_cycle_period / next_cycle_period / recent_cycle_periods` answer windows for
+  BiWeekly / Monthly (the grid, pure), so the shift register, the reports and Missed Payroll agree with the pages; the old
+  per-cycle grid (`production_schedule.schedule_of(ps, "biweekly")`) only describes history rows.
+- **A window's payroll** = the weekly rows (`pay_cycle` weekly) stamped with the category inside it, active workers. Per
+  worker: each week's figures (from the Salary Statement's own row builder: days, shifts, gross, PF, ESI, TDS, advance, the
+  late deduction, others, deductions, net) and state (`in_payroll`, `paid`, `held`, `new_joiner`, `missed_payroll`,
+  `other_category` after a move, `missing` / `not_in_week` for a week with no row, `covered` when an old payroll already
+  paid it), their sums, held / waiting / missing weeks. **Finalize** only once EVERY week of the window is finalized on the
+  Weekly page (409 naming them, `missingWeeks`), and not with nobody to pay; workers held by their standing get their rows
+  flagged on hold then (they are listed on their week's Hold page and go through Missed Payroll from there). **Mark as Paid**
+  (paid date not in the future, not before the window's end) pays every row of the window in the payroll that is not paid,
+  in no batch, of a worker not held: ONE `ProductionPaymentBatch(cycle = category, the window)` ("PPB-B-2026-12-001"); the
+  OneToOne batch row keeps a weekly row in one batch only, so a row is never paid twice and the Weekly page never pays a
+  BiWeekly row. **Unlock** of a finalized, unpaid window (reason; Payroll Done's rights). **Hold / Unhold** (until Unhold)
+  while the window is open: also rows of finalized weeks of an open window follow (`production_period_workflow.hold_kept`),
+  never a row moved to Missed Payroll. A category move mid-window keeps each week with the category it was stamped with
+  (that page pays it). Old period endpoints refuse a window (period-finalize / period-paid / period-unlock 409; Missed Payroll
+  `move` 409: move from the week's page instead).
+- **Exports per page.** The batch's bank file pays ONE line per worker = the sum of their nets in the batch (`bank_check`
+  groups by worker; also for weekly batches); the batch detail adds `workers`; a window batch's Salary Statement has one
+  line per worker with the weeks added up and each week under it (Excel adds a "Weekly details" sheet); the payroll statement
+  stays one line per row (each row carries its week). `GET /api/payroll/production/salary-statement` for `cycle=weekly`
+  lists the Weekly-stamped workers (`category=all|biweekly|monthly|unassigned` for the others); for a BiWeekly / Monthly
+  window it answers the consolidated statement (an old per-cycle period of history as before). The Report Center's
+  `hr-production-salary-statement`: Weekly = the Weekly-stamped workers of the week; BiWeekly / Monthly = the window holding
+  the dates, one line per worker with the weeks added up (PF, ESI & TDS details one line per week), or an old per-cycle
+  period when its dates are given. The salary-slip list's `payCycle` filter lists the slips stamped with that category.
+- **Switch-over (owner decision (e)).** Old per-cycle BiWeekly / Monthly rows (`pay_cycle` biweekly / monthly) are history:
+  finalized / paid ones keep their reports, slips and period endpoints (`period-workflow` answers them with `history: true`;
+  an old finalized, unpaid period can still be marked paid there). Their DRAFTS are replaced when the worker's week is
+  generated, without the `replaceDrafts` tick (`production_schedule.ReplaceRule`): every old draft starting by the week's
+  last day, also one wholly before it (`production_coverage.plan_period`); their advance repayments are released and their
+  Excess entries re-keyed (`production_drafts.replace_drafts`), and the days of such a draft before the week - plus, when
+  nothing was paid after it, the days up to the week - are paid in that week as catch-up days. A week overlapping an old
+  FINAL period pays only its unpaid days. Never a finalized or paid row is deleted. Settings: Reset of BiWeekly / Monthly
+  answers 409 (`code: consolidated`); Remove generated payroll still deletes an old per-cycle draft period.
+- **Cycles summary** (`/payroll/production/cycles`): each card says `generates` (Weekly) / `consolidated`, `next` (the next
+  week, or the next window with its state), `pending` = the category's weekly rows in the payroll not paid yet, `parked`;
+  Weekly adds `roster`, BiWeekly / Monthly their first week. Production transfer previews work on the next WEEK and say the
+  category only decides who pays it.
+
+### 4.39 Promotion & Increment: approved salary changes only (2026-12-04, migration 0217)
+Owner (4 Dec 2026): the salary entered when an employee is CREATED is fixed; afterwards only an APPROVED request changes it.
+Code: `api/salary_revision/` (service, links, periods, history, lock, views, urls, scheduler, serializers,
+production_split), models `api/models/salary_revision.py`, migration **0217** (additive). Tests: `tests_salary_revision.py`.
+- **Locked salary** (`salary_revision/lock.py`): Edit Employee / the Employee Profile (`PATCH /api/employees/<id>`; profile
+  section saves go through it), Bulk Upload (existing rows: row error), Factory Employees -> Set payroll (`refused`) and the
+  old `POST /api/increments` all refuse a change of `salary_amount`, its 50/50 split, `salary_per_shift` or the production
+  split with **409 `{code: "salary_locked", field}`** (bulk / factory: the same text as the row's reason). Sending the same
+  value back passes; an EMPTY salary (none or 0) may be filled once (first salary). New employees and data migrations are
+  unaffected; `service.apply()` is the only other writer. The **salary type** (`salary_type`, Monthly / Weekly) is locked
+  the same way (owner 2026-12-04): fixed at creation, any other value (empty included) -> 409 field `salaryType` with
+  `lock.TYPE_MESSAGE`; Bulk Upload refuses the row with the same text. Edit Employee and the profile show it read-only.
+- **Production split** (`Employee.production_split`, column `production_rate_split`): Basic + optional others (the same
+  eight camelCase keys as the staff split) always = the rate per shift; null = all Basic. Descriptive only: the production
+  engine still pays the rate.
+- **Requests** (`SalaryRevision`, table `salary_revisions`): kind staff | production, type increment | promotion |
+  correction, status draft -> pending -> approved -> applied (or rejected / cancelled); ONE open (draft / pending /
+  approved) request per employee (partial unique index). Increment must raise; correction may lower or fix the split;
+  promotion needs a new designation / department AND a salary change (a designation-only promotion stays on the Promotion
+  page, `POST /api/promotions`, no approval). Every step is in `trail` and the audit log (module `increment`).
+- **Approver, no fallback**: staff = the employee's Department Head (`hod_scope.effective_manager`); production = the
+  Factory Manager (`SalaryRevisionSettings.factory_manager`, User Management -> Approval Workflow Control). None, inactive,
+  the employee themself, or no email and no phone -> 409 `no_approver`, nothing is sent.
+- **Secure link** (`SalaryApprovalLink`, pattern of the settlement auditor link): `secrets.token_urlsafe(32)`, only the
+  SHA-256 stored, expires after `link_days` (default 7, 1-30), a resend / cancel revokes the older ones, single use
+  (`used_at`). Sent by `email_service.send_email("salary_approval_request")` and
+  `whatsapp_service.send_notification(..., "salary_approval_request")`, so both channels keep their dev locks; each
+  channel's outcome is stored on the link. HR never sees the token; on a dev machine `manage.py salary_approval_link <id>`
+  prints a fresh one. The public page `/salary-approval/<token>` (no login) shows the request, current vs new salary and
+  split, the effective period and the employee's history; Approve / Reject (a reason is required to reject). The decision is
+  refused when the link was used (409 `link_used`), expired / replaced (410), the request is no longer pending, the approver
+  changed (409 `approver_changed`), or (approve only) its period got finalized meanwhile (409 `period_finalized`).
+- **Effective date = pay period** (`periods.py`, `history.py`): a change counts for every pay period whose LAST day is on or
+  after its effective date (staff: the whole month holding it; production: the whole week). Refused (400, field
+  `effectiveDate`, naming the month / week to use instead) when it falls in or before a finalized / paid period
+  (`PayrollMonthClose`, `ProductionPeriodClose` of the worker's cycle, a paid payroll of the employee), is before the last
+  approved change, or is more than a year ahead. An approved change counts for payroll at once; the profile is written on
+  the date by `apply()` (on approval when the date has come, else the daily job `salary_revision/scheduler.py`, 00:05 IST,
+  plus a catch-up whenever the pages load). `apply()` writes the profile (and a promotion's designation / department) and
+  the ledger rows `SalaryIncrement` (+ `pay_basis` monthly | per_shift) and `Promotion`. Payroll already generated (open)
+  for a reached period keeps the old figure until HR generates it again (the detail's `payrollNote` says which).
+- **Staff engine** (`payroll_views._generate_staff_payroll`, `staff_daily_rate`) and the standalone Salary Slip
+  (`salary_slip_center.engine.calculate` and its list) read `history.staff_employee_for_month` / `staff_salary_for_month`:
+  an unsaved copy of the employee carrying THAT month's salary and split (so PF / ESI on the split follow it). The
+  **production engine** (`payroll_views._generate_production_payroll`) does the same per week:
+  `history.production_employee_for_period(emp, period_start, period_end)` returns the employee itself when the rate is
+  unchanged, else an unsaved copy whose `salary_per_shift` = `production_rate_for_period` (the rate in force on the
+  week's END date). The stored employee is never touched; no rate on record -> the usual "No Salary Per Shift" skip.
+
 ## 5. Project Structure (backend)
 
 ```
@@ -865,6 +999,7 @@ backend/
 │   ├── leave_views.py / casual_leave_views.py
 │   ├── payroll_views.py                # Full payroll engine (staff + production) + Late/WP pools
 │   ├── production_payroll_views.py / production_period.py
+│   ├── production_consolidation.py / production_consolidation_views.py   # Weekly source of truth (2026-12-04, 4.38): BiWeekly / Monthly windows of weekly rows: first week, rows, finalize / unlock / pay / hold, statement
 │   ├── production_coverage.py      # Which days an employee's payroll already paid (pay-cycle changes, 2026-11-06): pay only the uncovered days of a period, catch-up days after a move, Payroll.paid_ranges, 28 / days-paid PF/ESI factor; pure except one query
 │   ├── production_shift_rules.py       # Production shift rules: pure engine (groups, ladder, paid-time breaks, grace, night-session resolver, judge_day) + load_ruleset(); no database inside the calculation
 │   ├── production_shift_rules_views.py # Settings -> Production Shifts API: GET/PUT /production-shift-rules (one document, all-or-nothing, version guard, audited) and POST /production-shift-rules/preview

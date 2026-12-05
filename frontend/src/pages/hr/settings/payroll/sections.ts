@@ -3,10 +3,10 @@ import { boxText, parseNumber, RANGES, sameValue, type NumberRule } from "./form
 import { formatPaise, MONTHS, toPaise } from "./preview";
 
 /**
- * The Staff Payroll tab's saved groups (Payroll Rules and Bonus), each with its own Save button: what the form starts from
- * (the saved settings), what it may send (only its own keys), and what is wrong with a value before it is sent. Number
- * boxes hold text so a cleared box is an error to fix, not a silent 0. The rate suggested for new production employees and
- * the production bonus are on Production Payroll (production-payroll/sections.ts).
+ * The Staff Payroll tab's saved group (Payroll Rules) and its Save button: what the form starts from (the saved settings),
+ * what it may send (only its own keys), and what is wrong with a value before it is sent. Number boxes hold text so a
+ * cleared box is an error to fix, not a silent 0. The rate suggested for new production employees is on Production Payroll
+ * (production-payroll/sections.ts); the staff and production bonus are on Settings -> Bonus (settings/bonus/form.ts).
  */
 
 export type RatesForm = {
@@ -14,13 +14,7 @@ export type RatesForm = {
   bonusFyStartMonth: string;
 };
 
-export type BonusForm = {
-  bonusPercent: string;
-  bonusWageCeiling: string;
-  bonusEligibilityCeiling: string;
-};
-
-export type PayrollForms = { rates: RatesForm; bonus: BonusForm };
+export type PayrollForms = { rates: RatesForm };
 
 /** The saved settings as form values; the backend's own defaults while nothing has loaded. */
 export function savedPayroll(s: PayrollSettingsItem | undefined): PayrollForms {
@@ -28,11 +22,6 @@ export function savedPayroll(s: PayrollSettingsItem | undefined): PayrollForms {
     rates: {
       payDay: boxText(s?.payDay ?? 5),
       bonusFyStartMonth: boxText(s?.bonusFyStartMonth ?? 4),
-    },
-    bonus: {
-      bonusPercent: boxText(s?.bonusPercent ?? 8.33),
-      bonusWageCeiling: boxText(s?.bonusWageCeiling ?? 7000),
-      bonusEligibilityCeiling: boxText(s?.bonusEligibilityCeiling ?? 21000),
     },
   };
 }
@@ -46,12 +35,6 @@ export const FY_MONTH_RULE: NumberRule = { min: 1, max: 12, decimals: 0 };
 const RATE_RULES: Partial<Record<keyof RatesForm, NumberRule>> = {
   payDay: RANGES.payDay,
   bonusFyStartMonth: FY_MONTH_RULE,
-};
-
-const BONUS_RULES: Record<keyof BonusForm, NumberRule> = {
-  bonusPercent: RANGES.percent,
-  bonusWageCeiling: RANGES.amount,
-  bonusEligibilityCeiling: RANGES.amount,
 };
 
 /**
@@ -74,14 +57,6 @@ export function fieldErrors<T extends Record<string, unknown>>(
 }
 
 export const ratesErrors = (form: RatesForm, saved: RatesForm) => fieldErrors(form, saved, RATE_RULES);
-export const bonusErrors = (form: BonusForm, saved: BonusForm) => fieldErrors(form, saved, BONUS_RULES);
-
-/** A bonus rate the Act does not allow: shown as a warning, not refused (some establishments are not covered). */
-export function bonusPercentWarning(text: string): string | null {
-  const value = parseNumber(text, RANGES.percent).value;
-  if (value === null || (value >= 8.33 && value <= 20)) return null;
-  return `${value}% is outside the Payment of Bonus Act's 8.33% to 20%. The Bonus page will still use it.`;
-}
 
 export const hasErrors = (errors: Record<string, unknown>): boolean =>
   Object.values(errors).some((v) => typeof v === "string" && v !== "");
@@ -95,15 +70,6 @@ export function ratesPayload(f: RatesForm): Partial<PayrollSettingsItem> {
   return {
     payDay: num(f.payDay),
     bonusFyStartMonth: num(f.bonusFyStartMonth),
-  };
-}
-
-/** "Save Staff Bonus Settings". */
-export function bonusPayload(f: BonusForm): Partial<PayrollSettingsItem> {
-  return {
-    bonusPercent: num(f.bonusPercent),
-    bonusWageCeiling: num(f.bonusWageCeiling),
-    bonusEligibilityCeiling: num(f.bonusEligibilityCeiling),
   };
 }
 
@@ -151,10 +117,4 @@ export function describeChanges<T extends Record<string, unknown>>(
 export const RATES_LABELS: Partial<Record<keyof RatesForm, [string, Kind]>> = {
   payDay: ["Salary pay day", "day"],
   bonusFyStartMonth: ["Financial year start month", "month"],
-};
-
-export const BONUS_LABELS: Partial<Record<keyof BonusForm, [string, Kind]>> = {
-  bonusPercent: ["Staff bonus rate", "percent"],
-  bonusWageCeiling: ["Staff bonus wage ceiling", "amount"],
-  bonusEligibilityCeiling: ["Staff bonus eligibility limit", "amount"],
 };

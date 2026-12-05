@@ -161,9 +161,12 @@ class CyclePeriodTests(SimpleTestCase):
                 day = end + timedelta(days=1)  # the next week must begin on exactly this day
 
     def test_biweekly_and_monthly_count_from_the_first_period_start_on_any_start_weekday(self):
-        # Friday weeks; a first period start of Wednesday 4 February is moved back to Friday 30 January
+        # Friday weeks; a first period start of Wednesday 4 February is moved back to Friday 30 January. Since 2026-12-04
+        # the BiWeekly / Monthly periods are windows of the WEEKLY grid (production_consolidation.py), so the Weekly cycle
+        # runs Friday weeks too; the first week is derived from the old first period start (Friday 30 January).
         ps = _Ps(
             _cycles(
+                weekly={"weekStart": "friday"},
                 biweekly={"weekStart": "friday", "anchorDate": "2026-02-04"},
                 monthly={"weekStart": "friday", "anchorDate": "2026-02-04"},
             )
@@ -187,7 +190,8 @@ class CyclePeriodTests(SimpleTestCase):
         ps = _Ps(_cycles(weekly={}, biweekly={"weekStart": "monday"}))
         resolve_cycle_period(MON, ps, "weekly")
         for cycle, label in (("biweekly", "BiWeekly"), ("monthly", "Monthly")):
-            with self.assertRaisesMessage(InvalidPeriodConfig, f"Set the first period start date for {label}"):
+            # (2026-12-04) the windows are counted from the first week, derived from the first period start until saved
+            with self.assertRaisesMessage(InvalidPeriodConfig, f"Set the first week of {label}"):
                 resolve_cycle_period(MON, ps, cycle)
 
     def test_a_period_is_exactly_one_of_the_cycles_periods_or_not(self):
@@ -311,12 +315,14 @@ class CycleSettingsTests(SimpleTestCase):
         self.assertEqual(out["biweekly"]["anchorDate"], "2026-02-01")
         self.assertEqual(out["weekly"]["weekStart"], "monday")
         self.assertIsNone(out["weekly"]["anchorDate"])
-        # (2026-12-03) plus the read-only schedule history and its one-line summary (production_schedule.py)
-        self.assertEqual(
-            set(out["monthly"]),
-            {"weekStart", "anchorDate", "lateFreeAllowance", "lateSlabs", "ownLateRules", "history", "historyText"},
-        )
+        # (2026-12-03) plus the read-only schedule history and its one-line summary (production_schedule.py); (2026-12-04)
+        # BiWeekly / Monthly also say the first week their windows are counted from (production_consolidation.py)
+        base = {"weekStart", "anchorDate", "lateFreeAllowance", "lateSlabs", "ownLateRules", "history", "historyText"}
+        self.assertEqual(set(out["weekly"]), base)
+        self.assertEqual(set(out["monthly"]), base | {"firstWeek", "firstWeekSaved", "firstWeekProblem", "windowWeeks"})
         self.assertEqual((out["monthly"]["history"], out["monthly"]["historyText"]), ([], None))
+        # Sunday 1 February moved to the first Monday week (the weekly grid) on or after it: Monday 2 February
+        self.assertEqual((out["biweekly"]["firstWeek"], out["biweekly"]["firstWeekSaved"]), ("2026-02-02", False))
 
     def test_a_save_changes_only_the_cycles_and_keys_it_names(self):
         stored = _cycles(weekly={"weekStart": "sunday"}, biweekly={"anchorDate": "2026-02-02"})
@@ -796,26 +802,37 @@ class GenerateTests(CycleDbTestCase):
         self.assertIn("Choose a pay cycle", r.json()["error"])
         self.assertEqual(self.post(GEN, {"cycle": "daily"}).status_code, 400)
 
-    def test_only_the_people_assigned_to_the_cycle_are_paid(self):
+    def test_the_weekly_page_generates_every_production_worker_whatever_their_category(self):
+        # owner 2026-12-04: weekly payroll is the single source of truth - every production worker, any category or none,
+        # each row stamped with the category (staff never)
         r = self.post(GEN, {"cycle": "weekly", **WEEK1})
         self.assertEqual(r.status_code, 201, r.content)
         body = r.json()
-        self.assertEqual((body["generated"], body["skipped"], body["alreadyGenerated"]), (2, 0, 0))
-        self.assertEqual(sorted(self.rows().values_list("employee__employee_code", flat=True)), ["GN1", "GN2"])
+        self.assertEqual((body["generated"], body["skipped"], body["alreadyGenerated"]), (4, 0, 0))
+        self.assertEqual(
+            sorted(self.rows().values_list("employee__employee_code", flat=True)), ["GN1", "GN2", "GN3", "GN4"]
+        )
         self.assertEqual(set(self.rows().values_list("pay_cycle", flat=True)), {"weekly"})
+        self.assertEqual(
+            dict(self.rows().values_list("employee__employee_code", "pay_category")),
+            {"GN1": "weekly", "GN2": "weekly", "GN3": "biweekly", "GN4": "unassigned"},
+        )
         self.assertEqual(set(SalarySlip.objects.values_list("pay_cycle", flat=True)), {"weekly"})
 
-    def test_each_cycle_pays_its_own_people_for_its_own_period_length(self):
-        self.assertEqual(self.post(GEN, {"cycle": "biweekly", **FORT1}).json()["generated"], 1)
+    def test_biweekly_is_never_generated_its_workers_are_paid_week_by_week(self):
+        r = self.post(GEN, {"cycle": "biweekly", **FORT1})
+        self.assertEqual((r.status_code, r.json()["code"]), (409, "consolidated"))
+        self.assertFalse(self.rows().exists())
+        self.post(GEN, {"cycle": "weekly", "employeeIds": [self.b1.id], **WEEK1})
         row = self.rows().get()
-        self.assertEqual((row.employee_id, row.pay_cycle, row.period_end), (self.b1.id, "biweekly", date(2026, 2, 15)))
-        self.assertEqual(row.gross_salary, Decimal("7000.00"))  # 14 shifts x 500
+        self.assertEqual((row.employee_id, row.pay_cycle, row.pay_category), (self.b1.id, "weekly", "biweekly"))
+        self.assertEqual(row.gross_salary, Decimal("3500.00"))  # 7 shifts x 500
 
     def test_the_period_must_be_one_of_the_cycles_periods(self):
-        r = self.post(GEN, {"cycle": "biweekly", **WEEK1})
+        r = self.post(GEN, {"cycle": "weekly", **FORT1})
         self.assertEqual(r.status_code, 400)
-        self.assertIn("is not a BiWeekly period", r.json()["error"])
-        self.assertIn("2026-02-02 to 2026-02-15", r.json()["error"])
+        self.assertIn("is not a Weekly period", r.json()["error"])
+        self.assertIn("2026-02-02 to 2026-02-08", r.json()["error"])
         self.assertEqual(self.post(GEN, {"cycle": "weekly", "periodStart": "2026-02-02"}).status_code, 400)
         self.assertEqual(
             self.post(GEN, {"cycle": "weekly", "periodStart": "soon", "periodEnd": "later"}).status_code, 400
@@ -835,8 +852,10 @@ class GenerateTests(CycleDbTestCase):
         after = self.get("/api/payroll/production/next-period?cycle=weekly").json()
         self.assertEqual((after["periodStart"], after["periodEnded"]), ("2026-03-02", True))
         period = {"cycle": "weekly", "periodStart": "2026-03-02", "periodEnd": "2026-03-08"}
-        # Payroll Done needs Confirm first (2026-12-03)
-        self.assertEqual(self.post("/api/payroll/production/period-confirm", period).status_code, 201)
+        # no Confirm step since 2026-12-04; the worker with no category is held so the week can be finalized
+        self.post(
+            "/api/payroll/production/hold-workers", {**period, "employeeIds": [self.u1.id], "hold": True, "reason": "x"}
+        )
         done = self.post("/api/payroll/production/period-finalize", period)
         self.assertEqual(done.status_code, 201, done.content)
         # ... then the pointer moves on
@@ -852,13 +871,13 @@ class GenerateTests(CycleDbTestCase):
         self.assertIn("is not a Weekly period", monday_week.json()["error"])
         thursday_week = self.post(GEN, {"cycle": "weekly", "periodStart": "2026-02-05", "periodEnd": "2026-02-11"})
         self.assertEqual(thursday_week.status_code, 201, thursday_week.content[:300])
-        self.assertEqual(thursday_week.json()["generated"], 2)
+        self.assertEqual(thursday_week.json()["generated"], 4)
 
-    def test_a_cycle_with_no_first_period_start_says_so(self):
+    def test_biweekly_generate_is_refused_even_without_a_first_week(self):
         _settings(prod_cycles=_cycles(weekly={"weekStart": "monday"}))
         r = self.post(GEN, {"cycle": "biweekly"})
-        self.assertEqual(r.status_code, 400)
-        self.assertIn("Set the first period start date for BiWeekly", r.json()["error"])
+        self.assertEqual(r.status_code, 409)
+        self.assertIn("generated on the Weekly page", r.json()["error"])
 
     def test_running_again_never_overwrites_payroll_that_exists(self):
         self.post(GEN, {"cycle": "weekly", **WEEK1})
@@ -866,7 +885,7 @@ class GenerateTests(CycleDbTestCase):
         row.bonus, row.final_salary, row.notes = Decimal("250.00"), row.final_salary + 250, "HR adjusted"
         row.save()
         body = self.post(GEN, {"cycle": "weekly", **WEEK1}).json()
-        self.assertEqual((body["generated"], body["alreadyGenerated"]), (0, 2))
+        self.assertEqual((body["generated"], body["alreadyGenerated"]), (0, 4))
         row.refresh_from_db()
         self.assertEqual((row.bonus, row.notes), (Decimal("250.00"), "HR adjusted"))
 
@@ -874,27 +893,30 @@ class GenerateTests(CycleDbTestCase):
         r = self.post(GEN, {"cycle": "weekly", "employeeIds": [self.w1.id], **WEEK1}).json()
         self.assertEqual((r["generated"], r["alreadyGenerated"]), (1, 0))
         self.assertEqual(list(self.rows().values_list("employee_id", flat=True)), [self.w1.id])
-        # the rest of the cycle is still to do, and the run only fills the gap
+        # the rest of the roster is still to do, and the run only fills the gap
         r = self.post(GEN, {"cycle": "weekly", **WEEK1}).json()
-        self.assertEqual((r["generated"], r["alreadyGenerated"]), (1, 1))
-        self.assertEqual(self.rows().count(), 2)
+        self.assertEqual((r["generated"], r["alreadyGenerated"]), (3, 1))
+        self.assertEqual(self.rows().count(), 4)
 
-    def test_someone_outside_the_cycle_is_refused_with_the_reason(self):
+    def test_someone_who_is_not_a_production_worker_is_refused_with_the_reason(self):
+        # every production worker is on the Weekly roster (2026-12-04): a BiWeekly one and one with no category included
         r = self.post(
             GEN, {"cycle": "weekly", "employeeIds": [self.b1.id, self.u1.id, self.staff.id, 999999], **WEEK1}
         ).json()
-        self.assertEqual(r["generated"], 0)
+        self.assertEqual(r["generated"], 2)
         reasons = {d["employeeId"]: d["reason"] for d in r["skippedDetails"]}
-        self.assertIn("Not assigned to the Weekly cycle (assigned to BiWeekly)", reasons[self.b1.id])
-        self.assertIn("no pay cycle", reasons[self.u1.id])
+        self.assertEqual(set(reasons), {self.staff.id, 999999})
         self.assertIn("Not a production employee", reasons[self.staff.id])
         self.assertIn("Not a production employee", reasons[999999])
-        self.assertFalse(self.rows().exists())
+        self.assertEqual(
+            dict(self.rows().values_list("employee_id", "pay_category")),
+            {self.b1.id: "biweekly", self.u1.id: "unassigned"},
+        )
 
     def test_an_inactive_employee_is_not_on_the_roster(self):
         self.w2.status = "inactive"
         self.w2.save()
-        self.assertEqual(self.post(GEN, {"cycle": "weekly", **WEEK1}).json()["generated"], 1)
+        self.assertEqual(self.post(GEN, {"cycle": "weekly", **WEEK1}).json()["generated"], 3)
         r = self.post(GEN, {"cycle": "weekly", "employeeIds": [self.w2.id], **WEEK1}).json()
         self.assertIn("Not an active employee", r["skippedDetails"][0]["reason"])
 
@@ -941,7 +963,7 @@ class GenerateTests(CycleDbTestCase):
                 shifts_earned=Decimal("1.50")
             )
         again = self.post(GEN, {"cycle": "weekly", "regenerate": True, **WEEK1}).json()
-        self.assertEqual(again["generated"], 1)  # w1 only
+        self.assertEqual(again["generated"], 3)  # everybody but w2 (b1 and u1 are on the Weekly roster too)
         reasons = {d["employeeId"]: d["reason"] for d in again["skippedDetails"]}
         self.assertIn(self.w2.id, reasons)  # the paid salary, with the reason
         w1_row.refresh_from_db()
@@ -950,13 +972,13 @@ class GenerateTests(CycleDbTestCase):
         self.assertEqual((w2_row.gross_salary, w2_row.final_salary), w2_before)
         self.assertEqual(w2_row.payment_status, Payroll.PAYMENT_PAID)
         # still one payslip each for the period: nothing doubled
-        self.assertEqual(self.rows().count(), 2)
+        self.assertEqual(self.rows().count(), 4)
 
     def test_days_already_paid_in_another_payslip_are_never_paid_twice(self):
         # an older payslip (no cycle), already paid (FINAL), covering the whole week
         _row(self.w1, date(2026, 2, 1), date(2026, 2, 14), payment_status="paid")
         r = self.post(GEN, {"cycle": "weekly", **WEEK1}).json()
-        self.assertEqual(r["generated"], 1)  # w2 only
+        self.assertEqual(r["generated"], 3)  # everybody but w1
         self.assertEqual(
             r["skippedDetails"][0]["reason"],
             "Already paid: every day of 2 Feb – 8 Feb 2026 is already in the production payroll for "
@@ -977,7 +999,7 @@ class GenerateTests(CycleDbTestCase):
         self.w2.salary_per_shift = None
         self.w2.save()
         r = self.post(GEN, {"cycle": "weekly", **WEEK1}).json()
-        self.assertEqual((r["generated"], r["skipped"]), (1, 1))
+        self.assertEqual((r["generated"], r["skipped"]), (3, 1))
         self.assertIn("No Salary Per Shift", r["skippedDetails"][0]["reason"])
 
     def test_a_branch_login_only_ever_pays_its_own_branch(self):
@@ -1052,7 +1074,7 @@ class ReadTests(CycleDbTestCase):
         ).json()
         self.assertEqual(Payroll.objects.count(), before)
         self.assertEqual(SalarySlip.objects.count(), 0)
-        self.assertEqual((body["totalChecked"], body["skippedCount"]), (2, 1))
+        self.assertEqual((body["totalChecked"], body["skippedCount"]), (4, 1))
         self.assertIn("No Salary Per Shift", body["skipped"][0]["reason"])
         # the week is paid for its remaining days only (5-8 Feb), not refused
         self.assertEqual(body["partial"][0]["coverage"]["payRanges"], [{"from": "2026-02-05", "to": "2026-02-08"}])
@@ -1062,7 +1084,7 @@ class ReadTests(CycleDbTestCase):
         body = self.get(
             "/api/payroll/production/skip-check?cycle=weekly&periodStart=2026-02-02&periodEnd=2026-02-08"
         ).json()
-        self.assertEqual((body["alreadyGenerated"], body["skippedCount"]), (2, 0))
+        self.assertEqual((body["alreadyGenerated"], body["skippedCount"]), (4, 0))
 
     def test_the_summary_counts_each_cycle_and_the_unassigned(self):
         _row(self.w1, date(2026, 2, 2), date(2026, 2, 8), cycle="weekly", gross="1200.00")
@@ -1071,7 +1093,11 @@ class ReadTests(CycleDbTestCase):
         self.assertEqual((body["totalProduction"], body["unassigned"]), (4, 1))
         by = {c["cycle"]: c for c in body["cycles"]}
         self.assertEqual([by[c]["assigned"] for c in CYCLES], [2, 1, 0])
-        self.assertEqual(by["weekly"]["pending"], {"records": 1, "employees": 1, "amount": 1200.0})
+        # (2026-12-04) what is not PAID yet: a Cleared row still waits for Mark as Paid
+        self.assertEqual(by["weekly"]["pending"], {"records": 2, "employees": 2, "amount": 2100.0})
+        self.assertTrue(by["weekly"]["generates"])
+        self.assertTrue(by["biweekly"]["consolidated"])
+        self.assertEqual(by["biweekly"]["firstWeek"], "2026-02-02")
         self.assertEqual(by["weekly"]["label"], "Weekly")
         self.assertEqual(by["monthly"]["days"], 28)
         self.assertTrue(all(by[c]["configured"] for c in CYCLES))
@@ -1083,7 +1109,7 @@ class ReadTests(CycleDbTestCase):
         self.assertTrue(by["weekly"]["configured"])
         self.assertFalse(by["biweekly"]["configured"])
         self.assertIsNone(by["biweekly"]["next"])
-        self.assertIn("first period start date", by["biweekly"]["configError"])
+        self.assertIn("first week of BiWeekly", by["biweekly"]["configError"])
 
     def test_next_period_and_the_period_list(self):
         nxt = self.get("/api/payroll/production/next-period?cycle=weekly").json()
@@ -1091,9 +1117,9 @@ class ReadTests(CycleDbTestCase):
         self.assertEqual(self.get("/api/payroll/production/next-period").status_code, 400)
         self.post(GEN, {"cycle": "weekly", **WEEK1})
         listing = self.get("/api/payroll/production/periods?cycle=weekly&back=4").json()
-        self.assertEqual(listing["roster"], 2)
+        self.assertEqual(listing["roster"], 4)  # every production worker (2026-12-04)
         first_week = next(p for p in listing["periods"] if p["periodStart"] == "2026-02-02")
-        self.assertEqual((first_week["generated"], first_week["paid"], first_week["periodEnded"]), (2, 0, True))
+        self.assertEqual((first_week["generated"], first_week["paid"], first_week["periodEnded"]), (4, 0, True))
         self.assertEqual(sum(1 for p in listing["periods"] if p["isNext"]), 1)
         self.assertEqual(listing["periods"][0]["periodStart"] >= listing["periods"][-1]["periodStart"], True)
 
@@ -1109,32 +1135,34 @@ class ReadTests(CycleDbTestCase):
             {
                 "generated": 1,
                 "paid": 0,
-                "ready": 0,
+                "ready": 2,
                 "blocked": 1,
                 "parked": 0,
                 "movedIn": 0,
                 "newJoiners": 0,
                 "drafts": 0,
                 "draftRows": 0,
+                "categories": {"weekly": 2, "biweekly": 1, "monthly": 0, "unassigned": 1},
             },
         )
         by = {e["employeeCode"]: e for e in body["employees"]}
-        self.assertEqual(sorted(by), ["RD1", "RD2"])
+        self.assertEqual(sorted(by), ["RD1", "RD2", "RD3", "RD4"])
+        self.assertEqual((by["RD3"]["category"], by["RD4"]["category"]), ("biweekly", "unassigned"))
         self.assertEqual(by["RD1"]["payroll"]["finalSalary"], 3500.0)
         self.assertIsNone(by["RD1"]["blockedReason"])
         self.assertIn("No Salary Per Shift", by["RD2"]["blockedReason"])
         self.assertIsNone(by["RD2"]["payroll"])
 
     def test_slips_can_be_listed_per_cycle(self):
+        # (2026-12-04) every slip is a weekly one; a page lists the slips stamped with its category
         self.post(GEN, {"cycle": "weekly", **WEEK1})
-        self.post(GEN, {"cycle": "biweekly", **FORT1})
         base = "/api/salary-slips?month=2&year=2026&employmentType=production"
         self.assertEqual(sorted(s["employeeCode"] for s in self.get(base + "&payCycle=weekly").json()), ["RD1", "RD2"])
         self.assertEqual([s["employeeCode"] for s in self.get(base + "&payCycle=biweekly").json()], ["RD3"])
         self.assertEqual(self.get(base + "&payCycle=monthly").json(), [])
-        self.assertEqual(len(self.get(base).json()), 3)
+        self.assertEqual(len(self.get(base).json()), 4)
         slip = self.get(base + "&payCycle=biweekly").json()[0]
-        self.assertEqual(slip["payCycle"], "biweekly")
+        self.assertEqual(slip["payCycle"], "weekly")
 
 
 class PeriodLookupTests(CycleDbTestCase):

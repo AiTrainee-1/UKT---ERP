@@ -47,7 +47,7 @@ from .payroll_insights import (
     slip_key,
     slips_for,
 )
-from .payroll_insights_views import ScopeError, parse_scope, scope_payrolls
+from .payroll_insights_views import ScopeError, consolidated_window, parse_scope, scope_payrolls
 from .salary_split import FIRST_PORTION, SECOND_PORTION, breakup_of, from_paise, halves, rescale, to_paise
 from .view_common import error_response as _error
 
@@ -478,6 +478,22 @@ def _statement_response(request: Request, kind: str) -> Response:
         scope = parse_scope(request, kind)
     except ScopeError as exc:
         return _error(str(exc), 400)
+    if consolidated_window(scope):
+        # the window's statement: the weekly rows of the category added up per worker (production_consolidation.py)
+        from . import production_consolidation as consolidation
+
+        window = (scope.period_start, scope.period_end)
+        payrolls = consolidation.statement_payrolls(request, scope.cycle, window)
+        if scope.department_id is not None:
+            payrolls = [p for p in payrolls if p.employee.department_id == scope.department_id]
+        if scope.employee_id is not None:
+            payrolls = [p for p in payrolls if p.employee_id == scope.employee_id]
+        if scope.branch_id is not None:
+            payrolls = [p for p in payrolls if p.employee.branch_id == scope.branch_id]
+        return Response(consolidation.statement(request, scope.cycle, window, payrolls))
+    if kind == KIND_PRODUCTION and scope.cycle == "weekly" and scope.category is None:
+        # the Weekly page's statement lists the workers IT pays (2026-12-04): category=all for every row of the week
+        scope.category = "weekly"
     staff = kind == KIND_STAFF
     info = scope.period_info()
     start, end = parse_iso_date(info["start"]), parse_iso_date(info["end"])
@@ -528,6 +544,10 @@ def staff_salary_statement(request: Request) -> Response:
 @api_view(["GET"])
 @require_hr
 def production_salary_statement(request: Request) -> Response:
-    """GET /api/payroll/production/salary-statement?cycle=&periodStart=&periodEnd=[&departmentId=&branchId=&employeeId=&status=]
-    The same statement for one period of one production pay cycle (shift columns instead of the staff day columns)."""
+    """GET /api/payroll/production/salary-statement?cycle=&periodStart=&periodEnd=[&category=][&departmentId=&branchId=
+    &employeeId=&status=]
+    The same statement for one period of one production pay cycle (shift columns instead of the staff day columns). Weekly
+    (2026-12-04): the week's workers stamped Weekly (the ones the Weekly page pays); category=biweekly / monthly /
+    unassigned / all for the others. BiWeekly / Monthly: a consolidated window = one line per worker, the weeks added up
+    (an old per-cycle period of history reads as before)."""
     return _statement_response(request, KIND_PRODUCTION)

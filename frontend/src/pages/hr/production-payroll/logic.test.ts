@@ -138,8 +138,12 @@ describe("choosing a period", () => {
       "2 Feb - 8 Feb 2026 · 12 of 14 generated · next due",
     );
     expect(periodOptionLabel(row(), 14)).toBe("2 Feb - 8 Feb 2026 · not generated");
+    expect(periodOptionLabel(row({ generated: 14, state: "finalized" }), 14)).toBe(
+      "2 Feb - 8 Feb 2026 · Payroll Done · 14 of 14 generated",
+    );
+    // the retired Confirmed state (2026-12-04) is not named any more
     expect(periodOptionLabel(row({ generated: 14, state: "confirmed" }), 14)).toBe(
-      "2 Feb - 8 Feb 2026 · Confirmed · 14 of 14 generated",
+      "2 Feb - 8 Feb 2026 · 14 of 14 generated",
     );
     expect(periodOptionLabel(row({ periodEnded: false, generated: 3 }), 0)).toBe(
       "2 Feb - 8 Feb 2026 · 3 generated · not ended yet",
@@ -232,18 +236,20 @@ describe("who Payroll skipped, from the roster", () => {
 });
 
 describe("wording", () => {
-  it("names each cycle's page", () => {
-    expect(cycleBlurb("biweekly")).toContain("Two-week calculation");
-    expect(cycleBlurb("biweekly")).toContain("14-day");
-    expect(cycleBlurb("monthly")).toContain("28-day");
+  it("names each cycle's page: Weekly generates for everybody, BiWeekly / Monthly pay windows of weeks", () => {
+    expect(cycleBlurb("weekly")).toContain("Every production worker's week is generated and finalized here");
+    expect(cycleBlurb("biweekly")).toBe(
+      "BiWeekly workers are paid every 2 weeks from their finalized weeks of Weekly payroll. Nothing is generated on this page.",
+    );
+    expect(cycleBlurb("monthly")).toContain("every 4 weeks");
   });
 
-  it("warns about people on no cycle", () => {
+  it("warns about people with no pay category", () => {
     expect(unassignedNotice(0)).toBeNull();
     expect(unassignedNotice(1)).toBe(
-      "1 production employee is not assigned to a pay cycle yet, so no payroll includes them.",
+      "1 production employee has no pay category yet. Their week is still generated on Weekly payroll, but no page pays them and a week with them in it cannot be finalized.",
     );
-    expect(unassignedNotice(5)).toContain("5 production employees are");
+    expect(unassignedNotice(5)).toContain("5 production employees have");
   });
 });
 

@@ -46,6 +46,7 @@ from ..models import (
     PayrollSettings,
 )
 from ..pf_esi import d2, production_statutory, round_up_rupee, staff_statutory
+from ..salary_revision.history import staff_employee_for_month
 from ..salary_split import FIRST_PORTION, LABELS as SPLIT_LABELS, SECOND_PORTION, effective_split
 from ..unit_labels import unit_label
 from ..user_settings import settings_for_employee
@@ -721,6 +722,9 @@ def calculate(emp: Employee, month: int, year: int, options=None, *, today: date
     """The worked-out slip of `emp` for the calendar month (the SlipResult of the API contract). Raises CannotCalculate
     with a plain reason when it cannot be worked out (no salary on the profile, a month not started ...)."""
     period = period_for(month, year, today)
+    if kind_of(emp) == KIND_STAFF:
+        # the salary and split in force for THIS month (Promotion & Increment, 2026-12-04), as the payroll engine sees it
+        emp = staff_employee_for_month(emp, month, year)
     issue = pay_issue(emp)
     if issue:
         raise CannotCalculate(issue)

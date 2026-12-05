@@ -28,6 +28,30 @@ const made = {
   leave: null as number | null,
 };
 
+// The Casual Leave policy is a Settings choice since 2026-11-23 (Settings -> Casual Leave): by default each month adds its
+// days from the start date, so 2026 gives far fewer than 12. This spec is about the fixed 12 a year, so it saves "the
+// whole year at once, 12 days" for its run and puts the policy back afterwards.
+const POLICY = "/api/casual-leave-policy";
+let policyBefore: { allocation: string; yearlyAllocation: number } | null = null;
+
+test.beforeAll(async ({ browser }, testInfo) => {
+  const page = await browser.newPage({ baseURL: testInfo.project.use.baseURL });
+  const token = await adminToken(page);
+  const before = await api(page, "GET", POLICY, undefined, token);
+  expect(before.status, JSON.stringify(before.body)).toBe(200);
+  policyBefore = { allocation: before.body.allocation, yearlyAllocation: before.body.yearlyAllocation };
+  const saved = await api(page, "PUT", POLICY, { allocation: "yearly", yearlyAllocation: 12 }, token);
+  expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+  await page.close();
+});
+
+test.afterAll(async ({ browser }, testInfo) => {
+  if (!policyBefore) return;
+  const page = await browser.newPage({ baseURL: testInfo.project.use.baseURL });
+  await api(page, "PUT", POLICY, policyBefore, await adminToken(page));
+  await page.close();
+});
+
 test.afterEach(async ({ page }) => {
   const token = await adminToken(page);
   if (made.user) await api(page, "DELETE", `/api/hr-users/${made.user}`, undefined, token);
@@ -127,15 +151,27 @@ test("Deduct days: detect the absent and on-leave days, and only the picked date
   await expect(dialog).not.toContainText("Add days");
   await expect(page.getByTestId("cf-idle")).toBeVisible();
 
-  // 1) the most days; 2) the detection runs (this month first, nothing there), then October
+  // 1) the most days; 2) the detection runs (this month first, nothing there), then back a month at a time to October
+  // (how many months back depends on today's date)
   await page.getByTestId("cf-days").fill("3");
   await expect(page.getByTestId("cf-detecting")).toContainText("Detecting attendance");
-  await expect(page.getByTestId(`cf-none-${kavya}`)).toBeVisible({ timeout: 15_000 });
-  await page.getByTestId("cf-month-prev").click();
+  const [year, month] = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" })
+    .format(new Date())
+    .split("-")
+    .map(Number);
+  const monthsBack = (year - 2026) * 12 + (month - 10);
+  expect(monthsBack, "this test needs a date after October 2026").toBeGreaterThan(0);
+  for (let i = 0; i < monthsBack; i++) {
+    await expect(page.getByTestId(`cf-none-${kavya}`)).toBeVisible({ timeout: 15_000 });
+    await page.getByTestId("cf-month-prev").click();
+  }
   await expect(page.getByTestId("cf-month")).toHaveText("October 2026");
   await expect(page.getByTestId("cf-detecting")).toBeVisible();
   await expect(page.getByTestId(`cf-result-${kavya}`)).toBeVisible({ timeout: 15_000 });
-  await expect(page.getByTestId(`cf-count-absent-${kavya}`)).toContainText("4");
+  // 5-8 October, plus 13 October: the punches on the 12th re-judge the next day too (the next-morning rule,
+  // attendance_refresh.refresh_after_punches, 2026-11-19), and with no punch of its own the 13th is Absent
+  await expect(page.getByTestId(`cf-count-absent-${kavya}`)).toContainText("5");
+  await expect(page.getByTestId(`cf-absent-${kavya}`)).toContainText("13 Oct");
   await expect(page.getByTestId(`cf-count-leave-${kavya}`)).toContainText("1");
   await expect(page.getByTestId(`cf-absent-${kavya}`)).toContainText(
     "These are the dates on which Kavya Absent was marked Absent",

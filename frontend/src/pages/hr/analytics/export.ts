@@ -638,8 +638,8 @@ export async function buildPagePdf(input: PageExportInput): Promise<jsPDF> {
   const w = await pdfWriter(pageTitle(summary.type), pageSubtitle(input), input);
   const t = summary.totals;
   w.figures([
-    { label: "Employees in scope", value: String(t.employeesInScope) },
-    { label: "With records", value: String(t.employeesWithIssues) },
+    { label: "Employees with records", value: String(t.employeesInScope), sub: "attendance in the period" },
+    { label: "With an issue", value: String(t.employeesWithIssues) },
     { label: "Needing attention", value: String(t.needingAttention), sub: "at or over a limit" },
     { label: "High", value: String(t.high), sub: "twice a limit or 3+ categories" },
   ]);

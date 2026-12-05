@@ -14,13 +14,13 @@ const block = (id: string) => ({ id, ...productionText(id) });
 
 const clock = (value: string | null | undefined): string => (value ? value.slice(0, 5) : "-");
 
-/** The example worker earns six shifts a week, so a period on each cycle holds 6, 12 or 24 shifts. */
+/** The example worker earns six shifts a week; a BiWeekly / Monthly window holds 2 / 4 such weeks. */
 const SHIFTS_A_WEEK = 6;
 
 /**
  * Settings -> Production Payroll -> "Overview" (with the chain above it): nothing is set here. It says where production pay
- * really comes from (shifts earned from the Production Shifts tab, PF / ESI on the PF & ESI tab, scaled to a month by the
- * pay cycle) and lists the production shifts that late detection measures against, with links to each place.
+ * really comes from (shifts earned from the Production Shifts tab, PF / ESI on the PF & ESI tab, a week's pay x 4 for
+ * every worker since 2026-12-04, when every payroll became a week generated on Weekly) and lists the production shifts that late detection measures against, with links to each place.
  */
 export function ShiftPanel({
   shifts,
@@ -32,12 +32,9 @@ export function ShiftPanel({
   shiftsError: boolean;
 }) {
   const production = (shifts ?? []).filter((s) => s.shiftType === "production");
-  const pay = (count: number, cycle: (typeof CYCLES)[number]) =>
-    cyclePay({ shifts: count, ratePerShift: PER_SHIFT }, cycle);
-  const samples = CYCLES.map((cycle) => {
-    const count = SHIFTS_A_WEEK * CYCLE_INFO[cycle].weeks;
-    return { cycle, ...CYCLE_INFO[cycle], count, pay: pay(count, cycle) };
-  });
+  // every worker's payroll is a week (2026-12-04): PF / ESI judges the week x 4, whatever the pay category
+  const week = cyclePay({ shifts: SHIFTS_A_WEEK, ratePerShift: PER_SHIFT }, "weekly");
+  const windows = CYCLES.filter((cycle) => cycle !== "weekly").map((cycle) => CYCLE_INFO[cycle]);
   const cyclePages = CYCLES.map((cycle) => ({
     label: `Production Payroll - ${CYCLE_INFO[cycle].label}`,
     to: CYCLE_INFO[cycle].path,
@@ -65,7 +62,7 @@ export function ShiftPanel({
           },
           {
             where: "Production Payroll - every cycle",
-            what: "pay for the period = the shifts earned on its days x the worker's Salary Per Shift, whether the period is a week, two weeks or four weeks.",
+            what: "pay for the week = the shifts earned on its days x the worker's Salary Per Shift; a BiWeekly or Monthly payment adds up 2 or 4 such weeks.",
             to: CYCLE_INFO.weekly.path,
           },
         ]}
@@ -78,8 +75,8 @@ export function ShiftPanel({
               result={formatPaise(PER_SHIFT * 150)}
             />
             <PreviewLine
-              label="A Weekly period of 6.5 shifts"
-              result={`pay ${formatPaise(pay(6.5, "weekly").gross)}`}
+              label="A week of 6.5 shifts"
+              result={`pay ${formatPaise(cyclePay({ shifts: 6.5, ratePerShift: PER_SHIFT }, "weekly").gross)}`}
               tone="info"
             />
           </PreviewCard>
@@ -119,18 +116,23 @@ export function ShiftPanel({
             to: pagePath("ctc"),
           },
         ]}
-        note="A rule's 'Full monthly salary' basis is tested on an estimated monthly pay: the period's gross x 4 on Weekly, x 2 on BiWeekly and x 1 on Monthly (a production month is four weeks). The amount deducted is the rule's percentage of the period's first-portion pay (Basic + DA + Retaining Allowance)."
+        note="Every production payslip is a week, generated on the Weekly page for every worker. A rule's 'Full monthly salary' basis is tested on the week's gross x 4 (a production month is four weeks), the same for every pay category. The amount deducted is the rule's percentage of the week's first-portion pay (Basic + DA + Retaining Allowance). A BiWeekly or Monthly payment adds up its weeks and their deductions."
         preview={
           <PreviewCard
-            scenario={`The same worker, ${formatPaise(PER_SHIFT * 100)} a shift and ${SHIFTS_A_WEEK} shifts a week, paid on each cycle: what the rules see.`}
+            scenario={`A worker earning ${formatPaise(PER_SHIFT * 100)} a shift and ${SHIFTS_A_WEEK} shifts a week: what the rules see, whatever their pay category.`}
             testId="production-pf-esi-preview"
           >
-            {samples.map((s) => (
+            <PreviewLine
+              label={`One week: ${SHIFTS_A_WEEK} shifts = ${formatPaise(week.gross)}, estimate ${formatPaise(week.monthlyEstimate)} (x${CYCLE_INFO.weekly.monthlyFactor})`}
+              result={`rules tested on ${formatPaise(week.monthlyEstimate)} a month`}
+              tone="info"
+              testId="production-pf-esi-week"
+            />
+            {windows.map((w) => (
               <PreviewLine
-                key={s.cycle}
-                label={`${s.label}: ${s.count} shifts = ${formatPaise(s.pay.gross)}, estimate ${formatPaise(s.pay.monthlyEstimate)} (x${s.monthlyFactor})`}
-                result={`rules tested on ${formatPaise(s.pay.monthlyEstimate)} a month`}
-                tone="info"
+                key={w.label}
+                label={`${w.label}: ${w.weeks} such weeks`}
+                result={`each week tested on ${formatPaise(week.monthlyEstimate)}; the payment adds up the ${w.weeks} weeks' deductions`}
               />
             ))}
           </PreviewCard>

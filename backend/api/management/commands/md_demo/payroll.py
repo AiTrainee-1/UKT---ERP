@@ -27,6 +27,7 @@ from types import SimpleNamespace
 
 from api import pf_esi
 from api.attendance_final import late_pool_summary
+from api.bonus.rules import rules_for as bonus_rules_for
 from api.models import (
     Advance,
     AdvanceRepayment,
@@ -171,13 +172,19 @@ def advance_deductions(
 # ─── slips ────────────────────────────────────────────────────────────────────────────────────────────────────
 
 
+def _category(p: Person) -> str:
+    return "production" if p.kind == "production" else "staff"
+
+
 def _bonus_rules(world: World, p: Person) -> tuple[Decimal, Decimal, Decimal]:
-    """(rate %, wage ceiling, eligibility ceiling) of this person's class: staff and production have their own bonus
-    settings (the engine's growth_views.bonus_rules_for)."""
-    s = world.settings
-    if p.kind == "production":
-        return s.prod_bonus_percent, s.prod_bonus_wage_ceiling, s.prod_bonus_eligibility_ceiling
-    return s.bonus_percent, s.bonus_wage_ceiling, s.bonus_eligibility_ceiling
+    """(rate %, wage ceiling, eligibility ceiling) of this person's category: staff and production have their own bonus
+    settings (Settings -> Bonus, api/bonus/rules.py; the company's values, read once per category)."""
+    seen = world.extra.setdefault("bonus_rules", {})
+    category = _category(p)
+    if category not in seen:
+        seen[category] = bonus_rules_for(category)
+    rules = seen[category]
+    return rules.percent, rules.wage_ceiling, rules.eligibility_ceiling
 
 
 def _bonus_amount(world: World, p: Person) -> Decimal:
@@ -552,6 +559,7 @@ def create_payroll(world: World) -> None:
                 Bonus(
                     employee=p.emp,
                     financial_year=fy_label,
+                    category=_category(p),
                     records_considered=12,
                     calculation_base=_d2(min(monthly / 2, wage_ceiling) * 12),
                     bonus_percent_applied=percent,

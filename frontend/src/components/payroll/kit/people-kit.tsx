@@ -1,4 +1,13 @@
-import { createContext, useCallback, useContext, useMemo, useState, type ComponentType, type ReactNode } from "react";
+import {
+  Fragment,
+  createContext,
+  useCallback,
+  useContext,
+  useMemo,
+  useState,
+  type ComponentType,
+  type ReactNode,
+} from "react";
 import { useSearch } from "wouter";
 import { ExternalLink, FileSpreadsheet, FileText, Loader2, Lock, RotateCcw, Search, UserRound, X } from "lucide-react";
 import {
@@ -635,6 +644,7 @@ export function PeopleList<R extends { employeeId: number; name: string }>({
   prefix,
   label,
   rowClass,
+  expanded,
   page,
   totalPages,
   onPage,
@@ -654,12 +664,19 @@ export function PeopleList<R extends { employeeId: number; name: string }>({
   /** The list's name for screen readers: "Held salaries". */
   label: string;
   rowClass?: (row: R) => string | undefined;
+  /**
+   * What a row shows under itself while it is opened (the caller keeps which rows are open, with a row action): a full-width
+   * line under the table row, and under the card's fields. Null / undefined: the row is closed. Leave out for none.
+   */
+  expanded?: (row: R) => ReactNode;
   page: number;
   totalPages: number;
   onPage: (page: number) => void;
 }) {
   const { ui, tone } = useAccent();
   const ticked = shown.filter((r) => picked.has(r.employeeId)).length;
+  // every column of the table: the tick box, the person, the columns and the actions (a hidden column still counts)
+  const span = columns.length + 2 + (selectable ? 1 : 0);
   return (
     <>
       <div className="mt-3 hidden border-t border-slate-100 xl:block">
@@ -688,37 +705,46 @@ export function PeopleList<R extends { employeeId: number; name: string }>({
           <TableBody>
             {rows.map((row) => {
               const on = picked.has(row.employeeId);
+              const extra = expanded?.(row);
               return (
-                <TableRow
-                  key={row.employeeId}
-                  className={cn("align-top", rowClass?.(row), on && cn(ui.pickedRow, tone.rowHover))}
-                  data-state={on ? "selected" : undefined}
-                  data-testid={`${prefix}-row-${row.employeeId}`}
-                >
-                  {selectable && (
-                    <TableCell className={cn(FIRST, "w-10 pt-4")}>
-                      <SelectBox
-                        checked={on}
-                        onChange={(v) => onToggle(row.employeeId, v)}
-                        label={`Select ${row.name}`}
-                        testId={`${prefix}-select-${row.employeeId}`}
-                      />
+                <Fragment key={row.employeeId}>
+                  <TableRow
+                    className={cn("align-top", rowClass?.(row), on && cn(ui.pickedRow, tone.rowHover))}
+                    data-state={on ? "selected" : undefined}
+                    data-testid={`${prefix}-row-${row.employeeId}`}
+                  >
+                    {selectable && (
+                      <TableCell className={cn(FIRST, "w-10 pt-4")}>
+                        <SelectBox
+                          checked={on}
+                          onChange={(v) => onToggle(row.employeeId, v)}
+                          label={`Select ${row.name}`}
+                          testId={`${prefix}-select-${row.employeeId}`}
+                        />
+                      </TableCell>
+                    )}
+                    <TableCell className={cn("py-3", !selectable && FIRST)}>
+                      <div className="max-w-[13rem] 2xl:max-w-[16rem]">
+                        {person(row, { prefix, card: false, size: 32 })}
+                      </div>
                     </TableCell>
-                  )}
-                  <TableCell className={cn("py-3", !selectable && FIRST)}>
-                    <div className="max-w-[13rem] 2xl:max-w-[16rem]">
-                      {person(row, { prefix, card: false, size: 32 })}
-                    </div>
-                  </TableCell>
-                  {columns.map((c) => (
-                    <TableCell key={c.key} className={cn("py-3", c.className)} data-column={c.key}>
-                      {c.cell(row, { prefix, card: false })}
+                    {columns.map((c) => (
+                      <TableCell key={c.key} className={cn("py-3", c.className)} data-column={c.key}>
+                        {c.cell(row, { prefix, card: false })}
+                      </TableCell>
+                    ))}
+                    <TableCell className={cn("py-3 text-right", LAST)}>
+                      <RowActions>{actions(row, prefix)}</RowActions>
                     </TableCell>
-                  ))}
-                  <TableCell className={cn("py-3 text-right", LAST)}>
-                    <RowActions>{actions(row, prefix)}</RowActions>
-                  </TableCell>
-                </TableRow>
+                  </TableRow>
+                  {extra ? (
+                    <TableRow className="hover:bg-transparent" data-testid={`${prefix}-expanded-${row.employeeId}`}>
+                      <TableCell colSpan={span} className="bg-slate-50/60 px-4 py-3">
+                        {extra}
+                      </TableCell>
+                    </TableRow>
+                  ) : null}
+                </Fragment>
               );
             })}
           </TableBody>
@@ -732,6 +758,7 @@ export function PeopleList<R extends { employeeId: number; name: string }>({
         {rows.map((row) => {
           const on = picked.has(row.employeeId);
           const cardPrefix = `${prefix}-card`;
+          const extra = expanded?.(row);
           return (
             <li
               key={row.employeeId}
@@ -758,6 +785,7 @@ export function PeopleList<R extends { employeeId: number; name: string }>({
                     </CardField>
                   ))}
               </dl>
+              {extra ? <div data-testid={`${cardPrefix}-expanded-${row.employeeId}`}>{extra}</div> : null}
               <div className="flex justify-end border-t border-slate-100 pt-2">
                 <RowActions>{actions(row, cardPrefix)}</RowActions>
               </div>

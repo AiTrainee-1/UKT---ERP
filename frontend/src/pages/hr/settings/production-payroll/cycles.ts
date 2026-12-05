@@ -120,6 +120,31 @@ export const CYCLE_INFO: Record<PayCycle, CycleInfo> = {
   },
 };
 
+/**
+ * (2026-12-04, weekly source of truth) BiWeekly and Monthly are not generated any more: each is a WINDOW of 2 / 4
+ * consecutive weeks of the Weekly payroll, counted from the category's first week (production_consolidation.py), finalized
+ * and paid on its own page. Only Weekly has a week start, a first period start, a schedule and late rules of its own.
+ */
+export type ConsolidatedCycle = Exclude<PayCycle, "weekly">;
+
+export const isConsolidated = (cycle: PayCycle): cycle is ConsolidatedCycle => cycle !== "weekly";
+
+/** A window of a consolidated cycle in words. */
+export const WINDOW_WORDS: Record<ConsolidatedCycle, { length: string; year: string }> = {
+  biweekly: {
+    length: "2 weeks (14 days)",
+    year: "2 consecutive weeks of the Weekly payroll, paid every two weeks: 26 windows a year",
+  },
+  monthly: {
+    length: "4 weeks (28 days)",
+    year: "4 consecutive weeks of the Weekly payroll, not a calendar month: 13 windows a year",
+  },
+};
+
+/** The one line on a BiWeekly / Monthly card: what it is made of and whose rules apply. */
+export const consolidatedLine = (cycle: ConsolidatedCycle): string =>
+  `${CYCLE_INFO[cycle].label} pays ${CYCLE_INFO[cycle].weeks} consecutive weeks of the Weekly payroll. Weeks, their start day and the late rules are the Weekly ones (Settings -> Production Payroll -> Weekly) and apply to every production worker.`;
+
 /** The weekdays a cycle's weeks may start on, in the order the dropdown lists them (production_cycles.py WEEKDAYS). */
 export const WEEK_STARTS: readonly WeekStart[] = [
   "monday",
@@ -298,7 +323,11 @@ export const LENGTH_WORDS: Record<PayCycle, { days: string; weeks: string }> = {
   monthly: { days: "28 days", weeks: "Monthly = four weeks (28 days), not a calendar month: 13 payslips a year" },
 };
 
-/** The PF / ESI monthly estimate of a cycle's payslip, in plain words (pf_esi.py production_amounts). */
+/**
+ * The PF / ESI monthly estimate of a cycle's payslip, in plain words (pf_esi.py production_amounts). Since 2026-12-04 every
+ * production row is a WEEK (BiWeekly / Monthly add the weeks up), so the Weekly factor applies to everyone; the BiWeekly /
+ * Monthly words describe their old per-cycle payslips only.
+ */
 export const FACTOR_WORDS: Record<PayCycle, string> = {
   weekly: "One week's pay times four is the monthly pay the PF and ESI rules are tested on.",
   biweekly: "Two weeks' pay times two is the monthly pay the PF and ESI rules are tested on.",

@@ -15,7 +15,8 @@ import { cn } from "@/lib/utils";
 import { pct, plural, type Insight, type InsightAction, type LevelFilter } from "./logic";
 import type { AnalyticsTab, Totals } from "./types";
 
-/** In scope, with records, needing attention, high: the last three narrow the list below when clicked. */
+/** With records in the period, with an issue, needing attention, high: the last three narrow the list below when
+ *  clicked. Only employees with records in the period count (owner 2026-12-04). */
 export function SummaryBand({
   totals,
   tab,
@@ -33,21 +34,21 @@ export function SummaryBand({
   return (
     <div className="grid grid-cols-2 gap-3 xl:grid-cols-4" data-testid="analytics-kpis">
       <KpiTile
-        label="Employees in scope"
+        label="Employees with records"
         value={t.employeesInScope}
-        sub={`${tab === "staff" ? "Staff" : "Production"} employees for these filters`}
+        sub={`${tab === "staff" ? "Staff" : "Production"} employees with attendance in the period`}
         icon={Users}
         tone="bg-slate-100 text-slate-800"
         loading={loading}
         testId="kpi-scope"
       />
       <KpiTile
-        label="With records"
+        label="With an issue"
         value={t.employeesWithIssues}
         sub={
           t.employeesInScope
-            ? `${pct(t.employeesWithIssues / t.employeesInScope)} of those in scope`
-            : "in any category"
+            ? `${pct(t.employeesWithIssues / t.employeesInScope)} of them, in any check`
+            : "in any check"
         }
         icon={Activity}
         tone="bg-blue-50 text-blue-800"
@@ -151,6 +152,6 @@ export function Insights({
   );
 }
 
-/** "12 employees with records, 4 need attention": said once per answer for a screen reader. */
+/** "12 employees with an issue, 4 need attention": said once per answer for a screen reader. */
 export const resultSentence = (t: Totals): string =>
-  `${plural(t.employeesWithIssues, "employee")} with records, ${t.needingAttention} needing attention, ${t.high} high, of ${t.employeesInScope} in scope.`;
+  `${plural(t.employeesWithIssues, "employee")} with an issue, ${t.needingAttention} needing attention, ${t.high} high, of ${t.employeesInScope} with records in the period.`;

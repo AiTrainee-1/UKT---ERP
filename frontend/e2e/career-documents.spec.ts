@@ -2,9 +2,10 @@ import { expect, test, type Page } from "@playwright/test";
 import { loginAsHr } from "./helpers";
 
 // Promotion, Salary Increment and Documents (the "career" pages): the summary cards, finding people, the before / after
-// checks on the forms, applying a promotion / increment, the history lists with their search and filters, the "due"
-// lists, and the document tracker with uploads. Everything made here is called CAR-* (employees), "CAR Dept" and
-// "CAR *" (designations) and is removed again, so the other specs only ever see the seed data.
+// checks on the forms, applying a promotion / raising an increment (approved by the Department Head through its link),
+// the history lists with their search and filters, the "due" lists, and the document tracker with uploads. Everything
+// made here is called CAR-* (employees), "CAR Dept" and "CAR *" (designations) and is removed again, so the other specs
+// only ever see the seed data.
 
 async function api(page: Page, method: string, url: string, data?: unknown) {
   const token = await page.evaluate(() => localStorage.getItem("uk_textile_token"));
@@ -71,6 +72,66 @@ async function seed(page: Page) {
     supervisor: supervisor as { id: number },
     dept: dept as { id: number },
   };
+}
+
+const FAKE_META = "http://127.0.0.1:8190";
+
+/** Today in India (the clock the server uses), "YYYY-MM-DD": an increment effective today applies on approval. */
+const today = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
+
+/** Devika (CAR-S2) becomes Carla's (CAR-S1) Department Head: a staff salary change needs the HOD's approval. */
+async function makeHod(page: Page) {
+  const manager = await api(page, "POST", "/api/department-managers", { employeeCode: "CAR-S2" });
+  expect(manager.status, JSON.stringify(manager.body)).toBe(201);
+  const assign = await api(page, "POST", `/api/department-managers/${manager.body.id}/employees`, {
+    employeeCode: "CAR-S1",
+  });
+  expect(assign.status, JSON.stringify(assign.body)).toBeLessThan(300);
+}
+
+/** An employee's salary change requests (Staff page), newest first. */
+const requestsOf = async (page: Page, employeeId: number) =>
+  (await api(page, "GET", `/api/increments/staff/requests?employeeId=${employeeId}`)).body.results as {
+    id: number;
+    status: string;
+  }[];
+
+/** The token of the last approval link the fake WhatsApp API received (the link goes to the approver only). */
+async function approvalToken(page: Page): Promise<string> {
+  let token = "";
+  await expect
+    .poll(
+      async () => {
+        const sent = (await (await page.request.get(`${FAKE_META}/messages`)).json()) as unknown[];
+        const links = sent.map((m) => JSON.stringify(m).match(/\/salary-approval\/([A-Za-z0-9_-]{20,})/)?.[1]);
+        token = links.filter(Boolean).pop() ?? "";
+        return token;
+      },
+      { message: "the approval link reached the fake WhatsApp API", timeout: 15_000 },
+    )
+    .not.toBe("");
+  return token;
+}
+
+/** A staff increment raised through the API and approved through its link: it takes effect at once (effective today). */
+async function approvedIncrement(page: Page, code: string, newAmount: number, reason: string) {
+  const emp = (await employees(page, code))[0];
+  await page.request.post(`${FAKE_META}/reset`);
+  const raised = await api(page, "POST", "/api/increments/staff/requests", {
+    employeeId: emp.id,
+    type: "increment",
+    newAmount: newAmount.toFixed(2),
+    effectiveDate: today(),
+    reason,
+    submit: true,
+  });
+  expect(raised.status, JSON.stringify(raised.body)).toBe(201);
+  expect(raised.body.status).toBe("pending");
+  const decided = await page.request.post(`/api/salary-approval/${await approvalToken(page)}/decide`, {
+    data: { decision: "approve", note: "" },
+  });
+  expect(decided.status(), await decided.text()).toBe(200);
+  expect((await employees(page, code))[0].salaryAmount).toBe(newAmount);
 }
 
 /** Picks an employee in the portal's search-and-select box by typing their code. */
@@ -197,45 +258,80 @@ test.describe("Promotion", () => {
   });
 });
 
+// Owner 2026-12-04: a salary changes only through Promotion & Increment. HR raises the change on the Staff page (with the
+// exact new salary previewed), the employee's Department Head approves it through a secure single-use link (WhatsApped
+// to the fake Meta API here), and only then is the salary updated and the change in the history, due list and insights.
+// Devika (CAR-S2) is made Carla's (CAR-S1) Department Head for this; she goes again with the CAR-* clean up.
 test.describe("Salary Increment", () => {
   test("applying an increment previews the exact new salary, confirms, and updates the salary", async ({ page }) => {
-    await page.goto("/hr/increment");
-    await expect(page.getByRole("heading", { name: "Salary Increment" })).toBeVisible();
-    await pickEmployee(page, "increment-employee-select", "CAR-S1");
-    await expect(page.getByTestId("emp-current")).toContainText("₹20,000");
-    await expect(page.getByTestId("increment-submit")).toBeDisabled();
+    const s1 = (await employees(page, "CAR-S1"))[0];
+    // every other way to change a salary is refused (409 salary_locked): the old direct increment and the edit form
+    const direct = await api(page, "POST", "/api/increments", {
+      employeeId: s1.id,
+      percent: 10,
+      effectiveDate: today(),
+    });
+    expect([direct.status, direct.body?.code]).toEqual([409, "salary_locked"]);
+    const edit = await api(page, "PATCH", `/api/employees/${s1.id}`, { salaryAmount: 22000 });
+    expect([edit.status, edit.body?.code]).toEqual([409, "salary_locked"]);
 
-    await page.getByTestId("quick-10").click();
-    await expect(page.getByTestId("preview-new-salary")).toContainText("₹22,000");
-    await expect(page.getByTestId("preview-increase")).toContainText("₹2,000");
+    await makeHod(page);
+    await page.request.post(`${FAKE_META}/reset`);
+    await page.goto("/hr/increment");
+    await expect(page.getByRole("heading", { name: "Promotion & Increment" })).toBeVisible();
+
+    // the Staff page opens the raise form for the employee asked for (?employee=), with the approver named
+    await page.goto(`/hr/increment/staff?employee=${s1.id}`);
+    const dialog = page.getByTestId("raise-dialog");
+    await expect(dialog.getByTestId("raise-current-amount")).toContainText("₹20,000.00", { timeout: 30_000 });
+    await expect(dialog.getByTestId("raise-approver")).toContainText("Devika");
+    await expect(dialog.getByTestId("raise-blocked")).toHaveCount(0);
+
+    await dialog.getByTestId("raise-by").click();
+    await page.getByRole("option", { name: "A percentage of the current salary" }).click();
+    await dialog.getByTestId("raise-percent").fill("10");
+    await expect(dialog.getByTestId("raise-preview")).toContainText("₹22,000.00");
+    await expect(dialog.getByTestId("raise-change")).toContainText("+₹2,000.00 (+10%)");
 
     // a custom value with decimals is worked out to the paisa, like the server does it
-    await page.getByTestId("custom-percent").fill("7.5");
-    await expect(page.getByTestId("preview-new-salary")).toContainText("₹21,500");
+    await dialog.getByTestId("raise-percent").fill("7.5");
+    await expect(dialog.getByTestId("raise-preview")).toContainText("₹21,500.00");
 
-    // a nonsense value is explained, not previewed
-    await page.getByTestId("custom-percent").fill("0");
-    await expect(page.getByTestId("inc-errors")).toContainText("more than 0");
-    await expect(page.getByTestId("increment-submit")).toBeDisabled();
+    // a value that does not raise the salary is explained, and nothing is sent
+    await dialog.getByTestId("raise-percent").fill("0");
+    await expect(dialog.getByTestId("raise-change")).toHaveText("No change in the amount");
+    await dialog.getByTestId("raise-date").fill(today());
+    await dialog.getByTestId("raise-reason").fill("CAR appraisal");
+    await dialog.getByTestId("raise-send").click();
+    await expect(dialog).toContainText("An increment must raise the salary");
+    expect(await requestsOf(page, s1.id)).toHaveLength(0);
 
-    await page.getByTestId("quick-10").click();
-    await page.getByTestId("inc-notes").fill("CAR appraisal");
-    await page.getByTestId("increment-submit").click();
-    await expect(page.getByTestId("increment-confirm")).toContainText("₹22,000");
-    await page.getByTestId("increment-confirm-yes").click();
-    await expect(page.getByTestId("salary-timeline")).toContainText("₹22,000");
+    // sent for approval: the salary does not change yet
+    await dialog.getByTestId("raise-percent").fill("10");
+    await dialog.getByTestId("raise-send").click();
+    await expect(page.getByText(/^Sent to Devika Career for approval/).first()).toBeVisible();
+    await expect(dialog).toHaveCount(0);
+    expect((await requestsOf(page, s1.id)).map((r) => r.status)).toEqual(["pending"]);
+    expect((await employees(page, "CAR-S1"))[0].salaryAmount).toBe(20000);
+
+    // the Department Head opens the link (no login), sees the change and approves it
+    const token = await approvalToken(page);
+    await page.goto(`/salary-approval/${token}`);
+    await expect(page.getByTestId("link-current")).toContainText("₹20,000.00", { timeout: 30_000 });
+    await expect(page.getByTestId("link-new")).toContainText("₹22,000.00");
+    await page.getByTestId("link-approve").click();
+    await expect(page.getByTestId("link-dialog-approve")).toContainText("₹22,000.00");
+    await page.getByTestId("link-confirm").click();
+    await expect(page.getByTestId("link-outcome")).toBeVisible();
+
+    // only now is the salary updated
     expect((await employees(page, "CAR-S1"))[0].salaryAmount).toBe(22000);
+    expect((await requestsOf(page, s1.id)).map((r) => r.status)).toEqual(["applied"]);
   });
 
   test("the history lists, filters and exports; the due list drops the person who just had one", async ({ page }) => {
-    const s1 = (await employees(page, "CAR-S1"))[0];
-    const res = await api(page, "POST", "/api/increments", {
-      employeeId: s1.id,
-      percent: 10,
-      effectiveDate: "2026-09-01",
-      notes: "CAR hist",
-    });
-    expect(res.status, JSON.stringify(res.body)).toBe(201);
+    await makeHod(page);
+    await approvedIncrement(page, "CAR-S1", 22000, "CAR hist");
 
     await page.goto("/hr/increment");
     await page.getByRole("tab", { name: /^History/ }).click();
@@ -256,8 +352,8 @@ test.describe("Salary Increment", () => {
   });
 
   test("insights show the department breakdown once there is data", async ({ page }) => {
-    const s1 = (await employees(page, "CAR-S1"))[0];
-    await api(page, "POST", "/api/increments", { employeeId: s1.id, percent: 5, effectiveDate: "2026-09-01" });
+    await makeHod(page);
+    await approvedIncrement(page, "CAR-S1", 21000, "CAR insights");
     await page.goto("/hr/increment");
     await page.getByRole("tab", { name: /^Insights/ }).click();
     await expect(page.getByTestId("insights-departments")).toContainText("CAR Dept");

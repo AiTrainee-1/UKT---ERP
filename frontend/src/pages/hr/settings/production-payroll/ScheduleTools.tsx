@@ -262,8 +262,8 @@ export function RemoveGeneratedPayroll({
         </div>
       )}
       <p className="text-[11px] leading-snug text-slate-500">
-        Drafts only: a confirmed, finalized or paid period is refused, a salary marked Paid and a Missed Payroll row are
-        never touched. Inactive workers&apos; drafts go too.
+        Drafts only: a finalized or paid period is refused, a salary marked Paid and a Missed Payroll row are never
+        touched. Inactive workers&apos; drafts go too.
       </p>
       <AlertDialog open={target !== null} onOpenChange={(next) => !next && !remove.isPending && close()}>
         <AlertDialogContent data-testid={`${cycle}-remove-dialog`}>

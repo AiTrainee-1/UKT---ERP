@@ -360,6 +360,13 @@ def _resolve_employee_relations(data: dict, request: Request, ctx=None) -> tuple
     return {"department": dept, "designation": desig, "branch_id": branch_id}, warnings, notes
 
 
+def _rate_or_none(value) -> Decimal | None:
+    try:
+        return parse_decimal(value) if value not in (None, "") else None
+    except Exception:
+        return None
+
+
 def _create_employee_from_data(
     data: dict, request: Request, strict: bool = True, ctx=None,
 ) -> tuple[Employee | None, str | None, list[str]]:
@@ -426,6 +433,18 @@ def _create_employee_from_data(
     breakup, split_error = salary_split.resolve(salary_amount, data.get("salaryBreakup"), None, total_changed=True)
     if split_error:
         return None, split_error, []
+    # A production worker's rate split (Basic + optional others = the rate; Promotion & Increment 2026-12-04): optional,
+    # none = the whole rate is Basic.
+    production_parts = None
+    if data.get("productionSplit") not in (None, ""):
+        from .salary_revision import production_split
+
+        production_parts, ps_error = production_split.resolve(
+            _rate_or_none(data.get("salaryPerShift")), data.get("productionSplit"), None
+        )
+        if ps_error:
+            return None, ps_error, []
+        production_parts = production_split.to_json(production_parts)
 
     # One savepoint around the writes: a value the database refuses (a salary too big for the column, say) fails this
     # employee alone, and takes neither the Unit Code number nor anything else of theirs with it.
@@ -453,6 +472,7 @@ def _create_employee_from_data(
             salary_amount=salary_amount,
             **({salary_split.COLUMNS[c]: breakup[c] for c in salary_split.COMPONENTS} if breakup else {}),
             salary_per_shift=parse_decimal(data.get("salaryPerShift")),
+            production_split=production_parts,
             bank_name=data.get("bankName") or None,
             bank_account=data.get("bankAccount") or None,
             bank_ifsc=data.get("bankIfsc") or None,
@@ -529,6 +549,15 @@ def _employee_update_locked(request: Request, pk: int) -> Response:
     original_branch_id = emp.branch_id
     original_salary = emp.salary_amount
     original_org = (emp.employment_type, emp.department_id, emp.designation_id)
+
+    # The salary is locked after creation (Promotion & Increment, owner 2026-12-04): a change of the salary, the rate per
+    # shift or their splits is refused here (the Employee Profile saves through this view too). The same values sent
+    # back, or a salary that is still empty being filled, pass.
+    from .salary_revision import lock as salary_lock
+
+    locked = salary_lock.refusal(emp, request.data)
+    if locked:
+        return Response(salary_lock.refusal_body(locked), status=409)
 
     # Handle department: prefer departmentId (int FK); a plain name is looked up
     # (and created) below, once the branch it belongs to is known.
@@ -654,6 +683,15 @@ def _employee_update_locked(request: Request, pk: int) -> Response:
             if split_error:
                 return _error(split_error)
             salary_split.apply_to_employee(emp, parts)
+    # The production rate split (Promotion & Increment): the lock above only lets through the split shown now or one for a
+    # rate set for the first time in this save; it is checked against the rate and kept.
+    if request.data.get("productionSplit") not in (None, "") and emp.salary_per_shift:
+        from .salary_revision import production_split
+
+        ps_parts, ps_error = production_split.resolve(emp.salary_per_shift, request.data.get("productionSplit"), None)
+        if ps_error:
+            return _error(ps_error)
+        emp.production_split = production_split.to_json(ps_parts)
     # A department / designation sent as a NAME (an integration, a script; the HR forms send ids) is matched by name
     # and created when it does not exist yet, so the employee always ends up with what was asked for. Last, after
     # every check above, so a refused request leaves nothing behind.

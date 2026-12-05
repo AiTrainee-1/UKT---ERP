@@ -31,7 +31,11 @@ const PAGES_WITHOUT_REFRESH: (string | RegExp)[] = [
   "/hr/attendance/attendance-notify",
   "/hr/promotion",
   "/hr/increment",
+  "/hr/increment/staff",
+  "/hr/increment/production",
   "/hr/bonus",
+  "/hr/bonus/staff",
+  "/hr/bonus/production",
   "/hr/id-cards",
   "/hr/payroll",
   // One payroll's details page (staff; the production one is covered by the Production Payroll entry below): it has a
@@ -50,8 +54,8 @@ const PAGES_WITHOUT_REFRESH: (string | RegExp)[] = [
   /^\/hr\/compensation(\/|$)/,
   // Loan & Advance (the Settlement page until 2026-11-27): the Overview and its Salary Advance / Term Loan pages
   /^\/hr\/(settlement|loan(&|%26)advance)(\/|$)/,
-  // Analytics puts the Refresh button in its title row, beside Export
-  "/hr/analytics",
+  // Analytics puts the Refresh button in its title row, beside Export: its Staff and Production pages (2026-12-04)
+  /^\/hr\/analytics(\/|$)/,
   // Salary Slip puts the Refresh button in its title row, beside the month
   "/hr/salary-slip",
   // Missed Payroll puts the Refresh button in its title row, beside the month

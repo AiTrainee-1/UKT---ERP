@@ -97,16 +97,20 @@ test.describe("Rules and skipped employees", () => {
   test("the Rules view shows the rules configured in Settings and the rules assigned to each employee", async ({
     page,
   }) => {
-    await openAs(page, adminToken, `${FEB}&view=rules`);
-    await expect(page.getByText("Rules configured on the Settings page")).toBeVisible();
-    await expect(page.getByText("Rules assigned to each employee")).toBeVisible();
-    // every rule says where it is changed
-    await expect(page.getByRole("link", { name: /Edit in Settings/ }).first()).toHaveAttribute(
+    // the Rules page (Staff Payroll restructure, 2026-12-03): one section at a time, picked on the left (?rsec=)
+    await openAs(page, adminToken, `${FEB}&view=rules&rsec=attendance`);
+    await expect(page.getByTestId("staff-rules")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId("rules-nav-attendance")).toHaveAttribute("aria-current", "true");
+    // a rule configured in Settings says where it is changed
+    await expect(page.getByTestId("rule-link").filter({ hasText: "Change in Settings" }).first()).toHaveAttribute(
       "href",
       /\/hr\/settings\?tab=/,
     );
-    await expect(page.getByText("Asha Kumar").first()).toBeVisible();
-    await expect(page.getByText("Ravi Nair").first()).toBeVisible();
+    // the rules assigned to each employee are their own section
+    await page.getByTestId("rules-nav-employees").click();
+    await expect(page.getByTestId("rules-nav-employees")).toHaveAttribute("aria-current", "true");
+    await expect(page.getByTestId("rules-employee-E2E001")).toContainText("Asha Kumar");
+    await expect(page.getByTestId("rules-employee-E2E002")).toContainText("Ravi Nair");
   });
 
   test("the record cards carry each employee's rules and issue badges", async ({ page }) => {
@@ -118,10 +122,14 @@ test.describe("Rules and skipped employees", () => {
   });
 
   test("Skipped lists who was skipped and why, and the count follows the month", async ({ page }) => {
+    // the Skipped page (Staff Payroll restructure, 2026-12-03): one row per skipped employee, the reason and the fix
     await openAs(page, adminToken, `${FEB}&view=skipped`);
-    await expect(page.getByText("1 of 3 employees was skipped")).toBeVisible();
-    await expect(page.getByText("Meena Nosalary")).toBeVisible();
-    await expect(page.getByText("No salary amount").first()).toBeVisible();
+    await expect(page.getByTestId("staff-skipped-count")).toHaveText("1", { timeout: 30_000 });
+    const rows = page.getByTestId("staff-skipped-page").locator('tr[data-testid^="staff-skipped-row-"]');
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first()).toContainText("Meena Nosalary");
+    await expect(rows.first()).toContainText("No salary");
+    await expect(rows.first()).toContainText("No monthly salary on the profile.");
   });
 });
 
@@ -341,12 +349,14 @@ test.describe("Who may see what", () => {
     await expect(card(page, "Ravi Nair")).toBeVisible({ timeout: 30_000 });
     await expect(page.getByTestId("staff-generate-open")).toBeDisabled();
     await expect(page.getByTestId("staff-export-bank")).toBeDisabled();
-    await expect(card(page, "Ravi Nair").getByRole("button", { name: /Mark as Cleared/ })).toBeDisabled();
+    // This Month (2026-12-03) offers Mark as Cleared only to a role with the payroll_mark_cleared approval: none here
+    await expect(card(page, "Ravi Nair").getByRole("button", { name: /Mark as Cleared/ })).toHaveCount(0);
     // reading is untouched: filters, views, the export menu, the details link
     await page.getByTestId("staff-pf-search").fill("Ravi");
     await expect(card(page, "Asha Kumar")).toHaveCount(0);
     await page.getByTestId("view-skipped").click();
-    await expect(page.getByText("Meena Nosalary")).toBeVisible();
+    // (the Skipped page has the table and, for narrow screens, cards: the table's row is the one shown at 1280px)
+    await expect(page.getByText("Meena Nosalary").first()).toBeVisible();
     await page.getByTestId("view-this_month").click();
     await expect(page.getByTestId("staff-export")).toBeEnabled();
 
@@ -545,18 +555,24 @@ test.describe("Details page", () => {
     await expect(page.getByTestId("pd-net-bridge")).toContainText("₹15,000");
     await expect(page.getByTestId("pd-kpi-gross")).toContainText("₹15,000");
     await expect(page.getByTestId("pd-kpi-perday")).toContainText("Per day salary");
-    // the salary is divided by the days of the month, holidays included (company policy 2026-11-04)
-    await expect(page.getByTestId("pd-kpi-perday")).toContainText("₹30,000 over 24 days, holidays included");
-    await expect(page.getByTestId("pd-kpi-gross")).toContainText("earned for 12 of 24 days");
+    // the salary is divided by the days of the month, holidays included (company policy 2026-11-04): the staff cards of
+    // 2026-12-02 show it as label / value lines under the figure, with the sentence as their tooltip
+    const perDayParts = page.getByTestId("pd-kpi-perday-parts");
+    await expect(perDayParts).toContainText("Monthly salary₹30,000");
+    await expect(perDayParts).toContainText("Divided by24 days");
+    await expect(perDayParts).toHaveAttribute("title", "₹30,000 over 24 days, holidays included");
+    const grossParts = page.getByTestId("pd-kpi-gross-parts");
+    await expect(grossParts).toContainText("Days paid12 of 24");
+    await expect(grossParts).toHaveAttribute("title", "earned for 12 of 24 days");
     await page.screenshot({
       path: "C:/Users/DELL/AppData/Local/Temp/claude/D--Projects-UK-textile/e3541785-3370-4426-90e9-1da812fcd305/scratchpad/perday.png",
     });
     await expect(page.getByTestId("pd-kpi-days")).toContainText("12");
-    await expect(page.getByTestId("pd-kpi-days")).toContainText("12 LOP");
+    await expect(page.getByTestId("pd-kpi-lop")).toHaveText("Loss of pay12");
     // out of the company's count of the month, with what it is made of under it (display only): February 2026 has 24
     // days but Sundays and no holiday
     await expect(page.getByTestId("pd-kpi-days-value")).toHaveText("12 / 24");
-    await expect(page.getByTestId("pd-kpi-company-days")).toHaveText("24 Working Days");
+    await expect(page.getByTestId("pd-kpi-company-days")).toHaveText("Working days24");
     await expect(page.getByTestId("pd-status")).toContainText("Pending");
     await expect(page.getByTestId("pd-net-bridge")).toBeVisible();
 
@@ -572,6 +588,8 @@ test.describe("Details page", () => {
     expect(attendance!.y).toBeLessThan(pay!.y);
 
     // Attendance: the key names every kind of day (each in a colour of its own) and the other attendance categories
+    // the colour key is folded away until "Show details" (2026-12-02)
+    await page.getByTestId("pd-legend-toggle").click();
     for (const kind of [
       "present",
       "late",

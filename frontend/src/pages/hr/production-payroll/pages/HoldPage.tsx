@@ -92,7 +92,7 @@ export function HoldPage({ cycle, period, periodLabel, label, status, url, setUr
   const picked = shown.filter((r) => selection.picked.has(r.employeeId));
   const [pending, setPending] = useState<{ action: "unhold" | "move"; rows: ProductionHoldRow[] } | null>(null);
 
-  // Open: Unhold works. Confirmed: Unhold is shown, closed (Undo confirm first). Finalized: Unhold is gone (nobody goes
+  // Open: Unhold works. Finalized: Unhold is gone (nobody goes
   // back into a finalized period's payroll) and Move to Missed Payroll is the only action (owner 2026-12-03).
   const phase = periodPhase(data, status);
   const finalized = phase === "finalized";
@@ -102,7 +102,7 @@ export function HoldPage({ cycle, period, periodLabel, label, status, url, setUr
   const rowUnholdReason = unholdProblem(ctx);
   const move = moveBlock(picked, { finalized: !!data?.finalized, mayMove, label });
   // the tick boxes are for Unhold and Move: a View-only role, or a login with neither, gets none
-  const selectable = editable && (finalized ? mayMove : phase === "confirmed" || !status || ctx.mayUnhold || mayMove);
+  const selectable = editable && (finalized ? mayMove : !status || ctx.mayUnhold || mayMove);
 
   const missedMonth = data ? { month: data.missedMonth, year: data.missedYear } : null;
   const toProfile = (row: ProductionHoldRow) => navigate(profilePath(row.employeeId));

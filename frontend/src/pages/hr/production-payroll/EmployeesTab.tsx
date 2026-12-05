@@ -15,13 +15,13 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import PayrollGenerationPipeline from "@/components/PayrollGenerationPipeline";
+import { plural } from "@/components/payroll/kit/format";
 import { EmptyNote, SkeletonRows } from "@/components/payroll/kit/parts";
 import { openPayrollDetails } from "@/components/payroll/kit/url-state";
 import { buildIssueSummaries } from "@/components/payroll/panels/filters";
 import { usePayrollGeneration } from "@/contexts/PayrollGenerationContext";
 import { useDraft } from "@/hooks/use-debounced";
 import {
-  PAY_CYCLE_INFO,
   usePayrollIssues,
   usePayrollRules,
   useProductionPeriodStatus,
@@ -51,9 +51,10 @@ const dataState = (q: { isLoading: boolean; data: unknown }): RosterDataState =>
   q.isLoading ? "loading" : q.data ? "ready" : "unavailable";
 
 /**
- * Employees tab of a cycle page: the people assigned to the cycle, each with what they have for the chosen period (their
- * state, what payroll found, the rules they are paid under), and the way to generate (or generate again) ONE of them or a
- * handful, instead of the whole roster. A generated payroll opens on its own details page.
+ * Employees tab of the Weekly page (2026-12-04: the week is generated for EVERY production worker, whatever their pay
+ * category): each worker with their pay category and what they have for the chosen week (their state, what payroll
+ * found, the rules they are paid under), and the way to generate (or generate again) ONE of them or a handful, instead
+ * of the whole roster. A generated payroll opens on its own details page.
  */
 export function EmployeesTab({
   cycle,
@@ -70,7 +71,6 @@ export function EmployeesTab({
   onPeriodChange: (period: CyclePeriod) => void;
 }) {
   const [, navigate] = useLocation();
-  const info = PAY_CYCLE_INFO[cycle];
   const { triggerGenerateProduction, isGenerating, showPipeline, progress, dismiss } = usePayrollGeneration();
   const status = useProductionPeriodStatus(cycle, period);
   const scope = useMemo(() => productionScope(cycle, period), [cycle, period]);
@@ -157,18 +157,16 @@ export function EmployeesTab({
   return (
     <div className="space-y-4" data-testid="pcp-employees-tab">
       <div>
-        <p className="text-sm font-semibold text-gray-900">
-          {periodLabel} · the {info.label} roster
-        </p>
+        <p className="text-sm font-semibold text-gray-900">{periodLabel} · every production worker</p>
         {serverCounts ? (
           <p className="text-xs text-muted-foreground" data-testid="pcp-roster-counts">
-            {employees.length} on the {info.label} cycle · {serverCounts.generated + serverCounts.paid} generated ·{" "}
+            {plural(employees.length, "production worker")} · {serverCounts.generated + serverCounts.paid} generated ·{" "}
             {serverCounts.ready} ready
             {serverCounts.blocked > 0 ? ` · ${serverCounts.blocked} cannot be generated` : ""}
           </p>
         ) : (
           <p className="text-xs text-muted-foreground">
-            Each employee on the cycle, with what they have for the period
+            Every production worker, with their pay category and what they have for the week
           </p>
         )}
       </div>
@@ -253,8 +251,8 @@ export function EmployeesTab({
       ) : employees.length === 0 ? (
         <EmptyNote
           icon={Users}
-          title={`No employees are assigned to the ${info.label} cycle yet`}
-          hint="Assign production employees to this cycle to pay them here."
+          title="There are no active production workers yet"
+          hint="Add production workers and give each a pay category (Weekly, BiWeekly or Monthly) on Production Employees."
           testId="pcp-roster-empty"
           action={
             <Button asChild className="mt-2 gap-2 bg-amber-600 hover:bg-amber-700">
@@ -287,7 +285,7 @@ export function EmployeesTab({
               data-testid="pcp-roster-select-all"
             />
             <p className="text-xs text-muted-foreground" aria-live="polite" data-testid="pcp-roster-showing">
-              {filtering ? `Showing ${shown.length} of ${employees.length}` : `${employees.length} on the cycle`}
+              {filtering ? `Showing ${shown.length} of ${employees.length}` : plural(employees.length, "worker")}
               {readyIds.length > 0 ? ` · ${readyIds.length} can be generated` : ""}
             </p>
           </div>

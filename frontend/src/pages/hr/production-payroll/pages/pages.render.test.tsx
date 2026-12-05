@@ -18,8 +18,8 @@ import {
 import { holdRow, joinerRow, movable, notIncludedRow, pagePayroll, skippedRow } from "./fixtures";
 
 // The Hold / New Joiners / Skipped / Not Included sub-pages of a Production Payroll cycle page (owner 2026-12-03, Staff
-// Payroll's pages per pay period) in jsdom, with the fake server of ../harness.tsx: Unhold / Add while the period is open,
-// shown closed with the Undo confirm reason once it is confirmed, gone once it is finalized (Move to Missed Payroll only,
+// Payroll's pages per pay period) in jsdom, with the fake server of ../harness.tsx: Unhold / Add while the week is open,
+// shown closed with why when the server refuses them, gone once it is finalized (Move to Missed Payroll only,
 // with a note pointing to the next period's page), a held salary paid through Missed Payroll, the bodies each action
 // posts, the filters in the address, and a View-only role.
 
@@ -76,16 +76,13 @@ afterEach(() => {
 const WEEKLY = "/hr/production-payroll/weekly";
 const LABEL = "Weekly 2 Feb - 8 Feb 2026";
 const PERIOD = { cycle: "weekly", periodStart: "2026-02-02", periodEnd: "2026-02-08" };
-const CONFIRMED = `${LABEL} is confirmed: press Undo confirm on This Period to change who is in it.`;
+const NO_UNHOLD = "Your role may not unhold salaries (Production Payroll -> Hold needs Edit).";
+const NO_ADD = "Your role may not add workers to the payroll (Production Payroll -> New Joiners needs Edit).";
 const NOT_FINAL = `Finalize ${LABEL} first: Move to Missed Payroll is for after the period is finalized.`;
 
-const confirmed = () => {
-  world.workflow = { state: "confirmed", confirmed: true, frozen: true, confirmedAt: "2026-02-09T12:00:00+05:30" };
-};
 const finalized = () => {
   world.workflow = {
     state: "finalized",
-    confirmed: true,
     locked: true,
     frozen: true,
     finalizedAt: "2026-02-10T10:00:00+05:30",
@@ -153,17 +150,15 @@ describe("Hold", () => {
     expect(text(must("pcp-hold-result-title"))).toBe("2 salaries released");
   });
 
-  it("a confirmed period shows Unhold closed, with the Undo confirm reason", async () => {
-    confirmed();
+  it("shows Unhold closed, with why, when the server says this login may not unhold", async () => {
+    world.workflow = { can: { unhold: false } };
     world.pages.hold = rows();
     await open("hold", "pcp-hold-row-1");
     await waitFor(() => disabled("pcp-hold-unhold-1"), "Unhold to close");
     click(must("pcp-hold-select-1"));
     expect(disabled("pcp-hold-bulk-unhold")).toBe(true);
-    expect(must("pcp-hold-bulk-unhold-wrap").title).toBe(CONFIRMED);
-    expect(text(must("pcp-hold-bulk-note"))).toContain(CONFIRMED);
-    // a frozen period is never generated again
-    expect(text(must("pcp-hold-pay-3"))).toBe("Not worked out yetNo payroll this period");
+    expect(must("pcp-hold-bulk-unhold-wrap").title).toBe(NO_UNHOLD);
+    expect(text(must("pcp-hold-bulk-note"))).toContain(NO_UNHOLD);
     expect(q("pcp-hold-finalized-note")).toBeNull();
     expect(posts()).toEqual([]);
   });
@@ -309,14 +304,14 @@ describe("New Joiners", () => {
     expect(text(must("pcp-nj-result-title"))).toBe("1 worker added to the payroll");
   });
 
-  it("a confirmed period shows Add closed, with the Undo confirm reason", async () => {
-    confirmed();
+  it("shows Add closed, with why, when the server says this login may not add", async () => {
+    world.workflow = { can: { addToPayroll: false } };
     world.pages.newJoiners = rows();
     await open("new_joiners", "pcp-nj-row-5");
     await waitFor(() => disabled("pcp-nj-add-5"), "Add to close");
     click(must("pcp-nj-select-5"));
     expect(disabled("pcp-nj-bulk-add")).toBe(true);
-    expect(must("pcp-nj-bulk-add-wrap").title).toBe(CONFIRMED);
+    expect(must("pcp-nj-bulk-add-wrap").title).toBe(NO_ADD);
   });
 
   it("once finalized only Move to Missed Payroll is left, with a note for later periods", async () => {

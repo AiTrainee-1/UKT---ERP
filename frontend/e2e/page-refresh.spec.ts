@@ -30,6 +30,8 @@ test("Refresh reloads the data on a page that still has it (the Attendance hub)"
 });
 
 test("the header has no Refresh on the pages the owner listed, and the strip stays on the others", async ({ page }) => {
+  // about 35 pages, each loaded from scratch: more than the default minute
+  test.setTimeout(150_000);
   await loginAsHr(page);
 
   // 2026-10-10: removed from these headers (the Biometric Connectors pages are in the same list)

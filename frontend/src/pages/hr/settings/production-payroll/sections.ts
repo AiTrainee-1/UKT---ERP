@@ -11,50 +11,50 @@ import { compareDays, CYCLES, normalizeWeekStart, parseIsoDay, type Period } fro
 
 /**
  * The Production Payroll tab's saved groups: one per pay cycle ("Save Weekly settings": the cycle's PERIOD rule, sent as
- * `prodCycles`) and "Pay & Bonus" (the rate suggested for new production employees and the production statutory bonus).
+ * `prodCycles`) and "Pay & Bonus" (the rate suggested for new production employees; the production statutory bonus moved
+ * to Settings -> Bonus on 2026-12-04, settings/bonus/form.ts).
  * What a late day costs a production worker is not here any more: it is on Settings -> Late Detection -> Production, which
  * saves other keys of the same `prodCycles` setting, so neither save can overwrite the other. Number boxes hold text so a
  * cleared box is an error to fix, not a silent 0.
  */
 
 export type CycleForm = {
-  /** The weekday the cycle's weeks start on. */
+  /** The weekday the cycle's weeks start on (Weekly; BiWeekly / Monthly follow the Weekly weeks since 2026-12-04). */
   weekStart: WeekStart;
-  /** "YYYY-MM-DD" or blank. */
+  /** "YYYY-MM-DD" or blank (Weekly; kept for BiWeekly / Monthly, never edited there any more). */
   anchorDate: string;
+  /**
+   * BiWeekly / Monthly only (2026-12-04): the weekly period their windows are counted from, as the server has it (saved, or
+   * derived from the old first period start); blank when there is none. Always blank for Weekly.
+   */
+  firstWeek: string;
 };
 
 export type PayBonusForm = {
   /** The Salary Per Shift suggested for a new production employee (0 = no suggestion). */
   defaultSalaryPerShift: string;
-  prodBonusPercent: string;
-  prodBonusWageCeiling: string;
-  prodBonusEligibilityCeiling: string;
 };
 
 export type ProductionForms = { cycles: Record<PayCycle, CycleForm>; payBonus: PayBonusForm };
 
-/** The server reports the production bonus (a backend that predates the split does not, and the page then shows it read-only). */
-export const prodBonusReported = (s: PayrollSettingsItem | undefined): boolean => s?.prodBonusPercent !== undefined;
-
 /**
  * The saved settings as form values. A cycle the server knows nothing about (an older backend, or nothing stored yet)
- * shows Monday weeks and no date, which is what the engine uses for it. The production bonus falls back to the staff
- * values only while the server does not report its own (that is what the split starts every company from).
+ * shows Monday weeks and no date, which is what the engine uses for it.
  */
 export function savedProduction(s: PayrollSettingsItem | undefined): ProductionForms {
   const cycles = {} as Record<PayCycle, CycleForm>;
   for (const cycle of CYCLES) {
     const c = s?.prodCycles?.[cycle];
-    cycles[cycle] = { weekStart: normalizeWeekStart(c?.weekStart), anchorDate: c?.anchorDate ?? "" };
+    cycles[cycle] = {
+      weekStart: normalizeWeekStart(c?.weekStart),
+      anchorDate: c?.anchorDate ?? "",
+      firstWeek: cycle === "weekly" ? "" : (c?.firstWeek ?? ""),
+    };
   }
   return {
     cycles,
     payBonus: {
       defaultSalaryPerShift: boxText(s?.defaultSalaryPerShift ?? 0),
-      prodBonusPercent: boxText(s?.prodBonusPercent ?? s?.bonusPercent ?? 8.33),
-      prodBonusWageCeiling: boxText(s?.prodBonusWageCeiling ?? s?.bonusWageCeiling ?? 7000),
-      prodBonusEligibilityCeiling: boxText(s?.prodBonusEligibilityCeiling ?? s?.bonusEligibilityCeiling ?? 21000),
     },
   };
 }
@@ -82,26 +82,35 @@ export function latestGeneratedPeriod(
 
 // ── what is wrong ──
 
-export type CycleErrors = { anchorDate?: string };
+export type CycleErrors = { anchorDate?: string; firstWeek?: string };
 
-/** What stops a cycle being saved: a first period start that is not a real date in the years the server accepts. */
+/** A typed date's problem: not a real date, or outside the years the server accepts (blank is no problem). */
+function dateProblem(text: string): string | undefined {
+  if (!text.trim()) return undefined;
+  const date = parseIsoDay(text);
+  if (!date) return "Pick a real date.";
+  if (date.year < 2000 || date.year > 2100) return "Pick a date between the years 2000 and 2100.";
+  return undefined;
+}
+
+/**
+ * What stops a cycle being saved: a first period start (Weekly) or a first week (BiWeekly / Monthly) that is not a real
+ * date in the years the server accepts. Whether a first week starts a weekly period after the last finalized window is
+ * the server's answer (its preview), never worked out here.
+ */
 export function cycleErrors(f: CycleForm): CycleErrors {
   const errors: CycleErrors = {};
-  if (f.anchorDate.trim()) {
-    const date = parseIsoDay(f.anchorDate);
-    if (!date) errors.anchorDate = "Pick a real date.";
-    else if (date.year < 2000 || date.year > 2100) errors.anchorDate = "Pick a date between the years 2000 and 2100.";
-  }
+  const anchor = dateProblem(f.anchorDate);
+  if (anchor) errors.anchorDate = anchor;
+  const first = dateProblem(f.firstWeek ?? "");
+  if (first) errors.firstWeek = first;
   return errors;
 }
 
-export const hasCycleErrors = (e: CycleErrors): boolean => !!e.anchorDate;
+export const hasCycleErrors = (e: CycleErrors): boolean => !!e.anchorDate || !!e.firstWeek;
 
 const PAY_BONUS_RULES: Record<keyof PayBonusForm, NumberRule> = {
   defaultSalaryPerShift: RANGES.perShift,
-  prodBonusPercent: RANGES.percent,
-  prodBonusWageCeiling: RANGES.amount,
-  prodBonusEligibilityCeiling: RANGES.amount,
 };
 
 /**
@@ -137,8 +146,7 @@ export function cyclePayload(cycle: PayCycle, f: CycleForm): ProductionPayload {
 }
 
 /**
- * "Save Pay & Bonus": only the values that were changed, so saving the suggested rate never writes the bonus values (into
- * a branch's own settings, for a branch login) and the other way round.
+ * "Save Pay & Bonus": only the values that were changed (the suggested rate; the production bonus has its own settings).
  */
 export function payBonusPayload(f: PayBonusForm, changed: readonly (keyof PayBonusForm)[]): ProductionPayload {
   const payload: ProductionPayload = {};
@@ -161,9 +169,6 @@ export function payBonusChanges(
 ): PayBonusChange[] {
   const lines: Record<keyof PayBonusForm, [string, (text: string) => string]> = {
     defaultSalaryPerShift: ["Suggested rate per shift", amount],
-    prodBonusPercent: ["Production bonus rate", (t) => (t.trim() === "" ? "(blank)" : `${Number(t)}%`)],
-    prodBonusWageCeiling: ["Production bonus wage ceiling", amount],
-    prodBonusEligibilityCeiling: ["Production bonus eligibility limit", amount],
   };
   return changed.map((key) => ({
     label: lines[key][0],

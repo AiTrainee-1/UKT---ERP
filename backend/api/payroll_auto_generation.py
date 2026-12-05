@@ -23,6 +23,10 @@ exactly as Generate Payroll does it, so the draft payroll is always up to date w
 
 The settings row (PayrollAutoGeneration, id 1) ships switched OFF and is only created by the first save or run.
 
+Weekly source of truth (owner 2026-12-04, production_consolidation.py): the production part works out WEEKS only - every
+ended week from the Weekly pointer, for EVERY active production worker (whatever their category; each row stamped with
+it). BiWeekly and Monthly are never generated (their pages consolidate the weekly payroll).
+
 Production cycles (owner 2026-12-03, production_schedule.py): a second switch, PRODUCTION (stored with the production pay
 cycles: PayrollSettings.prod_cycles["autoGeneration"], so no new column), at the same daily time. When it is on each run
 also works out, for Weekly, BiWeekly and Monthly, every period that has ENDED from the cycle's next due period onwards (at
@@ -244,12 +248,13 @@ def production_plan(today: date) -> list[dict]:
     {cycle, label, configured, reason, periods: [{periodStart, periodEnd, label, willGenerate, reason}], more}."""
     from .models import PayrollSettings
     from .production_coverage import fmt_day, fmt_range
-    from .production_cycles import CYCLE_LABELS, CYCLES
+    from .production_cycles import CYCLE_LABELS, GENERATED_CYCLE
     from .production_schedule import InvalidPeriodConfig, ScheduleRefused, pick_period, schedule_of
 
     ps = PayrollSettings.get()
     out = []
-    for cycle in CYCLES:
+    # (2026-12-04) payroll is generated on the weekly grid only: BiWeekly / Monthly consolidate the weeks
+    for cycle in (GENERATED_CYCLE,):
         label = CYCLE_LABELS[cycle]
         item = {"cycle": cycle, "label": label, "configured": True, "reason": "", "periods": [], "more": 0}
         try:
@@ -292,14 +297,14 @@ def production_plan(today: date) -> list[dict]:
 
 
 def production_employees(cycle: str) -> list:
-    """Every active production worker on the cycle, whole company (the automatic run has no unit scope)."""
-    return list(
-        Employee.objects.filter(
-            status="active", employment_type=Employee.EMPLOYMENT_TYPE_PRODUCTION, production_pay_cycle=cycle
-        )
-        .select_related("department")
-        .order_by("first_name", "last_name", "employee_code")
-    )
+    """Every active production worker the cycle generates, whole company (the automatic run has no unit scope): on the
+    weekly grid every production worker whatever their category (2026-12-04)."""
+    from .production_cycles import WEEKLY
+
+    people = Employee.objects.filter(status="active", employment_type=Employee.EMPLOYMENT_TYPE_PRODUCTION)
+    if cycle != WEEKLY:
+        people = people.filter(production_pay_cycle=cycle)
+    return list(people.select_related("department").order_by("first_name", "last_name", "employee_code"))
 
 
 def _production_entry(item: dict, period: dict | None, **values) -> dict:

@@ -89,7 +89,7 @@ export function NewJoinersPage({ cycle, period, periodLabel, label, status, url,
   const picked = shown.filter((r) => selection.picked.has(r.employeeId));
   const [pending, setPending] = useState<{ action: "add" | "move"; rows: ProductionNewJoinerPageRow[] } | null>(null);
 
-  // Open: Add to Payroll works. Confirmed: it is shown, closed (Undo confirm first). Finalized: it is gone (nobody goes
+  // Open: Add to Payroll works. Finalized: it is gone (nobody goes
   // back into a finalized period's payroll) and Move to Missed Payroll is the only action (owner 2026-12-03).
   const phase = periodPhase(data, status);
   const finalized = phase === "finalized";
@@ -98,7 +98,7 @@ export function NewJoinersPage({ cycle, period, periodLabel, label, status, url,
   const periodAddProblem = addPeriodProblem(ctx);
   const add = addBlock(picked, ctx);
   const move = moveBlock(picked, { finalized: !!data?.finalized, mayMove, label });
-  const selectable = editable && (finalized ? mayMove : phase === "confirmed" || !status || ctx.mayAdd || mayMove);
+  const selectable = editable && (finalized ? mayMove : !status || ctx.mayAdd || mayMove);
   const addReason = (row: ProductionNewJoinerPageRow): string | null =>
     periodAddProblem ?? (row.canAdd ? null : (row.addProblem ?? "Cannot be added"));
 

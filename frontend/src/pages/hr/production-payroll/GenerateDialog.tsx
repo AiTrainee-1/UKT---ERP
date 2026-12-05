@@ -44,8 +44,10 @@ import { formatPeriod, skippedFromRoster } from "./logic";
 import { draftGroups, moveRoute } from "./period-workflow";
 
 /**
- * "Generate payroll" for the whole roster of one cycle and one period: says what the run will do and which rules it will
- * use, who it will compute and who it leaves alone, and can check beforehand who would be skipped. It can always be
+ * "Generate payroll" of the Weekly page (owner 2026-12-04: payroll is generated only here, for EVERY production worker,
+ * each row marked with the worker's pay category; BiWeekly / Monthly pages consolidate the finalized weeks): says what the
+ * run will do, how many workers of each pay category it covers, and which rules it will use (the Weekly ones, for
+ * everybody), who it will compute and who it leaves alone, and can check beforehand who would be skipped. It can always be
  * pressed again (owner 2026-11-16): the payslips already made for the period are worked out again with the latest
  * attendance, pay cycle and rates (ticked by default; untick to generate only those without one), a salary already
  * marked Paid is never changed, one marked Cleared stays Cleared (as on Staff Payroll), and a finalized period refuses.
@@ -123,6 +125,7 @@ export function GenerateDialog({
     () => status.employees.filter((e) => e.joinedOn && !e.movedIn && !e.payroll && !e.blockedReason),
     [status.employees],
   );
+  const categoryLine = categoryBreakdown(status.counts.categories);
 
   const handleGenerate = () => {
     if (isGenerating) {
@@ -159,9 +162,10 @@ export function GenerateDialog({
             <Play size={16} className="text-amber-600" /> Generate {info.label} Payroll
           </DialogTitle>
           <DialogDescription>
-            Production payroll of the {info.label} cycle for the period below, worked out from attendance. Payslips
-            already made can be worked out again with the latest changes; a salary already paid is never changed, and no
-            day is ever paid twice.
+            The week below for every production worker, worked out from attendance. Each row is marked with the
+            worker&apos;s pay category: Weekly workers are paid on this page, BiWeekly and Monthly workers with their
+            window on their own page. Payslips already made can be worked out again with the latest changes; a salary
+            already paid is never changed, and no day is ever paid twice.
           </DialogDescription>
         </DialogHeader>
 
@@ -185,9 +189,14 @@ export function GenerateDialog({
             data-testid="pcp-generate-who"
           >
             <p>
-              <strong data-testid="pcp-generate-ready">{plural(fresh, "employee", "employees")}</strong> on the{" "}
-              {info.label} cycle {fresh === 1 ? "has" : "have"} no payslip for this period yet and will be computed.
+              <strong data-testid="pcp-generate-ready">{plural(fresh, "production worker")}</strong>{" "}
+              {fresh === 1 ? "has" : "have"} no payslip for this week yet and will be computed.
             </p>
+            {categoryLine && (
+              <p className="text-gray-600" data-testid="pcp-generate-categories">
+                {categoryLine}
+              </p>
+            )}
             {withDrafts.length > 0 && (
               <div
                 className="space-y-1.5 rounded-lg border border-violet-200 bg-violet-50/60 p-2.5"
@@ -361,7 +370,7 @@ export function GenerateDialog({
             </li>
             <li className="flex items-start gap-2">
               <Cog size={13} className="mt-0.5 shrink-0 text-amber-500" />
-              Prices late days with the late rules of the {info.label} cycle.
+              Prices late days with the Weekly late rules: the same rules for every production worker.
             </li>
             <li className="flex items-start gap-2">
               <Wallet size={13} className="mt-0.5 shrink-0 text-amber-500" />
@@ -432,7 +441,7 @@ export function GenerateDialog({
             ) : skip.isLoading || skip.isFetching ? (
               <div className="flex items-center gap-2 text-xs text-gray-600" role="status">
                 <Loader2 size={14} className="animate-spin text-amber-600" />
-                Checking every employee on the {info.label} cycle for {formatPeriod(period)}…
+                Checking every production worker for {formatPeriod(period)}…
               </div>
             ) : skip.isError || !skip.data ? (
               <p className="text-xs text-red-700">The check could not be completed. Try again.</p>
@@ -497,6 +506,22 @@ export function GenerateDialog({
       </DialogContent>
     </Dialog>
   );
+}
+
+/**
+ * "By pay category: 40 Weekly · 12 BiWeekly · 8 Monthly · 2 with no pay category (Finalize stays off until they have
+ * one)" from the roster's counts (null: an older server, or nobody on the roster).
+ */
+export function categoryBreakdown(
+  categories: Partial<Record<"weekly" | "biweekly" | "monthly" | "unassigned", number>> | undefined,
+): string | null {
+  if (!categories) return null;
+  const parts = (["weekly", "biweekly", "monthly"] as const)
+    .filter((c) => (categories[c] ?? 0) > 0)
+    .map((c) => `${categories[c]} ${PAY_CYCLE_INFO[c].label}`);
+  const none = categories.unassigned ?? 0;
+  if (none > 0) parts.push(`${none} with no pay category (Finalize stays off until they have one)`);
+  return parts.length > 0 ? `By pay category: ${parts.join(" · ")}` : null;
 }
 
 /** The confirm button: what the run will do, in a few words (`replacing`: workers whose drafts are replaced). */

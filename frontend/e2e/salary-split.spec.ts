@@ -144,7 +144,9 @@ test("a production employee paid per shift has no salary split", async ({ page }
   await expect(page.getByTestId("salary-split")).toHaveCount(0);
 });
 
-test("an older employee with no split gets a suggestion to review, and saving records it", async ({ page }) => {
+test("an older employee's salary is fixed on Edit: shown read-only with the Promotion & Increment link, never changed by Save", async ({
+  page,
+}) => {
   await loginAsHr(page);
   const headers = await authHeader(page);
   const asha = await findEmployee(page, headers, "E2E001");
@@ -153,39 +155,50 @@ test("an older employee with no split gets a suggestion to review, and saving re
   expect(before.salaryAmount).toBe(24000);
   expect(before.salaryBreakup).toBeNull();
 
+  // The salary entered when an employee is created is fixed (owner 2026-12-04): it and its split change only through an
+  // approved Promotion & Increment request. Edit shows them read-only with the way to change them, and no split to type.
   await page.goto(`/hr/employees/${asha!.id}/edit`);
-  await expect(page.getByTestId("split-not-recorded")).toBeVisible();
-  expect(await values(page, FIRST)).toEqual(["4000.00", "4000.00", "4000.00"]);
-  expect(await values(page, SECOND)).toEqual(["2400.00", "2400.00", "2400.00", "2400.00", "2400.00"]);
+  await expect(page.getByTestId("locked-salary")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("locked-salary-amount")).toHaveText("₹24,000.00");
+  await expect(page.getByTestId("locked-salary-link")).toHaveAttribute(
+    "href",
+    `/hr/increment/staff?employee=${asha!.id}`,
+  );
+  await expect(page.getByTestId("input-salary-amount")).toHaveCount(0);
+  await expect(page.getByTestId("split-not-recorded")).toHaveCount(0);
+  await expect(page.getByTestId("salary-type-fixed")).toHaveText("Monthly");
 
+  // saving the rest of the form keeps the salary and records no split
   await page.getByRole("button", { name: "Save Changes" }).click();
   await expect(page.getByText("Employee updated successfully").first()).toBeVisible();
   const after = await (await page.request.get(`/api/employees/${asha!.id}`, { headers })).json();
-  expect(after.salaryBreakup.basic).toBe(4000);
-  expect(after.salaryBreakup.ca).toBe(2400);
-  expect(after.salaryAmount).toBe(24000);
+  expect([after.salaryAmount, after.salaryBreakup]).toEqual([24000, null]);
 
-  // now it is on record: no more suggestion, and a new salary re-splits
-  await page.goto(`/hr/employees/${asha!.id}/edit`);
-  await expect(page.getByTestId("split-not-recorded")).toHaveCount(0);
-  await page.getByTestId("input-salary-amount").fill("30000");
-  expect(await values(page, FIRST)).toEqual(["5000.00", "5000.00", "5000.00"]);
-  await page.getByRole("button", { name: "Save Changes" }).click();
-  await expect(page.getByText("Employee updated successfully").first()).toBeVisible();
-  const raised = await (await page.request.get(`/api/employees/${asha!.id}`, { headers })).json();
-  expect([raised.salaryAmount, raised.salaryBreakup.basic, raised.salaryBreakup.hra]).toEqual([30000, 5000, 3000]);
+  // a raise sent straight to the server is refused, with where to go instead
+  const raise = await page.request.patch(`/api/employees/${asha!.id}`, { headers, data: { salaryAmount: 30000 } });
+  expect(raise.status()).toBe(409);
+  expect((await raise.json()).code).toBe("salary_locked");
+  const unchanged = await (await page.request.get(`/api/employees/${asha!.id}`, { headers })).json();
+  expect(unchanged.salaryAmount).toBe(24000);
 });
 
 test("the employee page shows the split beside the salary", async ({ page }) => {
   await loginAsHr(page);
-  const asha = await findEmployee(page, await authHeader(page), "E2E001");
+  const headers = await authHeader(page);
+  // an employee whose split is on record (SPL3: entered by hand when they were added)
+  const recorded = await findEmployee(page, headers, "SPL3");
   // the profile's Salary & Statutory tab (2026-12-01: one row of tabs, ?tab=)
-  await page.goto(`/hr/employees/${asha!.id}?tab=salary`);
+  await page.goto(`/hr/employees/${recorded!.id}?tab=salary`);
   const summary = page.getByTestId("salary-split-summary");
   await expect(summary).toContainText("First portion · 50%");
   await expect(summary).toContainText("Retaining Allowance");
   await expect(summary).toContainText("Second portion · 50%");
-  await expect(summary).toContainText("₹5,000.00");
+  await expect(summary).toContainText("₹1,500.00");
+  // an older employee with no split on record (and none can be recorded on Edit any more) shows none
+  const asha = await findEmployee(page, headers, "E2E001");
+  await page.goto(`/hr/employees/${asha!.id}?tab=salary`);
+  await expect(page.getByTestId("salary-tab")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("salary-split-summary")).toHaveCount(0);
 });
 
 test("the Compensation page's CTC Breakdown shows the split: recorded, automatic, and none", async ({ page }) => {
@@ -215,21 +228,23 @@ test("the Compensation page's CTC Breakdown shows the split: recorded, automatic
   const split = async (code: string) =>
     (await page.getByTestId(`ctc-row-${code}`).locator("td").allInnerTexts()).slice(4, 12).map((s) => s.trim());
 
-  // recorded (saved by the earlier edit test, rescaled to 30,000): shown as it is, no "Auto split" tag
-  expect(await split("E2E001")).toEqual([
-    "₹5,000",
-    "₹5,000",
-    "₹5,000",
-    "₹3,000",
-    "₹3,000",
-    "₹3,000",
-    "₹3,000",
-    "₹3,000",
-  ]);
-  await expect(page.getByTestId("ctc-row-E2E001").getByTestId("ctc-auto-split")).toHaveCount(0);
-
-  // a hand-made weekly split, recorded when the employee was added
+  // recorded (a hand-made weekly split, entered when the employee was added): shown as it is, no "Auto split" tag
   expect(await split("SPL3")).toEqual(["₹1,500", "₹500", "₹1,000", "₹400", "₹400", "₹1,000", "₹1,000", "₹200"]);
+  await expect(page.getByTestId("ctc-row-SPL3").getByTestId("ctc-auto-split")).toHaveCount(0);
+
+  // an older employee whose split was never recorded (the salary is fixed since 2026-12-04, so Edit cannot record one):
+  // the automatic split of 24,000, tagged
+  expect(await split("E2E001")).toEqual([
+    "₹4,000",
+    "₹4,000",
+    "₹4,000",
+    "₹2,400",
+    "₹2,400",
+    "₹2,400",
+    "₹2,400",
+    "₹2,400",
+  ]);
+  await expect(page.getByTestId("ctc-row-E2E001").getByTestId("ctc-auto-split")).toBeVisible();
 
   // never saved: the automatic split is shown, and tagged so it is not mistaken for a recorded one
   expect(await split("E2E002")).toEqual([
@@ -281,8 +296,12 @@ test("the Compensation page's CTC Breakdown shows the split: recorded, automatic
     cell("E2E001", "FIRST PORTION (50%)"),
     cell("E2E001", "SECOND PORTION (50%)"),
     cell("E2E001", "SALARY SPLIT"),
-  ]).toEqual([15000, 15000, "Recorded"]);
-  expect([cell("SPL3", "BASIC"), cell("SPL3", "FIRST PORTION (50%)")]).toEqual([1500, 3000]);
+  ]).toEqual([12000, 12000, "Automatic"]);
+  expect([cell("SPL3", "BASIC"), cell("SPL3", "FIRST PORTION (50%)"), cell("SPL3", "SALARY SPLIT")]).toEqual([
+    1500,
+    3000,
+    "Recorded",
+  ]);
   expect(cell("E2E002", "SALARY SPLIT")).toBe("Automatic");
   expect(cell("E2E003", "SALARY SPLIT")).toBe("");
 });

@@ -9,7 +9,6 @@ import {
   payBonusChanges,
   payBonusErrors,
   payBonusPayload,
-  prodBonusReported,
   savedProduction,
   type CycleForm,
 } from "./sections";
@@ -32,6 +31,11 @@ const SETTINGS = {
       lateFreeAllowance: 1,
       lateSlabs: OWN_SLABS,
       ownLateRules: true,
+      // 2026-12-04: the weekly period the BiWeekly windows are counted from (here derived from the old first period start)
+      firstWeek: "2026-02-02",
+      firstWeekSaved: false,
+      firstWeekProblem: null,
+      windowWeeks: 2,
     },
     monthly: {
       weekStart: "monday",
@@ -39,15 +43,13 @@ const SETTINGS = {
       lateFreeAllowance: 3,
       lateSlabs: SHARED_SLABS,
       ownLateRules: false,
+      firstWeek: null,
+      firstWeekSaved: false,
+      firstWeekProblem: "Set the first week of Monthly in Settings -> Production Payroll -> Monthly.",
+      windowWeeks: 4,
     },
   },
   defaultSalaryPerShift: 300,
-  bonusPercent: 8.33,
-  bonusWageCeiling: 7000,
-  bonusEligibilityCeiling: 21000,
-  prodBonusPercent: 10,
-  prodBonusWageCeiling: 8000,
-  prodBonusEligibilityCeiling: 25000,
   prodAttendanceMode: "simple",
   prodLateDetectionEnabled: true,
   prodLateFreeAllowance: 3,
@@ -57,34 +59,21 @@ const SETTINGS = {
 describe("saved values", () => {
   it("read each cycle's period rule and the Pay & Bonus values, and nothing of late detection", () => {
     const { cycles, payBonus } = savedProduction(SETTINGS);
-    // a cycle form holds the period rule only: the late values moved to Late Detection -> Production
-    expect(cycles.weekly).toEqual({ weekStart: "sunday", anchorDate: "" });
-    expect(cycles.biweekly).toEqual({ weekStart: "monday", anchorDate: "2026-02-02" });
-    expect(payBonus).toEqual({
-      defaultSalaryPerShift: "300",
-      prodBonusPercent: "10",
-      prodBonusWageCeiling: "8000",
-      prodBonusEligibilityCeiling: "25000",
-    });
+    // a cycle form holds the period rule only: the late values moved to Late Detection -> Production. BiWeekly / Monthly
+    // also hold their first week (2026-12-04), as the server has it; Weekly never has one
+    expect(cycles.weekly).toEqual({ weekStart: "sunday", anchorDate: "", firstWeek: "" });
+    expect(cycles.biweekly).toEqual({ weekStart: "monday", anchorDate: "2026-02-02", firstWeek: "2026-02-02" });
+    expect(cycles.monthly).toEqual({ weekStart: "monday", anchorDate: "", firstWeek: "" });
+    // the production bonus has its own settings (Settings -> Bonus) since 2026-12-04
+    expect(payBonus).toEqual({ defaultSalaryPerShift: "300" });
     expect(Object.keys(savedProduction(SETTINGS)).sort()).toEqual(["cycles", "payBonus"]);
   });
 
-  it("fall back to Monday weeks and no date when the server sends no cycles, and to the staff bonus until it reports its own", () => {
-    const older = { bonusPercent: 9, bonusWageCeiling: 7500, bonusEligibilityCeiling: 22000 } as PayrollSettingsItem;
-    expect(savedProduction(older).cycles.monthly).toEqual({ weekStart: "monday", anchorDate: "" });
-    expect(savedProduction(older).payBonus).toEqual({
-      defaultSalaryPerShift: "0",
-      prodBonusPercent: "9",
-      prodBonusWageCeiling: "7500",
-      prodBonusEligibilityCeiling: "22000",
-    });
-    expect(savedProduction(undefined).cycles.weekly).toEqual({ weekStart: "monday", anchorDate: "" });
-    expect(savedProduction(undefined).payBonus.prodBonusPercent).toBe("8.33");
-    expect([prodBonusReported(SETTINGS), prodBonusReported(older), prodBonusReported(undefined)]).toEqual([
-      true,
-      false,
-      false,
-    ]);
+  it("fall back to Monday weeks and no date when the server sends no cycles", () => {
+    const older = {} as PayrollSettingsItem;
+    expect(savedProduction(older).cycles.monthly).toEqual({ weekStart: "monday", anchorDate: "", firstWeek: "" });
+    expect(savedProduction(older).payBonus).toEqual({ defaultSalaryPerShift: "0" });
+    expect(savedProduction(undefined).cycles.weekly).toEqual({ weekStart: "monday", anchorDate: "", firstWeek: "" });
   });
 
   it("read any weekday as saved, and the first release's two keys as the weekday they meant", () => {
@@ -158,74 +147,44 @@ describe("the cycle save", () => {
     );
     expect(cycleErrors({ ...saved.weekly, anchorDate: "" }).anchorDate).toBeUndefined();
     expect(hasCycleErrors(cycleErrors({ ...saved.weekly, anchorDate: "nonsense" }))).toBe(true);
+    // a BiWeekly / Monthly first week: the same date checks; whether it starts a weekly period after the last
+    // finalized window is the server's answer (its preview)
+    expect(cycleErrors({ ...saved.monthly, firstWeek: "2026-02-30" }).firstWeek).toBe("Pick a real date.");
+    expect(cycleErrors({ ...saved.monthly, firstWeek: "2101-01-03" }).firstWeek).toBe(
+      "Pick a date between the years 2000 and 2100.",
+    );
+    expect(cycleErrors({ ...saved.monthly, firstWeek: "" })).toEqual({});
+    expect(cycleErrors({ ...saved.monthly, firstWeek: "2026-10-07" })).toEqual({}); // a Wednesday: the server says no
+    expect(hasCycleErrors(cycleErrors({ ...saved.monthly, firstWeek: "nonsense" }))).toBe(true);
   });
 });
 
 describe("the Pay & Bonus save", () => {
   const saved = savedProduction(SETTINGS).payBonus;
 
-  it("sends only the values that were changed, as numbers, and never the staff bonus", () => {
+  it("sends only the values that were changed, as numbers, and never a bonus value", () => {
     expect(payBonusPayload(saved, [])).toEqual({});
-    expect(payBonusPayload({ ...saved, defaultSalaryPerShift: " 350 " }, ["defaultSalaryPerShift"])).toEqual({
-      defaultSalaryPerShift: 350,
-    });
-    expect(
-      payBonusPayload({ ...saved, prodBonusPercent: "12.5", prodBonusWageCeiling: "9000" }, [
-        "prodBonusPercent",
-        "prodBonusWageCeiling",
-      ]),
-    ).toEqual({ prodBonusPercent: 12.5, prodBonusWageCeiling: 9000 });
-    const all = payBonusPayload(saved, [
-      "defaultSalaryPerShift",
-      "prodBonusPercent",
-      "prodBonusWageCeiling",
-      "prodBonusEligibilityCeiling",
-    ]);
-    expect(Object.keys(all).sort()).toEqual([
-      "defaultSalaryPerShift",
-      "prodBonusEligibilityCeiling",
-      "prodBonusPercent",
-      "prodBonusWageCeiling",
-    ]);
-    for (const staff of [
-      "bonusPercent",
-      "bonusWageCeiling",
-      "bonusEligibilityCeiling",
-      "bonusFyStartMonth",
-      "payDay",
-    ]) {
-      expect(Object.keys(all)).not.toContain(staff);
+    const all = payBonusPayload({ ...saved, defaultSalaryPerShift: " 350 " }, ["defaultSalaryPerShift"]);
+    expect(all).toEqual({ defaultSalaryPerShift: 350 });
+    for (const other of ["prodBonusPercent", "bonusPercent", "bonusFyStartMonth", "payDay"]) {
+      expect(Object.keys(all)).not.toContain(other);
     }
   });
 
   it("judges changed boxes against the server's ranges and never a value left as saved", () => {
-    const errors = payBonusErrors(
-      { ...saved, defaultSalaryPerShift: "300.505", prodBonusPercent: "101", prodBonusWageCeiling: "-1" },
-      saved,
-    );
-    expect(errors).toEqual({
+    expect(payBonusErrors({ ...saved, defaultSalaryPerShift: "300.505" }, saved)).toEqual({
       defaultSalaryPerShift: "Use at most 2 decimals.",
-      prodBonusPercent: "Must be from 0 to 100.",
-      prodBonusWageCeiling: "Must be 0 or more.",
+    });
+    expect(payBonusErrors({ ...saved, defaultSalaryPerShift: "-1" }, saved)).toEqual({
+      defaultSalaryPerShift: "Must be 0 or more.",
     });
     expect(payBonusErrors(saved, saved)).toEqual({});
-    const odd = { ...saved, prodBonusPercent: "150" };
-    expect(payBonusErrors(odd, odd)).toEqual({});
   });
 
   it("lists each changed value from -> to, in words", () => {
-    const form = {
-      ...saved,
-      defaultSalaryPerShift: "350",
-      prodBonusPercent: "12.5",
-      prodBonusEligibilityCeiling: "30000",
-    };
-    expect(
-      payBonusChanges(["defaultSalaryPerShift", "prodBonusPercent", "prodBonusEligibilityCeiling"], saved, form),
-    ).toEqual([
+    const form = { ...saved, defaultSalaryPerShift: "350" };
+    expect(payBonusChanges(["defaultSalaryPerShift"], saved, form)).toEqual([
       { label: "Suggested rate per shift", from: "₹300.00", to: "₹350.00" },
-      { label: "Production bonus rate", from: "10%", to: "12.5%" },
-      { label: "Production bonus eligibility limit", from: "₹25,000.00", to: "₹30,000.00" },
     ]);
   });
 });

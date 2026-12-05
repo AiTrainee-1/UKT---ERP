@@ -291,7 +291,9 @@ def month_problem(emp: Employee, month: int, year: int, waiting: list[Payroll] |
             f"{period_label(row_cycle(r) or '', r.period_start, r.period_end)} still has this worker {where} and is not "
             f"finalized: finalize it (or Unhold / Add them there) first, so {name} is paid here in one go."
         )
-    cycle = emp.production_pay_cycle
+    # every production worker is generated week by week since 2026-12-04 (production_consolidation.py): a held worker's
+    # month waits for the WEEKS ending in it, whatever their category (a worker with none is not held anywhere)
+    cycle = "weekly" if emp.production_pay_cycle else None
     first, last = month_bounds(month, year)
     standing = StaffPayrollStanding.objects.filter(employee_id=emp.id).first()
     if not cycle or not held_in_period(standing, first, last):

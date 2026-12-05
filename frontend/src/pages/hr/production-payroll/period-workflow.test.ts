@@ -13,10 +13,11 @@ import {
 } from "./period-workflow";
 
 describe("the period's state", () => {
-  it("reads Confirmed (2026-12-03) and an unknown state as not generated", () => {
+  it("reads the retired Confirmed (gone 2026-12-04) as Generated and an unknown state as not generated", () => {
     expect(periodStateOf("paid")).toBe("paid");
-    expect(periodStateOf("confirmed")).toBe("confirmed");
-    expect(PERIOD_STATE_META.confirmed.label).toBe("Confirmed");
+    expect(periodStateOf("confirmed")).toBe("generated");
+    expect(PERIOD_STATE_META.confirmed.label).toBe("Generated");
+    expect(PERIOD_STATE_META.finalized.label).toBe("Payroll Done");
     expect(periodStateOf(undefined)).toBe("not_generated");
     expect(periodStateOf("odd")).toBe("not_generated");
   });

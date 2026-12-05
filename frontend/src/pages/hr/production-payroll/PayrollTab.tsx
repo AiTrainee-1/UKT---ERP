@@ -7,7 +7,7 @@ import { isRouteViewOnly, useAuth } from "@/contexts/AuthContext";
 import {
   PAY_CYCLE_INFO,
   useProductionPageCounts,
-  useProductionPeriodPagesStatus,
+  useProductionWeekStatus,
   type CyclePeriod,
   type PayCycle,
   type ProductionPageCounts,
@@ -133,7 +133,7 @@ export function PayrollSubTabs({
 
 /**
  * The Payroll tab of a cycle page: the sub-page the sub-tabs above chose, for the one pay period the page chose. Every
- * sub-page gets the period's workflow status (open / confirmed / finalized / paid) and the address.
+ * sub-page gets the period's workflow status (open / finalized / paid) and the address.
  */
 export function PayrollTab({
   cycle,
@@ -152,8 +152,8 @@ export function PayrollTab({
   const [location, navigate] = useLocation();
   const { user } = useAuth();
   const { view, visibleViews, level } = useProductionView(url);
-  // the same request (and cache) as the page header's status chip, typed with Confirm / frozen / the batches
-  const status = useProductionPeriodPagesStatus(cycle, period);
+  // the same request (and cache) as the page header's status chip, typed for the Weekly page (categories, batches)
+  const status = useProductionWeekStatus(period);
   // A sub-page this role may only VIEW while the page and the Payroll tab are editable (those have their own locks).
   const viewLocked =
     visibleViews.length > 0 &&

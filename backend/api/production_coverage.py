@@ -28,6 +28,11 @@ that does NOT touch [s, e] still marks its own days, so catch-up never reaches i
 A row's paid days (catch-up + pay days) are stored on Payroll.paid_ranges, and only when they differ from the plain
 period: an ordinary run stores NULL and is computed exactly as before.
 
+Weekly source of truth (2026-12-04, production_consolidation.py): every new row is a WEEKLY one. A week also treats as in the
+way every DRAFT of the old per-cycle BiWeekly / Monthly generation that starts by its last day (they can never be finalized
+or paid any more), and pays the days of such a draft before the week (and, when nothing was paid after it, the days up to
+the week) as catch-up days. PayrollRef.category carries the row's pay-category stamp.
+
 Everything here is plain data except spans_for_employees(), which reads the payroll rows in one query.
 """
 
@@ -38,7 +43,13 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal
 
-from .production_cycles import CYCLE_LABELS, DEFAULT_MONTHLY_EQUIVALENT_FACTOR, MONTHLY_EQUIVALENT_FACTOR
+from .production_cycles import (
+    CONSOLIDATED,
+    CYCLE_LABELS,
+    DEFAULT_MONTHLY_EQUIVALENT_FACTOR,
+    MONTHLY_EQUIVALENT_FACTOR,
+    WEEKLY,
+)
 
 ONE_DAY = timedelta(days=1)
 # A production month is four weeks: the PF / ESI rules are monthly, so a period's pay is scaled to 28 days.
@@ -176,6 +187,13 @@ class PayrollRef:
     # FINAL (paid, or its period finalized; always for a staff month) or a DRAFT that a run may replace
     final: bool = True
     net: Decimal | None = None
+    # the pay category the row is stamped with (2026-12-04, Payroll.pay_category); None for a row from before
+    category: str | None = None
+
+    @property
+    def pay_category(self) -> str | None:
+        """The page that pays the row: its stamp, else the cycle it was generated on."""
+        return self.category or self.cycle
 
     @property
     def label(self) -> str:
@@ -214,10 +232,11 @@ def spans_of_row(
     status: str,
     final: bool = True,
     net: Decimal | None = None,
+    pay_category: str | None = None,
 ) -> list[PaidSpan]:
     """The days one payroll row pays. `final`: a production row that is paid or in a finalized period (False: a draft)."""
     if period_start is not None and period_end is not None:
-        ref = PayrollRef(payroll_id, pay_cycle, False, status, period_start, period_end, final, net)
+        ref = PayrollRef(payroll_id, pay_cycle, False, status, period_start, period_end, final, net, pay_category)
         ranges = parse_ranges(paid_ranges) if paid_ranges else [(period_start, period_end)]
         return [PaidSpan(a, b, ref) for a, b in ranges]
     if salary_mode == "monthly" and month and year:
@@ -241,6 +260,7 @@ _ROW_FIELDS = (
     "payment_status",
     "final_salary",
     "source",
+    "pay_category",
 )
 
 
@@ -279,7 +299,7 @@ def spans_for_employees(employee_ids) -> dict[int, list[PaidSpan]]:
         .values_list(*_ROW_FIELDS)
     )
     is_final = FinalRule()
-    for pk, emp_id, mode, month, year, start, end, ranges, cycle, status, payment, net, source in rows:
+    for pk, emp_id, mode, month, year, start, end, ranges, cycle, status, payment, net, source, category in rows:
         # a row added from the Missed Payroll page (2026-11-23) is final: Done put it in the month's payroll for good, so
         # no period ever replaces it as a draft or pays its days again
         final = (
@@ -300,6 +320,7 @@ def spans_for_employees(employee_ids) -> dict[int, list[PaidSpan]]:
                 status=status,
                 final=final,
                 net=net,
+                pay_category=category,
             )
         )
     return out
@@ -526,6 +547,14 @@ def plan_period(spans, start: date, end: date, cycle: str | None) -> PeriodPlan:
         for s in others
         if not s.row.final and not s.row.staff and intersect((s.start, s.end), (start, end)) is not None
     }
+    if cycle == WEEKLY:
+        # Weekly source of truth (owner 2026-12-04): a DRAFT of the old per-cycle BiWeekly / Monthly generation can never
+        # be finalized or paid any more, so a week replaces every such draft that starts by its last day - also one that
+        # ended before the week (its days are then paid here as catch-up days, below), never one wholly in the future
+        for s in others:
+            row = s.row
+            if not row.final and not row.staff and row.cycle in CONSOLIDATED and row.period_start <= end:
+                in_way[row.payroll_id] = row
     others = [s for s in others if s.row.payroll_id not in in_way]
     covered = [(s.start, s.end) for s in others]
     pay = subtract((start, end), covered)
@@ -562,9 +591,38 @@ def plan_period(spans, start: date, end: date, cycle: str | None) -> PeriodPlan:
             elif row.cycle is None:
                 plan.legacy_gap = CatchUp(gap_start, gap_end, row)
 
+    if cycle == WEEKLY:
+        _old_draft_catch_up(plan, spans, others, start)
+
     if others:
         plan.last_row = max(others, key=lambda s: (s.end, s.row.period_end, s.row.payroll_id)).row
     return plan
+
+
+def _old_draft_catch_up(plan: PeriodPlan, spans, others, start: date) -> None:
+    """Weekly source of truth (2026-12-04): a WEEK that replaces old BiWeekly / Monthly drafts lying before it pays their
+    days as catch-up days (nothing else ever will: those drafts can never be finalized or paid any more), and - when
+    nothing was paid after them - the days from their end up to the week too, as the move rule above would have done
+    with the draft as the payroll before the gap. Days another payroll pays are never added; nothing is lost or paid
+    twice."""
+    old = {r.payroll_id: r for r in plan.drafts if r.cycle in CONSOLIDATED and r.period_start < start}
+    if not old:
+        return
+    days = merge((s.start, min(s.end, start - ONE_DAY)) for s in spans if s.row.payroll_id in old and s.start < start)
+    if not days:
+        return
+    covered = [(s.start, s.end) for s in others]
+    last_cover = max((min(s.end, start - ONE_DAY) for s in others if s.start < start), default=None)
+    wanted = list(days)
+    if last_cover is None or last_cover < days[-1][1]:
+        wanted.append((days[-1][1] + ONE_DAY, start - ONE_DAY))
+    already = plan.catch_up_ranges
+    parts = merge(part for rng in wanted if rng[0] <= rng[1] for part in subtract(rng, [*covered, *already]))
+    if not parts:
+        return
+    holder = min(old.values(), key=lambda r: (r.period_start, r.payroll_id))
+    plan.catch_up = sorted([*plan.catch_up, *(CatchUp(a, b, holder) for a, b in parts)], key=lambda c: c.start)
+    plan.legacy_gap = None
 
 
 def plans_for_employees(employee_ids, start: date, end: date, cycle: str | None) -> dict[int, PeriodPlan]:

@@ -13,9 +13,10 @@ import type {
   WeeklyPoint,
 } from "./types";
 
-// HR Analytics (owner 2026-11-21): the pure part of the page. Filters <-> address, the period presets, levels and their
-// colours, the category cards, the attention list (search, sort, pages), the insights, the chart rows and the drill-down
-// helpers. Nothing here fetches or renders, so all of it is unit-tested.
+// HR Analytics (owner 2026-11-21): the pure part of the pages. The old single page's address (read to send its links to
+// the Staff / Production pages, month.ts), the server's query, levels and their colours, the category cards, the
+// attention list (search, sort, pages), the insights, the chart rows and the drill-down helpers. Nothing here fetches or
+// renders, so all of it is unit-tested.
 
 // ── Dates (ISO days, never through `new Date("2026-11-20")`, which is UTC midnight) ─────────────────────────────────────
 
@@ -148,16 +149,9 @@ export function dateTimeText(iso: string | null | undefined): string {
   });
 }
 
-// ── The period ──────────────────────────────────────────────────────────────────────────────────────────────────────
+// ── The old page's period (?period=last_month ...): read only to send an old link to the right month (month.ts) ──────
 
 export type PeriodPreset = "this_month" | "last_month" | "this_week" | "last_week" | "month" | "week" | "custom";
-
-export const QUICK_PRESETS: { value: PeriodPreset; label: string }[] = [
-  { value: "this_month", label: "This month" },
-  { value: "last_month", label: "Last month" },
-  { value: "this_week", label: "This week" },
-  { value: "last_week", label: "Last week" },
-];
 
 const PRESETS = new Set<PeriodPreset>([
   "this_month",
@@ -221,16 +215,6 @@ export function resolvePeriod(preset: PeriodPreset, rawFrom: string, rawTo: stri
   return { preset: "this_month", from: monthStart(y, m), to: today };
 }
 
-/** What the period button says: "This month", "October 2026", "Week of 10 Nov", "Custom range". */
-export function presetLabel(p: ResolvedPeriod): string {
-  const quick = QUICK_PRESETS.find((q) => q.value === p.preset);
-  if (quick) return quick.label;
-  const d = fromIso(p.from)!;
-  if (p.preset === "month") return `${MONTHS_LONG[d.getMonth()]} ${d.getFullYear()}`;
-  if (p.preset === "week") return `Week of ${dayMonth(p.from)}`;
-  return "Custom range";
-}
-
 /** The address of a period: a quick pick is its name alone, a picked one carries its days. */
 export function periodToUrl(p: ResolvedPeriod): { period: string; from: string; to: string } {
   if (p.preset === "month" || p.preset === "week" || p.preset === "custom")
@@ -238,7 +222,7 @@ export function periodToUrl(p: ResolvedPeriod): { period: string; from: string; 
   return { period: p.preset, from: "", to: "" };
 }
 
-// ── Filters <-> the address ─────────────────────────────────────────────────────────────────────────────────────────
+// ── Filters <-> the old page's address (month.ts has the Staff / Production pages' own) ─────────────────────────────
 
 export type AnalyticsUrl = {
   tab: string;
@@ -339,10 +323,6 @@ export const employeeParams = (f: Filters): Record<string, string> => ({
   from: f.period.from,
   to: f.period.to,
 });
-
-export function filtersActive(f: Filters): boolean {
-  return f.dept !== null || f.emp !== null || f.q.trim() !== "" || f.period.preset !== "this_month";
-}
 
 /** The departments a tab offers (its own category, or none given), plus the picked one when it belongs to the other tab,
  *  so a filter kept across a tab switch still shows what it is. */
@@ -506,7 +486,7 @@ export const LEVEL_FILTERS: { value: LevelFilter; label: string }[] = [
   { value: "high", label: "High" },
   { value: "attention", label: "Attention" },
   { value: "watch", label: "Watch" },
-  { value: "all", label: "Everyone with records" },
+  { value: "all", label: "Everyone with an issue" },
 ];
 
 export const inLevel = (e: Pick<EmployeeHit, "level">, f: LevelFilter): boolean =>
@@ -630,7 +610,7 @@ export function buildInsights(s: AnalyticsSummary, max = 5): Insight[] {
         id: "clear",
         tone: "success",
         title: "No attendance issue in this period",
-        detail: `Nobody in the ${plural(s.totals.employeesInScope, "employee")} in scope has a record in any category.`,
+        detail: `Nobody of the ${plural(s.totals.employeesInScope, "employee")} with records in the period has one in any check.`,
       },
     ];
   }

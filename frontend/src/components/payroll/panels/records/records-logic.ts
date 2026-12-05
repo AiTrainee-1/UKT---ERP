@@ -77,6 +77,28 @@ export function periodText(
 }
 
 /** The pay cycle a production row was generated on ("Weekly"), or null for a staff row and a row from before the cycles. */
+export type OtherPayCategory = {
+  category: "biweekly" | "monthly" | "unassigned";
+  /** "BiWeekly worker" / "Monthly worker" / "No pay category" */
+  label: string;
+  /** "Paid on the BiWeekly page" / ... / "Paid by nobody until a pay category is given" */
+  note: string;
+};
+
+/**
+ * (2026-12-04, Weekly payroll = the single source of truth) A weekly production row of a worker another page pays: the
+ * BiWeekly / Monthly page (with its window), or nobody yet (no pay category). Null for a Weekly worker's row, a staff
+ * month and a row from before the stamp (`payCategory` absent).
+ */
+export function otherPayCategoryOf(run: object): OtherPayCategory | null {
+  const category = (run as { payCategory?: string | null }).payCategory;
+  if (category === "biweekly") return { category, label: "BiWeekly worker", note: "Paid on the BiWeekly page" };
+  if (category === "monthly") return { category, label: "Monthly worker", note: "Paid on the Monthly page" };
+  if (category === "unassigned")
+    return { category, label: "No pay category", note: "Paid by nobody until a pay category is given" };
+  return null;
+}
+
 export function cycleLabelOf(run: Pick<PayrollRunItem, "payCycle">): string | null {
   const cycle = run.payCycle as PayCycle | null | undefined;
   return cycle && cycle in PAY_CYCLE_INFO ? PAY_CYCLE_INFO[cycle].label : null;

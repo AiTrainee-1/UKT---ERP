@@ -469,28 +469,34 @@ test("staff: Not included lists everyone left out of the month's payroll, with t
   // the production workers are paid elsewhere, and say so
   expect(byCode["PX-W1"]).toMatchObject({ reasonCode: "production", category: "production" });
 
-  await openAs(page, `${FEB}&view=not_included`);
-  await expect(page.getByTestId("view-not_included")).toHaveAttribute("aria-selected", "true");
-  const view = page.getByTestId("not-included-view");
+  // The Not Included page (Staff Payroll restructure, 2026-12-03) lists the inactive STAFF only; "Show: all" lists every one
+  // of them, not just those who worked or were paid in the month
+  await openAs(page, `${FEB}&view=not_included&ni2show=all`);
+  const view = page.getByTestId("staff-not-included-page");
   await expect(view).toBeVisible({ timeout: 30_000 });
-  // staff first: the category filter opens on Staff, so the production workers are not listed
-  await expect(page.getByTestId("ni-category")).toContainText("Staff");
-  const rows = view.locator('li[data-testid^="ni-row-"]');
-  await expect(rows.first()).toBeVisible();
-  await expect(page.getByTestId(`ni-row-${ids.worker}`)).toHaveCount(0);
-  // the search narrows it to one
-  await page.getByTestId("ni-search").fill("E2EXS1");
+  const rows = view.locator('[data-testid^="staff-ni2-row-"]');
+  await expect(rows.first()).toBeVisible({ timeout: 30_000 });
+  // staff only: the production workers are paid on Production Payroll and are not listed
+  await expect(view.getByTestId(`staff-ni2-row-${ids.worker}`)).toHaveCount(0);
+  // the search narrows it to one, with the reason
+  await view.getByTestId("staff-ni2-filter-search").fill("E2EXS1");
   await expect(rows).toHaveCount(1);
-  const row = page.getByTestId(`ni-row-${ids.inactiveStaff}`);
-  await expect(row).toHaveAttribute("data-reason", "inactive");
-  await expect(page.getByTestId(`ni-row-${ids.inactiveStaff}-reason`)).toHaveText(
-    "Inactive employee: inactive employees are left out of the payroll.",
+  await expect(view.getByTestId(`staff-ni2-row-${ids.inactiveStaff}`)).toBeVisible();
+  await expect(view.getByTestId(`staff-ni2-status-${ids.inactiveStaff}`)).toHaveText("Inactive");
+  // (the reason column shows from 2xl; at this width the text is in the cell all the same)
+  await expect(view.getByTestId(`staff-ni2-reason-${ids.inactiveStaff}`)).toHaveText(
+    "Inactive: no work and no payroll in February 2026.",
   );
-  await page.getByTestId("ni-search").fill("E2E003");
-  await expect(page.getByTestId(`ni-row-${byCode.E2E003.id}-reason`)).toHaveText("No monthly salary on the profile.");
   // the payroll's own employees are not here
-  await page.getByTestId("ni-search").fill("E2E001");
+  await view.getByTestId("staff-ni2-filter-search").fill("E2E001");
   await expect(rows).toHaveCount(0);
+  // an ACTIVE employee left out (Meena, no salary) is on the Skipped page now, with the reason
+  await openAs(page, `${FEB}&view=skipped`);
+  const skipped = page.getByTestId("staff-skipped-page");
+  await expect(skipped).toBeVisible({ timeout: 30_000 });
+  const meena = skipped.getByTestId(`staff-skipped-reason-${byCode.E2E003.id}`);
+  await expect(meena).toHaveAttribute("data-reason", "no_salary");
+  await expect(meena).toContainText("No monthly salary on the profile.");
 });
 
 test("staff: the Payslip tab lists only the payroll's employees, with the breakdown, and downloads the PDF", async ({

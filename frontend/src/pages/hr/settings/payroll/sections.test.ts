@@ -1,23 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { PayrollSettingsItem } from "@/lib/api-client/custom-hooks";
-import {
-  bonusPayload,
-  bonusPercentWarning,
-  describeChanges,
-  hasErrors,
-  RATES_LABELS,
-  ratesErrors,
-  ratesPayload,
-  savedPayroll,
-} from "./sections";
+import { describeChanges, hasErrors, RATES_LABELS, ratesErrors, ratesPayload, savedPayroll } from "./sections";
 
 const SETTINGS = {
   payDay: 5,
   bonusFyStartMonth: 4,
   defaultSalaryPerShift: 300,
-  bonusPercent: 8.33,
-  bonusWageCeiling: 7000,
-  bonusEligibilityCeiling: 21000,
   otDetectionEnabled: true,
   otThresholdMinutes: 0,
   otCompensationType: "relaxation",
@@ -33,9 +21,9 @@ describe("saved values", () => {
     expect(loaded.rates).toEqual({ payDay: "5", bonusFyStartMonth: "4" });
     const empty = savedPayroll(undefined);
     expect(empty.rates).toEqual({ payDay: "5", bonusFyStartMonth: "4" });
-    expect(empty.bonus).toEqual({ bonusPercent: "8.33", bonusWageCeiling: "7000", bonusEligibilityCeiling: "21000" });
-    // the OT rules moved to the Compensation tab and PF / ESI to the PF & ESI tab: nothing of them is left here
-    expect(Object.keys(empty).sort()).toEqual(["bonus", "rates"]);
+    // the OT rules moved to the Compensation tab, PF / ESI to the PF & ESI tab and the bonus to the Bonus tab: nothing
+    // of them is left here
+    expect(Object.keys(empty).sort()).toEqual(["rates"]);
   });
 });
 
@@ -47,17 +35,12 @@ describe("each save sends only its own keys", () => {
     expect(ratesPayload({ ...forms.rates, payDay: " 10 " }).payDay).toBe(10);
   });
 
-  it("Save Bonus Settings: the three bonus values", () => {
-    expect(bonusPayload(forms.bonus)).toEqual({
-      bonusPercent: 8.33,
-      bonusWageCeiling: 7000,
-      bonusEligibilityCeiling: 21000,
-    });
-  });
-
-  it("no Payroll save sends the old OT keys or the old PF / ESI keys any more", () => {
-    const sent = [...Object.keys(ratesPayload(forms.rates)), ...Object.keys(bonusPayload(forms.bonus))];
+  it("no Payroll save sends the old OT keys, the old PF / ESI keys or the old bonus keys any more", () => {
+    const sent = Object.keys(ratesPayload(forms.rates));
     for (const old of [
+      "bonusPercent",
+      "bonusWageCeiling",
+      "bonusEligibilityCeiling",
       "otDetectionEnabled",
       "otThresholdMinutes",
       "otCompensationType",
@@ -77,7 +60,7 @@ describe("each save sends only its own keys", () => {
   });
 
   it("no Staff Payroll save sends anything of production: the suggested rate, the production bonus or a cycle", () => {
-    const sent = [...Object.keys(ratesPayload(forms.rates)), ...Object.keys(bonusPayload(forms.bonus))];
+    const sent = Object.keys(ratesPayload(forms.rates));
     for (const production of [
       "defaultSalaryPerShift",
       "prodBonusPercent",
@@ -108,13 +91,6 @@ describe("checks before sending", () => {
     const odd = { ...saved.rates, payDay: "0" };
     expect(ratesErrors(odd, odd)).toEqual({});
     expect(ratesErrors(odd, saved.rates)).toEqual({ payDay: "Must be from 1 to 28." });
-  });
-
-  it("warns, without refusing, about a bonus rate outside the Act's 8.33-20", () => {
-    expect(bonusPercentWarning("8.33")).toBeNull();
-    expect(bonusPercentWarning("20")).toBeNull();
-    expect(bonusPercentWarning("5")).toContain("outside the Payment of Bonus Act's 8.33% to 20%");
-    expect(bonusPercentWarning("abc")).toBeNull();
   });
 });
 

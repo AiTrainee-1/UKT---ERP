@@ -11,6 +11,10 @@ production_period_workflow.py.
                    only once the period was generated (before that nobody is skipped yet)
     Not Included   not_included_list: every inactive production worker of the cycle (or with a row of the period);
                    `relevant` = a payroll of the period, or worked in it (only those may be moved to Missed Payroll)
+Weekly source of truth (2026-12-04): the WEEKLY page generates every production worker whatever their pay category, so its
+lists cover every production worker (held / skipped / inactive of any category or none); each row says the worker's
+category and the category their row is stamped with.
+
 Every row carries the worker's payroll of the period (if any), their production Missed Payroll entry of the period's month
 (and whether they were moved here from this period) and whether they may be moved now: Move to Missed Payroll is offered
 only once the period is finalized (missed_payroll/service.move_production). Branch-scoped. Read only: nothing here writes.
@@ -27,6 +31,7 @@ from .branch_scope import scope_to_branch
 from .compensation_shared import parse_join_date
 from .models import Employee, MissedPayroll, Payroll, ProductionMissedMove, SalarySlip
 from .production_coverage import day_count, fmt_range, parse_ranges
+from .production_cycles import CATEGORY_LABELS, WEEKLY, category_of
 from .unit_labels import unit_label
 
 DRY_RUN_LIMIT = 40
@@ -63,6 +68,11 @@ def production_employees(request):
     )
 
 
+def on_cycle(qs, cycle: str):
+    """Workers of a cycle's page: every production worker on the WEEKLY page (2026-12-04), else the cycle's own."""
+    return qs if cycle == WEEKLY else qs.filter(production_pay_cycle=cycle)
+
+
 def payroll_json(p: Payroll | None) -> dict | None:
     if p is None:
         return None
@@ -70,6 +80,8 @@ def payroll_json(p: Payroll | None) -> dict | None:
     return {
         "id": p.id,
         "cycle": p.pay_cycle,
+        # (2026-12-04) the pay category the row is stamped with: the page that pays it
+        "payCategory": wf.row_category(p),
         "periodStart": _iso(p.period_start),
         "periodEnd": _iso(p.period_end),
         "gross": _money(p.gross_salary),
@@ -114,10 +126,10 @@ class _Ctx:
         self.label = wf.period_label(cycle, start, end)
         self.close = wf.period_close(cycle, start, end)
         self.finalized = self.close is not None
-        self.confirmed = wf.is_confirmed(cycle, start, end)
-        self.frozen = self.finalized or self.confirmed
+        # no Confirm step since 2026-12-04: a period is frozen once finalized
+        self.frozen = self.finalized
         self.month, self.year = wf.month_of(end)
-        self.state = wf.state_of(self.close, 1, self.confirmed)
+        self.state = wf.state_of(self.close, 1)
 
     def entries(self, ids) -> dict[int, MissedPayroll]:
         return wf.missed_entries(ids, self.month, self.year)
@@ -166,6 +178,8 @@ def _row(ctx: _Ctx, emp, payroll: Payroll | None, entry: MissedPayroll | None, m
         "name": _name(emp),
         "status": (emp.status or "active").lower(),
         "payCycle": emp.production_pay_cycle,
+        "category": category_of(emp),
+        "categoryLabel": CATEGORY_LABELS[category_of(emp)],
         "departmentId": emp.department_id,
         "department": emp.department.name if emp.department_id and emp.department else "",
         "designation": emp.designation.title if emp.designation_id and emp.designation else "",
@@ -196,11 +210,8 @@ def _envelope(ctx: _Ctx, page: str, rows: list[dict], **extra) -> dict:
         "label": ctx.label,
         "missedMonth": ctx.month,
         "missedYear": ctx.year,
-        "state": wf.state_of(
-            ctx.close, 1 if wf.period_rows(ctx.cycle, ctx.start, ctx.end).exists() else 0, ctx.confirmed
-        ),
+        "state": wf.state_of(ctx.close, 1 if wf.period_rows(ctx.cycle, ctx.start, ctx.end).exists() else 0),
         "finalized": ctx.finalized,
-        "confirmed": ctx.confirmed,
         "frozen": ctx.frozen,
         "count": len(rows),
         "rows": _sorted(rows),
@@ -232,7 +243,8 @@ def _hold_people(request, ctx: _Ctx):
         for p in wf.period_rows(ctx.cycle, ctx.start, ctx.end).filter(wf.HOLD_Q).filter(employee__in=emps)
     }
     standing_held = set(
-        emps.filter(status="active", production_pay_cycle=ctx.cycle, payroll_standing__hold=True)
+        on_cycle(emps.filter(status="active"), ctx.cycle)
+        .filter(payroll_standing__hold=True)
         .filter(Q(payroll_standing__hold_from__isnull=True) | Q(payroll_standing__hold_from__lte=ctx.end))
         .values_list("id", flat=True)
     )
@@ -345,7 +357,7 @@ def new_joiner_list(request, cycle: str, start: date, end: date) -> dict:
 def skipped_people(request, ctx: _Ctx) -> list:
     """Active workers of the cycle, joined by the period's end, not held for it, with no payroll of the period at all (on
     any cycle). Only meaningful once the period was generated."""
-    emps = production_employees(request).filter(status="active", production_pay_cycle=ctx.cycle)
+    emps = on_cycle(production_employees(request).filter(status="active"), ctx.cycle)
     have_row = set(
         Payroll.objects.filter(
             employee__in=emps, period_start=ctx.start, period_end=ctx.end, salary_mode=Payroll.SALARY_MODE_SHIFT
@@ -431,7 +443,10 @@ def not_included_people(request, ctx: _Ctx):
 
     emps = production_employees(request).exclude(status="active")
     with_row = wf.all_period_rows(ctx.cycle, ctx.start, ctx.end).filter(employee__in=emps).values("employee_id")
-    inactive = list(emps.filter(Q(production_pay_cycle=ctx.cycle) | Q(id__in=with_row)))
+    if ctx.cycle == WEEKLY:
+        inactive = list(emps)  # every inactive production worker: the Weekly page generates every category (2026-12-04)
+    else:
+        inactive = list(emps.filter(Q(production_pay_cycle=ctx.cycle) | Q(id__in=with_row)))
     ids = [e.id for e in inactive]
     rows = ctx.rows(ids, active_only=False)
     worked = _punched(ids, ctx.start, ctx.end)
@@ -480,10 +495,9 @@ def counts(request, cycle: str, start: date, end: date) -> dict:
         "cycle": cycle,
         "periodStart": start.isoformat(),
         "periodEnd": end.isoformat(),
-        "state": wf.state_of(ctx.close, 1 if generated else 0, ctx.confirmed),
+        "state": wf.state_of(ctx.close, 1 if generated else 0),
         "generated": generated,
         "finalized": ctx.finalized,
-        "confirmed": ctx.confirmed,
         "frozen": ctx.frozen,
         "thisPeriod": this_period.count(),
         "thisPeriodNet": float(sum((p.final_salary for p in this_period.only("final_salary")), 0)),

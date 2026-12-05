@@ -30,6 +30,9 @@ migration = importlib.import_module("api.migrations.0130_whatsapp_strip_portal_l
 # The only URLs a message may still carry: the map link in the two Geo punch messages (it shows where the punch was
 # captured; it is not the Employee Web App).
 MAP_LINK_VARIABLES = {("geo_punch_approval", "location"), ("geo_punch_rejection", "location")}
+# ... and the approver's secure single-use approval link of a salary change (Promotion & Increment, owner 2026-12-04: "by
+# email + WhatsApp"): the public /salary-approval/<token> page, not the Employee Web App.
+APPROVAL_LINK_VARIABLES = {("salary_approval_request", "approval_link")}
 
 OLD_LINK_LINE = "🔗 View request: {{link}}"
 
@@ -50,7 +53,9 @@ class CatalogueTests(SimpleTestCase):
             for variable in spec.variables:
                 text = f"{variable.help} {variable.sample}".lower()
                 self.assertNotIn("portal", text, f"{key}.{variable.name}")
-                if "http" in text:
+                if "http" in text and (key, variable.name) in APPROVAL_LINK_VARIABLES:
+                    self.assertIn("/salary-approval/", variable.sample)
+                elif "http" in text:
                     self.assertIn((key, variable.name), MAP_LINK_VARIABLES)
                     self.assertIn("maps.google.com", variable.sample)
 
@@ -61,7 +66,7 @@ class CatalogueTests(SimpleTestCase):
             for variable in spec.variables
             if "http" in variable.sample
         }
-        self.assertEqual(carrying, MAP_LINK_VARIABLES)
+        self.assertEqual(carrying, MAP_LINK_VARIABLES | APPROVAL_LINK_VARIABLES)
 
     def test_the_two_approval_messages_share_the_variables_they_had_without_the_link(self):
         expected = [
@@ -84,6 +89,9 @@ class CatalogueTests(SimpleTestCase):
                 continue
             text = svc.render_message(spec.body, catalog.sample_params(key), spec.variable_names)
             for url in re.findall(r"https?://\S+", text):
+                if key == "salary_approval_request":
+                    self.assertIn("/salary-approval/", url)
+                    continue
                 self.assertTrue(url.startswith("https://maps.google.com/"), f"{key}: {url}")
             self.assertNotIn("View request", text)
 

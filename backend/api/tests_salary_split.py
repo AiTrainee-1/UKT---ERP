@@ -265,38 +265,41 @@ class EditTests(ApiBase):
     def url(self):
         return f"/api/employees/{self.emp.id}"
 
-    def test_a_valid_edited_split_is_saved(self):
+    def no_salary_yet(self):
+        """The salary is locked once set (Promotion & Increment, 2026-12-04): the split rules of this form now apply when
+        the FIRST salary is entered, so these tests start from an employee with none."""
+        Employee.objects.filter(pk=self.emp.pk).update(salary_amount=None, **{c: None for c in ss.COLUMN_NAMES})
+
+    def test_a_valid_edited_split_is_saved_with_the_first_salary(self):
+        self.no_salary_yet()
         first, second = ["10000.00", "5000.00", "6500.00"], ["4300.00"] * 5
         r = self.patch(self.url(), {"salaryAmount": 43000, "salaryBreakup": payload(first, second)})
         self.assertEqual(r.status_code, 200, r.content)
         self.assertEqual(self.split_of(), parts_of(first, second))
 
-    def test_an_invalid_edit_is_refused_and_nothing_at_all_is_saved(self):
-        first, second = ["10000.00", "5000.00", "6500.00"], ["4300.00", "4300.00", "4300.00", "4300.00", "4000.00"]
+    def test_a_different_split_of_a_salary_already_set_is_refused(self):
         before = self.split_of()
+        first, second = ["10000.00", "5000.00", "6500.00"], ["4300.00"] * 5
+        r = self.patch(self.url(), {"salaryAmount": 43000, "salaryBreakup": payload(first, second)})
+        self.assertEqual((r.status_code, r.json()["code"]), (409, "salary_locked"))
+        self.assertEqual(self.split_of(), before)
+
+    def test_an_invalid_edit_is_refused_and_nothing_at_all_is_saved(self):
+        self.no_salary_yet()
+        first, second = ["10000.00", "5000.00", "6500.00"], ["4300.00", "4300.00", "4300.00", "4300.00", "4000.00"]
         r = self.patch(
             self.url(), {"firstName": "Renamed", "salaryAmount": 43000, "salaryBreakup": payload(first, second)}
         )
         self.assertEqual(r.status_code, 400)
         self.assertIn("Second portion", r.json()["error"])
         self.emp.refresh_from_db()
-        self.assertEqual((self.emp.first_name, self.split_of()), ("Asha", before))
+        self.assertEqual((self.emp.first_name, self.emp.salary_amount, self.split_of()), ("Asha", None, None))
 
-    def test_a_new_salary_alone_rescales_the_split_keeping_its_shape(self):
-        # for 82,000: first 41,000 = 30,000 + 10,000 + 1,000, second 41,000 all in Other Allowance
-        first, second = ["30000.00", "10000.00", "1000.00"], ["41000.00", "0.00", "0.00", "0.00", "0.00"]
-        self.assertEqual(
-            self.patch(self.url(), {"salaryAmount": 82000, "salaryBreakup": payload(first, second)}).status_code, 200
-        )
+    def test_a_new_salary_is_refused_and_the_split_stays(self):
+        before = self.split_of()
         r = self.patch(self.url(), {"salaryAmount": 41000})
-        self.assertEqual(r.status_code, 200, r.content)
-        split = self.split_of()
-        self.assertIsNone(ss.validate(D("41000"), split))
-        self.assertEqual(split["basic"], D("15000.00"))
-        self.assertEqual(split["da"], D("5000.00"))
-        self.assertEqual(split["retaining_allowance"], D("500.00"))
-        self.assertEqual(split["other_allowance"], D("20500.00"))
-        self.assertEqual(self.stored().salary_amount, D("41000.00"))
+        self.assertEqual((r.status_code, r.json()["code"]), (409, "salary_locked"))
+        self.assertEqual((self.stored().salary_amount, self.split_of()), (D("43000.00"), before))
 
     def test_an_unchanged_salary_and_unrelated_edits_leave_the_split_alone(self):
         before = self.split_of()
@@ -304,21 +307,22 @@ class EditTests(ApiBase):
         self.assertEqual(self.patch(self.url(), {"salaryAmount": 43000}).status_code, 200)
         self.assertEqual(self.split_of(), before)
 
-    def test_switching_between_monthly_and_weekly_keeps_the_split(self):
-        before = self.split_of()
+    def test_the_salary_type_cannot_be_switched_and_the_split_stays(self):
+        # the salary type is fixed when the employee is created (owner 2026-12-04, salary_revision/lock.py)
+        before, stored_type = self.split_of(), self.stored().salary_type
         r = self.patch(self.url(), {"salaryType": "weekly"})
-        self.assertEqual(r.status_code, 200)
-        self.assertEqual((self.stored().salary_type, self.split_of()), ("weekly", before))
+        self.assertEqual((r.status_code, r.json()["code"], r.json()["field"]), (409, "salary_locked", "salaryType"))
+        self.assertEqual((self.stored().salary_type, self.split_of()), (stored_type, before))
 
-    def test_clearing_the_salary_clears_the_split_and_a_split_with_no_salary_is_refused(self):
+    def test_clearing_the_salary_is_refused_and_a_split_with_no_salary_is_refused(self):
         r = self.patch(self.url(), {"salaryAmount": None})
-        self.assertEqual(r.status_code, 200, r.content)
-        self.assertIsNone(self.split_of())
+        self.assertEqual((r.status_code, r.json()["code"]), (409, "salary_locked"))
+        self.no_salary_yet()
         r = self.patch(self.url(), {"salaryBreakup": payload(*WORKED_EXAMPLES[1][1:])})
         self.assertEqual(r.status_code, 400)
 
     def test_an_employee_who_never_had_a_split_gets_one_when_their_salary_is_saved(self):
-        Employee.objects.filter(pk=self.emp.pk).update(**{c: None for c in ss.COLUMN_NAMES})
+        self.no_salary_yet()
         self.assertIsNone(self.split_of())
         self.assertEqual(self.patch(self.url(), {"phone": "9222222222"}).status_code, 200)
         self.assertIsNone(self.split_of())  # an edit that doesn't touch the salary changes nothing
@@ -338,13 +342,31 @@ class EditTests(ApiBase):
 
 
 class IncrementTests(ApiBase):
+    """An increment is an approved Promotion & Increment request since 2026-12-04 (api/salary_revision): applying it moves
+    the split with the salary, exactly as the old direct increment did."""
+
+    def _apply_increment(self, emp, new_amount):
+        from .clock import ist_today
+        from .models import SalaryRevision
+        from .salary_revision import service
+
+        body = {
+            "type": "increment",
+            "newAmount": new_amount,
+            "effectiveDate": ist_today().replace(day=1).isoformat(),
+            "reason": "Annual review",
+        }
+        rev = service.create("staff", emp, body, "test")
+        SalaryRevision.objects.filter(pk=rev.pk).update(status=SalaryRevision.STATUS_APPROVED)
+        rev.refresh_from_db()
+        return service.apply(rev, "test")
+
     def test_an_increment_moves_the_split_with_the_salary(self):
-        self.new("S1", salaryAmount=40000)
-        emp = self.stored()
         first, second = ["10000.00", "8000.00", "2000.00"], ["20000.00", "0.00", "0.00", "0.00", "0.00"]
-        self.patch(f"/api/employees/{emp.id}", {"salaryAmount": 40000, "salaryBreakup": payload(first, second)})
-        r = self.post("/api/increments", {"employeeId": emp.id, "percent": 10})
+        r = self.new("S1", salaryAmount=40000, salaryBreakup=payload(first, second))
         self.assertEqual(r.status_code, 201, r.content)
+        emp = self.stored()
+        self.assertEqual(self._apply_increment(emp, 44000).status, "applied")
         emp.refresh_from_db()
         self.assertEqual(emp.salary_amount, D("44000.00"))
         split = ss.breakup_of(emp)
@@ -359,7 +381,8 @@ class IncrementTests(ApiBase):
         self.new("S1", salaryAmount=40000)
         emp = self.stored()
         Employee.objects.filter(pk=emp.pk).update(**{c: None for c in ss.COLUMN_NAMES})
-        self.assertEqual(self.post("/api/increments", {"employeeId": emp.id, "amount": 2000}).status_code, 201)
+        emp.refresh_from_db()
+        self.assertEqual(self._apply_increment(emp, 42000).status, "applied")
         emp.refresh_from_db()
         self.assertEqual(ss.breakup_of(emp), ss.default_split(D("42000")))
 
@@ -548,27 +571,23 @@ class BulkUpdateTests(ApiBase):
         self.assertEqual((r.json()["updated"], r.json()["unchanged"]), (0, 1), r.json())
         self.assertEqual(self.split_of("U1"), self.original)
 
-    def test_a_new_salary_with_the_old_split_still_in_the_sheet_rescales_instead_of_failing(self):
+    # The salary is locked once set (Promotion & Increment, 2026-12-04): a sheet that changes it, or its split, fails
+    # its row and changes nothing.
+
+    def test_a_new_salary_with_the_old_split_still_in_the_sheet_fails_its_row(self):
         cells = self.export_row()
         cells["Salary Amount"] = 50000
-        r = self.update(EMPLOYEE_UPLOAD_HEADERS, **cells)
-        body = r.json()
-        self.assertEqual((body["updated"], body["failed"]), (1, 0), body)
-        self.assertIn("Salary Split", body["changes"][0])
-        self.assertEqual(self.stored("U1").salary_amount, D("50000.00"))
-        split = self.split_of("U1")
-        self.assertIsNone(ss.validate(D("50000"), split))
-        self.assertLessEqual(abs(split["basic"] - D("8333.33")), D("0.01"))
-        self.assertLessEqual(abs(split["ca"] - D("5000.00")), D("0.00"))
+        body = self.update(EMPLOYEE_UPLOAD_HEADERS, **cells).json()
+        self.assertEqual((body["updated"], body["failed"]), (0, 1), body)
+        self.assertIn("Promotion & Increment", body["errors"][0])
+        self.assertEqual((self.stored("U1").salary_amount, self.split_of("U1")), (D("43000.00"), self.original))
 
-    def test_a_new_salary_alone_rescales(self):
-        r = self.update(LEGACY_UPLOAD_HEADERS, **{"Salary Amount": 60000})
-        self.assertEqual(r.json()["updated"], 1, r.json())
-        split = self.split_of("U1")
-        self.assertIsNone(ss.validate(D("60000"), split))
-        self.assertLessEqual(abs(split["da"] - D("10000.00")), D("0.01"))
+    def test_a_new_salary_alone_fails_its_row(self):
+        body = self.update(LEGACY_UPLOAD_HEADERS, **{"Salary Amount": 60000}).json()
+        self.assertEqual((body["updated"], body["failed"]), (0, 1), body)
+        self.assertEqual(self.split_of("U1"), self.original)
 
-    def test_a_typed_split_replaces_the_stored_one_when_it_is_valid(self):
+    def test_a_typed_split_of_a_salary_already_set_fails_its_row(self):
         cells = {
             "Employee Code": "U1",
             "Basic": 21500,
@@ -581,9 +600,9 @@ class BulkUpdateTests(ApiBase):
             "CA": 2000,
         }
         r = self.update(EMPLOYEE_UPLOAD_HEADERS, **cells)
-        self.assertEqual(r.json()["updated"], 1, r.json())
-        self.assertEqual(self.split_of("U1")["basic"], D("21500.00"))
-        self.assertEqual(self.split_of("U1")["hra"], D("5000.00"))
+        self.assertEqual((r.json()["updated"], r.json()["failed"]), (0, 1), r.json())
+        self.assertIn("Salary Split cannot be changed", r.json()["errors"][0])
+        self.assertEqual(self.split_of("U1"), self.original)
 
     def test_a_typed_split_that_is_not_50_50_fails_its_row_and_changes_nothing(self):
         cells = {
@@ -601,7 +620,7 @@ class BulkUpdateTests(ApiBase):
         }
         r = self.update(EMPLOYEE_UPLOAD_HEADERS, **cells)
         self.assertEqual(r.json()["failed"], 1, r.json())
-        self.assertIn("First portion", r.json()["errors"][0])
+        self.assertIn("Salary Split cannot be changed", r.json()["errors"][0])  # locked before the 50/50 check
         self.assertEqual((self.stored("U1").first_name, self.split_of("U1")), ("Asha", self.original))
 
     def test_rows_that_touch_no_salary_leave_the_split_alone(self):
@@ -764,13 +783,17 @@ class OlderTemplatesStillUploadTests(ApiBase):
             (split["hra"], split["retaining_allowance"], split["basic"]), (D("4300.00"), D("0.00"), D("21500.00"))
         )
 
-        # the same file through "update existing" (the export of that time) changes one split cell
+        # the same file through "update existing" (the export of that time): the old headers are read as the split, so
+        # unchanged it changes nothing, and a changed split cell is refused (the salary is locked once set, 2026-12-04)
+        r = self.upload(self.OLD, [_row(self.OLD, **cells)], path="/api/employees/bulk-update")
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(r.json()["counts"]["updated"], 0, r.json())
         cells["RHA"] = 4400
         cells["Other Allowance"] = 4200
         r = self.upload(self.OLD, [_row(self.OLD, **cells)], path="/api/employees/bulk-update")
         self.assertEqual(r.status_code, 200, r.content)
-        self.assertEqual(r.json()["counts"]["updated"], 1, r.json())
-        self.assertEqual(ss.breakup_of(Employee.objects.get(employee_code="T1"))["hra"], D("4400.00"))
+        self.assertEqual(r.json()["failed"], 1, r.json())
+        self.assertEqual(ss.breakup_of(Employee.objects.get(employee_code="T1"))["hra"], D("4300.00"))
 
     def test_the_new_headers_are_what_a_template_has_now(self):
         self.assertIn("HRA", EMPLOYEE_UPLOAD_HEADERS)

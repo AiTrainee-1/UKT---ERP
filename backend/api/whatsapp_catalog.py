@@ -1163,6 +1163,47 @@ _add(
 )
 
 
+# ── Promotion & Increment (2026-12-04, api/salary_revision/notify.py) ─────────────
+# A salary change waits for its approver (the employee's Department Head for staff, the Factory Manager for production):
+# the request in short and the secure, single-use approval link (the owner's choice: approvers act through the link, no
+# app change). Tied to one request, so never held by the daily cap of automatic messages.
+_add(
+    key="salary_approval_request",
+    label="Salary change approval request",
+    module="approvals",
+    kind=KIND_REQUESTED,
+    description=(
+        "Asks the approver (Department Head for staff, Factory Manager for production) to approve or reject a salary "
+        "increment, a promotion with a salary change or a salary correction, with a secure single-use link."
+    ),
+    body=(
+        "*Salary Change Approval*\n\n"
+        "Dear {{approver_name}},\n"
+        "A {{request_type}} for {{employee_name}} ({{employee_code}}) waits for your approval.\n\n"
+        "Current: {{current_salary}}\n"
+        "Proposed: {{new_salary}} ({{change}})\n"
+        "Effective from: {{effective_from}}\n"
+        "Reason: {{reason}}\n\n"
+        "Review and decide here (works once): {{approval_link}}\n"
+        "The link works until {{valid_until}}.\n"
+        f"{SIGN}"
+    ),
+    variables=(
+        V("approver_name", "The approver's name", "Suresh Kumar"),
+        V("request_type", "Increment, Promotion or Salary correction", "Increment"),
+        V("employee_name", "The employee whose salary changes", "Asha Kumar"),
+        V("employee_code", "Their employee code", "30012"),
+        V("current_salary", "The salary now", "Rs 24,000.00 a month"),
+        V("new_salary", "The proposed salary", "Rs 26,400.00 a month"),
+        V("change", "The change in amount and percent", "+Rs 2,400.00, 10.00%"),
+        V("effective_from", "From when it applies", "December 2026 payroll onwards"),
+        V("reason", "Why HR raised it", "Annual review"),
+        V("approval_link", "The secure approval link", "https://hrms.example/salary-approval/abc"),
+        V("valid_until", "Until when the link works", "11 Dec 2026, 06:00 PM"),
+    ),
+)
+
+
 # ── lookups ────────────────────────────────────────────────────────────────────
 
 TYPES: dict[str, MessageType] = {t.key: t for t in _TYPES}

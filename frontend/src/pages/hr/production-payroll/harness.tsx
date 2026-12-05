@@ -27,6 +27,7 @@ import type {
   ProductionPeriods,
   ProductionSkipCheck,
   ProductionSkippedRow,
+  ProductionWeekStatus,
   SalarySlipItem,
 } from "@/lib/api-client/custom-hooks";
 import {
@@ -52,8 +53,15 @@ import ProductionCyclePage from "./ProductionCyclePage";
 // real address, and the small DOM helpers the other render tests of the repo use. (The `vi.mock` calls stay in each test
 // file: vitest only hoists them there.)
 
-/** What a test may set of the period's status: any field, and only the `can` / `counts` keys it cares about. */
-export type WorkflowOver = Omit<Partial<ProductionPeriodPagesStatus>, "can" | "counts"> & {
+/** What a test may set of the period's status: any field, and only the `can` / `counts` keys it cares about (the Weekly
+ *  page's week since 2026-12-04: no Confirm; This Period split by pay category). */
+export type WorkflowOver = Omit<
+  Partial<
+    ProductionPeriodPagesStatus &
+      Pick<ProductionWeekStatus, "categories" | "stampChanges" | "unassignedBlocked" | "history" | "consolidatedClose">
+  >,
+  "can" | "counts"
+> & {
   can?: Partial<ProductionPeriodPagesStatus["can"]>;
   counts?: Partial<ProductionPeriodPagesStatus["counts"]>;
 };
@@ -78,8 +86,8 @@ export type World = {
   pfEsi: Record<string, unknown>;
   departments: { id: number; name: string }[];
   skipCheck: ProductionSkipCheck;
-  /** The period workflow's answer (Confirm / Payroll Done / Mark as Paid): derived from the payrolls of the period unless
-   *  set; `can` and `counts` are merged over the derived ones. */
+  /** The week's workflow answer (Generate -> Finalize (Payroll Done) -> Mark as Paid, no Confirm since 2026-12-04):
+   *  derived from the payrolls of the period unless set; `can` and `counts` are merged over the derived ones. */
   workflow: WorkflowOver | null;
   /** The Hold / New Joiners / Skipped / Not Included pages' rows (2026-12-03). */
   pages: PageRows;
@@ -149,18 +157,20 @@ export const batchOf = (over: Partial<ProductionPaymentBatch> = {}): ProductionP
   ...over,
 });
 
-/** The period's status as the server answers it: derived from the period's payrolls, the test's own fields over it. */
+/** The week's status as the server answers it: derived from the period's payrolls, the test's own fields over it. Every
+ *  worker of the fixtures is a Weekly worker unless a test sets `categories`. */
 function workflowOf(
   world: World,
   period: { periodStart: string; periodEnd: string },
   regular: ProductionPayrollItem[],
-): ProductionPeriodPagesStatus {
+): ProductionPeriodPagesStatus & Omit<ProductionWeekStatus, keyof ProductionPeriodPagesStatus> {
   const rows = regular.filter((p) => p.periodStart === period.periodStart && p.periodEnd === period.periodEnd);
   const over = world.workflow ?? {};
   const locked = !!over.locked;
-  const confirmed = !!over.confirmed;
-  const frozen = over.frozen ?? (locked || confirmed);
-  const base: ProductionPeriodPagesStatus = {
+  const frozen = over.frozen ?? locked;
+  const net = rows.reduce((sum, r) => sum + r.finalSalary, 0);
+  const none = { generated: 0, inPayroll: 0, net: 0, paid: 0 };
+  const base: ProductionPeriodPagesStatus & Omit<ProductionWeekStatus, keyof ProductionPeriodPagesStatus> = {
     cycle: "weekly",
     label: "Weekly",
     ...period,
@@ -197,14 +207,24 @@ function workflowOf(
       missedPayroll: 0,
     },
     snapshot: null,
-    confirmBlockers: rows.length ? [] : ["Weekly has no payroll in This Period yet: generate it first."],
+    confirmBlockers: [],
     finalizeBlockers: [],
     batches: [],
     wholeCompany: true,
+    history: false,
+    consolidatedClose: false,
+    categories: {
+      weekly: { label: "Weekly", generated: rows.length, inPayroll: rows.length, net, paid: 0, paidOn: "weekly" },
+      biweekly: { label: "BiWeekly", ...none, paidOn: "biweekly" },
+      monthly: { label: "Monthly", ...none, paidOn: "monthly" },
+      unassigned: { label: "No pay category", ...none, paidOn: null },
+    },
+    stampChanges: [],
+    unassignedBlocked: false,
     can: {
-      confirm: rows.length > 0 && !frozen,
-      unconfirm: confirmed && !locked,
-      finalize: confirmed && !locked,
+      confirm: false,
+      unconfirm: false,
+      finalize: rows.length > 0 && !locked,
       markPaid: false,
       addToPayroll: !frozen,
       hold: !frozen,
@@ -224,7 +244,7 @@ function workflowOf(
     can: { ...base.can, ...(over.can ?? {}) },
     counts: { ...base.counts, ...(over.counts ?? {}) },
     batches: world.batches,
-  } as ProductionPeriodPagesStatus);
+  } as typeof base);
 }
 
 /** The Weekly cycle of February 2026, behind `fetchMock`. Everything a test changes is a field of the returned world. */
@@ -347,33 +367,10 @@ export function installWorld(fetchMock: Mock, over: Partial<World> = {}): World 
     }
 
     if (method === "POST") {
-      // the period workflow's buttons (2026-11-16): Payroll Done, Mark as Paid, Add to payroll
+      // the week's buttons (no Confirm since 2026-12-04: period-confirm is never asked for): Finalize (Payroll Done),
+      // Mark as Paid, Unlock, Add to payroll, Hold
       const body = JSON.parse(String(options?.body ?? "{}")) as Record<string, unknown>;
       world.writes.push({ method, url, body });
-      if (path === "/api/payroll/production/period-confirm") {
-        world.workflow = {
-          ...(world.workflow ?? {}),
-          state: "confirmed",
-          confirmed: true,
-          frozen: true,
-          confirmedAt: "2026-02-09T12:00:00+05:30",
-          confirmedBy: "HR",
-          can: { ...(world.workflow?.can ?? {}), confirm: false, unconfirm: true, finalize: true },
-        };
-        return workflowOf(world, period, regular);
-      }
-      if (path === "/api/payroll/production/period-unconfirm") {
-        world.workflow = {
-          ...(world.workflow ?? {}),
-          state: "generated",
-          confirmed: false,
-          frozen: false,
-          confirmedAt: null,
-          confirmedBy: null,
-          can: { ...(world.workflow?.can ?? {}), confirm: true, unconfirm: false, finalize: false },
-        };
-        return workflowOf(world, period, regular);
-      }
       if (path === "/api/payroll/production/period-finalize") {
         world.workflow = {
           ...(world.workflow ?? {}),
@@ -382,7 +379,7 @@ export function installWorld(fetchMock: Mock, over: Partial<World> = {}): World 
           frozen: true,
           finalizedAt: "2026-02-10T10:00:00+05:30",
           finalizedBy: "HR",
-          can: { ...(world.workflow?.can ?? {}), finalize: false, unconfirm: false, markPaid: true, unlock: true },
+          can: { ...(world.workflow?.can ?? {}), finalize: false, markPaid: true, unlock: true },
         };
         return workflowOf(world, period, regular);
       }
@@ -405,13 +402,13 @@ export function installWorld(fetchMock: Mock, over: Partial<World> = {}): World 
       if (path === "/api/payroll/production/period-unlock") {
         world.workflow = {
           ...(world.workflow ?? {}),
-          state: "confirmed",
+          state: "generated",
           locked: false,
-          frozen: true,
+          frozen: false,
           finalizedAt: null,
           finalizedBy: null,
           unlockBlocked: null,
-          can: { ...(world.workflow?.can ?? {}), finalize: true, unconfirm: true, markPaid: false, unlock: false },
+          can: { ...(world.workflow?.can ?? {}), finalize: true, markPaid: false, unlock: false },
         };
         return workflowOf(world, period, regular);
       }
@@ -524,8 +521,16 @@ export function installWorld(fetchMock: Mock, over: Partial<World> = {}): World 
         };
         return copy(status);
       }
-      case "/api/payroll/production":
-        return copy(regular.filter((p) => (qs.get("periodStart") ? inPeriod(p) : true)));
+      case "/api/payroll/production": {
+        // (2026-12-04) ?category= keeps the rows stamped with that pay category (no stamp reads as Weekly)
+        const category = qs.get("category");
+        return copy(
+          regular.filter(
+            (p) =>
+              (qs.get("periodStart") ? inPeriod(p) : true) && (!category || (p.payCategory ?? "weekly") === category),
+          ),
+        );
+      }
       case "/api/payroll/production/issues": {
         const ids = new Set(payrolls.filter(inPeriod).map((p) => p.id));
         const issues = world.issues.filter((i) => i.payrollId !== null && ids.has(i.payrollId));

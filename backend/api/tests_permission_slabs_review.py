@@ -33,6 +33,7 @@ from .attendance_final import late_pool_summary
 from .models import (
     AttendanceDayRecord,
     Bonus,
+    BonusSettings,
     Branch,
     Employee,
     EmployeePermission,
@@ -127,14 +128,25 @@ class FieldGroupTests(TestCase):
         self.assertDenied(body, neither)
         self.assertEqual(PayrollSettings.get().default_salary_per_shift, Decimal("450.00"))
 
-    def test_the_production_bonus_and_the_salary_per_shift_save_together_for_a_production_only_role(self):
-        # the Pay & Bonus form may send both boxes in one request: one production grant must be enough for the whole save
+    def test_the_production_bonus_and_the_salary_per_shift_follow_the_production_role(self):
+        # the production bonus moved to Settings -> Bonus on 2026-12-04 (its own address, following the Pay & Bonus
+        # sub-tab): one production grant is still enough for both, and Staff Payroll alone never touches it
+        from .bonus.rules import rules_for
+
         production = self.role("p_both", self.PRODUCTION)
-        self.assertAllowed({"prodBonusPercent": 12, "defaultSalaryPerShift": 460}, production)
-        row = PayrollSettings.get()
-        self.assertEqual((row.prod_bonus_percent, row.default_salary_per_shift), (Decimal("12.00"), Decimal("460.00")))
-        # ...and a role with only Staff Payroll cannot touch the production bonus (it never could)
-        self.assertDenied({"prodBonusPercent": 9}, self.role("pay_b", self.PAYROLL))
+        self.assertAllowed({"defaultSalaryPerShift": 460}, production)
+        bonus = lambda headers, value: self.client.put(  # noqa: E731
+            "/api/bonus-settings/production",
+            json.dumps({"percent": value}),
+            content_type="application/json",
+            **headers,
+        )
+        self.assertEqual(bonus(production, 12).status_code, 200)
+        self.assertEqual(
+            (rules_for("production").percent, PayrollSettings.get().default_salary_per_shift),
+            (Decimal("12.00"), Decimal("460.00")),
+        )
+        self.assertEqual(bonus(self.role("pay_b", self.PAYROLL), 9).status_code, 403)
 
     def test_the_production_late_keys_accept_either_late_detection_or_production_payroll(self):
         bodies = (
@@ -1045,10 +1057,14 @@ class MdDemoPricingTests(TestCase):
 
     @classmethod
     def setUpTestData(cls):
+        # the staff and production bonus rules are their own settings since 2026-12-04 (Settings -> Bonus)
+        BonusSettings.objects.update_or_create(
+            # every staff member is eligible, so staff rows exist
+            category="staff",
+            defaults={"percent": Decimal("10"), "eligibility_ceiling": Decimal("999999")},
+        )
+        BonusSettings.objects.update_or_create(category="production", defaults={"percent": Decimal("12")})
         _settings(
-            bonus_percent=Decimal("10"),
-            bonus_eligibility_ceiling=Decimal("999999"),  # every staff member is eligible, so staff rows exist
-            prod_bonus_percent=Decimal("12"),
             permission_monthly_cap=0,
             permission_pricing_enabled=True,
             permission_free_allowance=0,

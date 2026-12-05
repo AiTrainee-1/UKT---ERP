@@ -30,8 +30,9 @@ function startForm(rows: FactoryEmployee[]): PayrollForm {
 
 /**
  * Put one or many factory employees in Staff Payroll (Monthly) or Production Payroll on a frequency (Weekly, BiWeekly
- * or Monthly, required), optionally with a new salary or rate for all of them. A worker who already has payroll moves
- * between cycles only with a reason (the server asks).
+ * or Monthly, required), optionally with a salary or rate for those who have none yet (a salary on record is fixed and
+ * changes only through Promotion & Increment: the server leaves such employees out with the reason). A worker who already
+ * has payroll moves between cycles only with a reason (the server asks).
  */
 export function SetPayrollDialog({ rows, onClose }: { rows: FactoryEmployee[]; onClose: () => void }) {
   const { toast } = useToast();

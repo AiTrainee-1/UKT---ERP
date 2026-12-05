@@ -29,6 +29,7 @@ import {
   type SplitValues,
 } from "@/lib/salary-split";
 import { cn } from "@/lib/utils";
+import LockedSalary, { salaryIsSet } from "@/pages/hr/increment/LockedSalary";
 import { FormRow, NativeSelect, ServerProblem } from "@/pages/hr/recruitment/onboarding/parts";
 import { errorText, fieldErrorsOf, useSaveSection, type SaveResult } from "./api";
 import {
@@ -579,6 +580,9 @@ export function ListEditDialog({
 /**
  * Edit the salary: a staff salary with its mandatory 50% + 50% split (the Edit Employee page's own SalarySplitFields and
  * rules), or a production employee's pay per shift. Saves the Salary section only.
+ *
+ * A salary already on record is fixed (owner 2026-12-04): it is shown read-only with the way to Promotion & Increment,
+ * where a change is raised and approved; only the salary type stays editable here. A salary still empty can be entered.
  */
 export function SalaryEditDialog({
   employeeId,
@@ -596,7 +600,8 @@ export function SalaryEditDialog({
   const production = (employmentType ?? String(data?.employmentType ?? "staff")) === "production";
   const startAmount = data?.salaryAmount != null && !isMasked(data.salaryAmount) ? String(data.salaryAmount) : "";
   const stored = splitFromBreakup((data?.salaryBreakup ?? null) as never);
-  const [salaryType, setSalaryType] = useState(String(data?.salaryType ?? "monthly"));
+  // the salary type is fixed when the employee is created (owner 2026-12-04): it is sent back as stored, never changed
+  const salaryType = String(data?.salaryType ?? "monthly");
   const [amount, setAmount] = useState(startAmount);
   const [perShift, setPerShift] = useState(
     data?.salaryPerShift != null && !isMasked(data.salaryPerShift) ? String(data.salaryPerShift) : "",
@@ -604,18 +609,28 @@ export function SalaryEditDialog({
   const [split, setSplit] = useState<SplitValues>(() => stored ?? defaultSplit(startAmount) ?? EMPTY_SPLIT);
   const [show, setShow] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  const masked = production ? isMasked(data?.salaryPerShift) : isMasked(data?.salaryAmount);
+  const locked = !masked && (production ? salaryIsSet(data?.salaryPerShift as never) : salaryIsSet(startAmount));
 
   const check = checkSplit(amount, split);
   const body: Record<string, unknown> = production
     ? { salaryPerShift: perShift ? Number(perShift) : null }
-    : { salaryType, salaryAmount: amount ? Number(amount) : null, salaryBreakup: amount ? splitPayload(split) : null };
+    : locked
+      ? { salaryType }
+      : {
+          salaryType,
+          salaryAmount: amount ? Number(amount) : null,
+          salaryBreakup: amount ? splitPayload(split) : null,
+        };
   const errors: Record<string, string> = {};
   if (production) {
-    if (!perShift || !(Number(perShift) > 0)) errors.salaryPerShift = "Enter the pay per shift.";
-  } else {
+    if (!locked && (!perShift || !(Number(perShift) > 0))) errors.salaryPerShift = "Enter the pay per shift.";
+  } else if (!locked) {
     if (!amount || !(Number(amount) > 0)) errors.salaryAmount = "Enter the salary.";
     else if (!check.ok) errors.split = check.message ?? "The salary split is not valid.";
   }
+  // nothing to save: the salary (and its type) is fixed once set
+  const nothing = locked;
 
   const submit = () => {
     setShow(true);
@@ -646,7 +661,9 @@ export function SalaryEditDialog({
               : "A salary is always split 50% + 50% (Basic, DA, Retaining | Other, Petrol, HRA, Special, CA)."}
           </DialogDescription>
         </DialogHeader>
-        {production ? (
+        {production && locked ? (
+          <LockedSalary kind="production" employeeId={employeeId} amount={data?.salaryPerShift as never} />
+        ) : production ? (
           <FormRow
             label="Salary per shift (₹)"
             htmlFor="ep-salaryPerShift"
@@ -665,57 +682,67 @@ export function SalaryEditDialog({
           </FormRow>
         ) : (
           <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
-            <FormRow label="Salary type" htmlFor="ep-salaryType">
-              <NativeSelect
-                value={salaryType}
-                onChange={setSalaryType}
-                label="Salary type"
-                id="ep-salaryType"
-                testId="input-salaryType"
-                className="w-full"
-              >
-                {SALARY_TYPES.map((o) => (
-                  <option key={o.value} value={o.value}>
-                    {o.label}
-                  </option>
-                ))}
-              </NativeSelect>
-            </FormRow>
-            <FormRow
-              label="Amount (₹)"
-              htmlFor="ep-salaryAmount"
-              required
-              error={show ? (errors.salaryAmount ?? null) : null}
-            >
-              <Input
-                id="ep-salaryAmount"
-                type="number"
-                step="0.01"
-                value={amount}
-                onChange={(e) => {
-                  setAmount(e.target.value);
-                  setSplit(defaultSplit(e.target.value) ?? EMPTY_SPLIT);
-                }}
-                className={INPUT}
-                data-testid="input-salaryAmount"
-              />
-            </FormRow>
-            <SalarySplitFields
-              total={amount}
-              values={split}
-              onChange={(key: SplitKey, value: string) => setSplit((s) => ({ ...s, [key]: value }))}
-              onReset={() => setSplit(defaultSplit(amount) ?? EMPTY_SPLIT)}
-              notRecorded={!stored && !!startAmount}
-            />
-            {show && errors.split && (
-              <p role="alert" className="text-xs font-medium text-red-600 sm:col-span-2" data-testid="split-error">
-                {errors.split}
+            {/* fixed when the employee is created (owner 2026-12-04): shown, never edited */}
+            <div className="space-y-1" data-testid="salary-type-fixed">
+              <p className="text-sm font-medium text-slate-700">Salary type</p>
+              <p className="flex h-9 items-center rounded-md border bg-slate-50 px-3 text-sm font-medium text-slate-700">
+                {SALARY_TYPES.find((o) => o.value === salaryType)?.label ?? salaryType}
               </p>
+              <p className="text-xs text-muted-foreground">Fixed when the employee is created.</p>
+            </div>
+            {locked ? (
+              <LockedSalary
+                kind="staff"
+                employeeId={employeeId}
+                amount={startAmount}
+                split={(data?.salaryBreakup ?? null) as never}
+                className="sm:col-span-2"
+              />
+            ) : (
+              <>
+                <FormRow
+                  label="Amount (₹)"
+                  htmlFor="ep-salaryAmount"
+                  required
+                  error={show ? (errors.salaryAmount ?? null) : null}
+                >
+                  <Input
+                    id="ep-salaryAmount"
+                    type="number"
+                    step="0.01"
+                    value={amount}
+                    onChange={(e) => {
+                      setAmount(e.target.value);
+                      setSplit(defaultSplit(e.target.value) ?? EMPTY_SPLIT);
+                    }}
+                    className={INPUT}
+                    data-testid="input-salaryAmount"
+                  />
+                </FormRow>
+                <SalarySplitFields
+                  total={amount}
+                  values={split}
+                  onChange={(key: SplitKey, value: string) => setSplit((s) => ({ ...s, [key]: value }))}
+                  onReset={() => setSplit(defaultSplit(amount) ?? EMPTY_SPLIT)}
+                  notRecorded={!stored && !!startAmount}
+                />
+                {show && errors.split && (
+                  <p role="alert" className="text-xs font-medium text-red-600 sm:col-span-2" data-testid="split-error">
+                    {errors.split}
+                  </p>
+                )}
+              </>
             )}
           </div>
         )}
         <ServerProblem text={problem} testId="edit-error" />
-        <DialogActions onCancel={onClose} onSave={submit} busy={save.isPending} />
+        <DialogActions
+          onCancel={onClose}
+          onSave={submit}
+          busy={save.isPending}
+          disabled={nothing}
+          note={nothing ? "The salary is changed through Promotion & Increment." : undefined}
+        />
       </DialogContent>
     </Dialog>
   );

@@ -2,11 +2,13 @@ import { describe, expect, it } from "vitest";
 import { PAY_CYCLE_INFO, PAY_CYCLES } from "@/lib/api-client/custom-hooks";
 import {
   addDays,
+  consolidatedLine,
   CYCLE_INFO,
   CYCLES,
   cycleAnchor,
   describeCycleRule,
   formatPeriod,
+  isConsolidated,
   missingDateError,
   nextCyclePeriod,
   normalizeWeekStart,
@@ -18,6 +20,7 @@ import {
   WEEK_START_OPTIONS,
   WEEK_STARTS,
   weekRunsText,
+  WINDOW_WORDS,
   type CycleRule,
   type Day,
   type PayCycle,
@@ -264,5 +267,22 @@ describe("a rule in words", () => {
     expect(describeCycleRule("monthly", { weekStart: "monday", anchorDate: "" })).toBe(
       "Monday weeks, first period start not set",
     );
+  });
+});
+
+describe("BiWeekly / Monthly as windows of the Weekly payroll (2026-12-04)", () => {
+  it("only Weekly generates; the other two are consolidated, 2 and 4 weeks a window", () => {
+    expect(CYCLES.filter(isConsolidated)).toEqual(["biweekly", "monthly"]);
+    expect(isConsolidated("weekly")).toBe(false);
+    expect(WINDOW_WORDS.biweekly.length).toBe("2 weeks (14 days)");
+    expect(WINDOW_WORDS.monthly.length).toBe("4 weeks (28 days)");
+    expect(WINDOW_WORDS.monthly.year).toContain("not a calendar month: 13 windows a year");
+  });
+
+  it("says in one line that the weeks, their start day and the late rules are the Weekly ones, for everyone", () => {
+    expect(consolidatedLine("biweekly")).toBe(
+      "BiWeekly pays 2 consecutive weeks of the Weekly payroll. Weeks, their start day and the late rules are the Weekly ones (Settings -> Production Payroll -> Weekly) and apply to every production worker.",
+    );
+    expect(consolidatedLine("monthly")).toContain("Monthly pays 4 consecutive weeks of the Weekly payroll.");
   });
 });

@@ -36,6 +36,7 @@ from .branch_scope import scope_to_branch
 from .clock import ist_today
 from .compensation_shared import parse_join_date
 from .models import AuditLog, Employee, EmployeeShiftAssignment, FactoryLabel, HRUser
+from .salary_revision import lock as salary_lock
 from .unit_labels import unit_label
 
 KEY = "employees.factory"
@@ -646,6 +647,18 @@ def _money(raw, label: str):
     return value, None
 
 
+def _salary_body(production: bool, salary, rate, data: dict) -> dict:
+    """The salary figures this Set payroll call would write, in the shape salary_revision.lock.refusal reads."""
+    if production:
+        return {"salaryPerShift": rate} if rate else {}
+    body = {}
+    if salary is not None:
+        body["salaryAmount"] = salary
+    if data.get("salaryBreakup") is not None:
+        body["salaryBreakup"] = data.get("salaryBreakup")
+    return body
+
+
 @api_view(["POST"])
 @require_hr
 def factory_payroll(request: Request) -> Response:
@@ -687,6 +700,10 @@ def factory_payroll(request: Request) -> Response:
         elif not production and not (salary or (e.salary_amount and e.salary_amount > 0)):
             refused.append({"employeeId": e.id, "code": e.employee_code, "name": _name(e),
                             "reason": "Enter the monthly salary."})  # fmt: skip
+        elif locked := salary_lock.refusal(e, _salary_body(production, salary, rate, data)):
+            # a salary already set is locked (owner 2026-12-04): only Promotion & Increment changes it; an empty one is filled
+            refused.append({"employeeId": e.id, "code": e.employee_code, "name": _name(e), "reason": locked[0],
+                            "lockCode": salary_lock.CODE})  # fmt: skip
         else:
             ok.append(e)
     if not ok:

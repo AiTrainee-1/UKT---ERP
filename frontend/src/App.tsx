@@ -68,6 +68,9 @@ const MdCommunications = lazy(() => import("@/pages/md/MdCommunications"));
 // HR pages
 const HrDashboard = lazy(() => import("@/pages/hr/Dashboard"));
 const HrAnalytics = lazy(() => import("@/pages/hr/Analytics"));
+// Analytics, one page per type (2026-12-04); the bare /hr/analytics (and the old ?tab= links) redirects to one of them
+const HrStaffAnalytics = lazy(() => import("@/pages/hr/analytics/StaffAnalytics"));
+const HrProductionAnalytics = lazy(() => import("@/pages/hr/analytics/ProductionAnalytics"));
 const Employees = lazy(() => import("@/pages/hr/Employees"));
 const NewEmployee = lazy(() => import("@/pages/hr/NewEmployee"));
 const BulkUploadEmployees = lazy(() => import("@/pages/hr/BulkUploadEmployees"));
@@ -147,7 +150,12 @@ const PhoneNotifyControl = lazy(() => import("@/pages/hr/PhoneNotifyControl"));
 const Settings = lazy(() => import("@/pages/hr/Settings"));
 const Promotion = lazy(() => import("@/pages/hr/Promotion"));
 const Increment = lazy(() => import("@/pages/hr/Increment"));
-const Bonus = lazy(() => import("@/pages/hr/Bonus"));
+const StaffIncrementPage = lazy(() => import("@/pages/hr/increment/StaffPage"));
+const ProductionIncrementPage = lazy(() => import("@/pages/hr/increment/ProductionPage"));
+const SalaryApproval = lazy(() => import("@/pages/salary-approval/SalaryApproval"));
+// Bonus Management (2026-12-04): the hub and one page per category (pages/hr/bonus/routes.ts)
+const BonusHub = lazy(() => import("@/pages/hr/bonus/BonusHub"));
+const BonusCategoryPage = lazy(() => import("@/pages/hr/bonus/BonusCategoryPage"));
 const IdCards = lazy(() => import("@/pages/hr/IdCards"));
 const CasualLeave = lazy(() => import("@/pages/hr/CasualLeave"));
 const MissingPunch = lazy(() => import("@/pages/hr/MissingPunch"));
@@ -380,6 +388,8 @@ function Router() {
         <Route path="/verify/:code" component={VerifyEmployee} />
         {/* the auditor's review of a Loan & Advance settlement: the token in the address is the key, no sign-in */}
         <Route path="/auditor-review/:token" component={AuditorReview} />
+        {/* a salary change for the approver (Department Head / Factory Manager): the token in the address, no sign-in */}
+        <Route path="/salary-approval/:token" component={SalaryApproval} />
         {/* a "test" portal link (Recruitment settings -> Automation): the token and an emailed code are the key */}
         <Route path="/portal-test/:token" component={PortalTestPage} />
         {/* a selected candidate's onboarding portal (the invitation email's link): the token and an emailed code */}
@@ -413,6 +423,12 @@ function Router() {
 
         {/* ── HR Routes ─────────────────────────────────────────── */}
         <Route path="/hr/dashboard">{() => <ProtectedRoute component={HrDashboard} allowedRoles={["hr"]} />}</Route>
+        <Route path="/hr/analytics/staff">
+          {() => <ProtectedRoute component={HrStaffAnalytics} allowedRoles={["hr"]} />}
+        </Route>
+        <Route path="/hr/analytics/production">
+          {() => <ProtectedRoute component={HrProductionAnalytics} allowedRoles={["hr"]} />}
+        </Route>
         <Route path="/hr/analytics">{() => <ProtectedRoute component={HrAnalytics} allowedRoles={["hr"]} />}</Route>
         <Route path="/hr/employees/new">{() => <ProtectedRoute component={NewEmployee} allowedRoles={["hr"]} />}</Route>
         <Route path="/hr/employees/bulk-upload">
@@ -524,8 +540,17 @@ function Router() {
         </Route>
         <Route path="/hr/attendance">{() => <ProtectedRoute component={Attendance} allowedRoles={["hr"]} />}</Route>
         <Route path="/hr/promotion">{() => <ProtectedRoute component={Promotion} allowedRoles={["hr"]} />}</Route>
+        {/* Promotion & Increment: the hub and one page per kind (every salary change is approved through a secure link) */}
+        <Route path="/hr/increment/staff">
+          {() => <ProtectedRoute component={StaffIncrementPage} allowedRoles={["hr"]} />}
+        </Route>
+        <Route path="/hr/increment/production">
+          {() => <ProtectedRoute component={ProductionIncrementPage} allowedRoles={["hr"]} />}
+        </Route>
         <Route path="/hr/increment">{() => <ProtectedRoute component={Increment} allowedRoles={["hr"]} />}</Route>
-        <Route path="/hr/bonus">{() => <ProtectedRoute component={Bonus} allowedRoles={["hr"]} />}</Route>
+        <Route path="/hr/bonus/staff">{() => <ProtectedRoute component={BonusCategoryPage} allowedRoles={["hr"]} />}</Route>
+        <Route path="/hr/bonus/production">{() => <ProtectedRoute component={BonusCategoryPage} allowedRoles={["hr"]} />}</Route>
+        <Route path="/hr/bonus">{() => <ProtectedRoute component={BonusHub} allowedRoles={["hr"]} />}</Route>
         <Route path="/hr/id-cards">{() => <ProtectedRoute component={IdCards} allowedRoles={["hr"]} />}</Route>
         <Route path="/hr/casual-leave">{() => <ProtectedRoute component={CasualLeave} allowedRoles={["hr"]} />}</Route>
         <Route path="/hr/missing-punch">

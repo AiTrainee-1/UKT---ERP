@@ -173,7 +173,8 @@ describe("the page's workbook", () => {
   it("the PDF has the figures, the list, each category's top list and the HODs", async () => {
     const text = drawn(await buildPagePdf(pageInput("staff"))).join(" | ");
     expect(text).toContain("HR Analytics - Staff");
-    expect(text).toContain("Employees in scope");
+    // 4 Dec 2026: only employees with records in the period are counted, and the figure says so
+    expect(text).toContain("Employees with records");
     expect(text).toContain("Employees (12)");
     expect(text).toContain("SURYA M");
     expect(text).toContain("Frequent late arrival: 3 over the limit, 5 with records");

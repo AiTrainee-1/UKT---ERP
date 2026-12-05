@@ -38,6 +38,7 @@ import {
   type Rights,
 } from "./logic";
 import { PayrollFields } from "./PayrollFields";
+import { salaryIsSet } from "../increment/LockedSalary";
 import { Field, FormSection, LoadError, Lines, SELECT_CLASS, ViewOnlyNote } from "./parts";
 
 type Common = {
@@ -125,6 +126,18 @@ function EditFields({
   const shown = (k: EditField) => (submitted ? problems[k] : undefined);
   const busy = update.isPending || payroll.isPending || status.isPending;
   const notRecorded = recordRead && form.category === "staff" && !!record.salaryAmount && !storedSplit(record).recorded;
+  // A salary / rate already on record is fixed (owner 2026-12-04): read-only here, changed through Promotion & Increment.
+  // One still empty (a worker moving to the other payroll) can be entered.
+  const lockedPay = (category: EditForm["category"]) => {
+    const amount = category === "production" ? record.salaryPerShift : record.salaryAmount;
+    return salaryIsSet(amount)
+      ? {
+          employeeId: row.id,
+          amount: Number(amount),
+          split: category === "staff" ? (record.salaryBreakup ?? null) : null,
+        }
+      : null;
+  };
 
   useEffect(() => {
     if (focus === "salary") payRef.current?.scrollIntoView?.({ block: "center" });
@@ -333,6 +346,7 @@ function EditFields({
               testId="fe-e-pay"
               notRecorded={notRecorded}
               autoFocusAmount={focus === "salary"}
+              locked={lockedPay(form.category)}
             />
           ) : (
             <p className="text-sm text-gray-700" data-testid="fe-edit-pay-readonly">

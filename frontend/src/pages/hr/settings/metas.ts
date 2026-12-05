@@ -12,6 +12,7 @@ import { ID_CARD_SETTINGS } from "./IdCardTab.meta";
 import { DOCUMENTS_SETTINGS } from "./DocumentsTab.meta";
 import { PAYROLL_SETTINGS, PAYROLL_SUB_TAB_OF } from "./PayrollTab.meta";
 import { PRODUCTION_PAYROLL_SETTINGS, PRODUCTION_SUB_TAB_OF } from "./ProductionPayrollTab.meta";
+import { BONUS_SETTINGS, BONUS_SUB_TAB_OF } from "./BonusTab.meta";
 import { PF_ESI_SETTINGS, PF_ESI_SUB_TAB_OF } from "./PfEsiTab.meta";
 import { SALARY_SLIP_SETTINGS } from "./SalarySlipTab.meta";
 import { SETTLEMENT_SETTINGS } from "./SettlementTab.meta";
@@ -37,6 +38,7 @@ export const ALL_SETTINGS: SettingMeta[] = [
   ...DOCUMENTS_SETTINGS,
   ...PAYROLL_SETTINGS,
   ...PRODUCTION_PAYROLL_SETTINGS,
+  ...BONUS_SETTINGS,
   ...PF_ESI_SETTINGS,
   ...SALARY_SLIP_SETTINGS,
   ...SETTLEMENT_SETTINGS,
@@ -72,6 +74,8 @@ export function settingPartKeys(meta: SettingMeta): string[] {
       return keyOf(own(PAYROLL_SUB_TAB_OF, meta.id));
     case "production_payroll":
       return keyOf(own(PRODUCTION_SUB_TAB_OF, meta.id));
+    case "bonus":
+      return keyOf(own(BONUS_SUB_TAB_OF, meta.id));
     case "pf_esi":
       return keyOf(own(PF_ESI_SUB_TAB_OF, meta.id));
     case "backup": {

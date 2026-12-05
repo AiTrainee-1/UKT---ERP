@@ -55,10 +55,11 @@ const TAB_LABEL: Record<ProductionTab, string> = {
 };
 
 /**
- * One Production Payroll page: Weekly, BiWeekly or Monthly (four weeks). Everything on it is about the production
- * employees assigned to that cycle only. The page's state (tab, pay period, view, filters) lives in the address, so a
- * reload, a shared link and Back from a payroll's details page all land on the same screen; the pay period is chosen once,
- * here, for every tab (Payroll, Employees, Excess and Payslip).
+ * The Weekly Production Payroll page (owner 2026-12-04: Weekly payroll is the single source of truth): every production
+ * worker's week is generated, finalized and (for the Weekly workers) paid here; the BiWeekly and Monthly pages are
+ * consolidated/ConsolidatedCyclePage.tsx. The page's state (tab, pay period, view, filters) lives in the address, so a
+ * reload, a shared link and Back from a payroll's details page all land on the same screen; the week is chosen once, here,
+ * for every tab (Payroll, Employees, Excess and Payslip).
  */
 export default function ProductionCyclePage({ cycle }: { cycle: PayCycle }) {
   const info = PAY_CYCLE_INFO[cycle];
@@ -89,6 +90,8 @@ export default function ProductionCyclePage({ cycle }: { cycle: PayCycle }) {
   const periods = useProductionPeriods(cycle, around);
   const summary = cycles.data?.cycles.find((c) => c.cycle === cycle);
   const needsSetup = !!summary && !summary.configured;
+  // the Weekly roster is every active production worker (2026-12-04); an older server only knows who is assigned
+  const rosterCount = summary ? (summary.roster ?? summary.assigned) : null;
 
   // The period in the address, else the one the cycle is due to pay next (the page follows it until one is chosen).
   const urlPeriod = useMemo(() => periodFromUrl(url.period), [url.period]);
@@ -204,7 +207,7 @@ export default function ProductionCyclePage({ cycle }: { cycle: PayCycle }) {
             <Button asChild variant="outline" size="sm" className="h-9 gap-2">
               <Link href="/hr/employees/productionEmployee">
                 <Users size={14} /> Production Employees
-                {summary ? <span className="text-muted-foreground">({summary.assigned})</span> : null}
+                {rosterCount !== null ? <span className="text-muted-foreground">({rosterCount})</span> : null}
               </Link>
             </Button>
             <Button asChild variant="outline" size="sm" className="h-9 gap-2">
@@ -236,7 +239,7 @@ export default function ProductionCyclePage({ cycle }: { cycle: PayCycle }) {
             items={visibleTabs.map((t) => ({
               value: t,
               label: TAB_LABEL[t],
-              ...(t === "employees" && summary ? { count: summary.assigned } : {}),
+              ...(t === "employees" && rosterCount !== null ? { count: rosterCount } : {}),
             }))}
             value={tab}
             onChange={changeTab}

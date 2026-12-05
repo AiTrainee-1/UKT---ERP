@@ -212,6 +212,12 @@ export default function UploadFlow({ kind, category, status, onApplied, onViewEm
               : `The ${cfg.label} ${STATUS_LABEL[status].toLowerCase()} employees file you downloaded, edited. `}
             We check it first: nothing is saved until you confirm.
           </p>
+          {kind === "update" && (
+            <p className="max-w-sm text-[11px] text-gray-500" data-testid="bulk-salary-locked-note">
+              Salaries are not changed here: a salary on record changes only through Promotion &amp; Increment, so a row
+              whose salary differs from it is refused. A salary that is still empty can be filled in.
+            </p>
+          )}
           <span
             className="mt-1 inline-flex h-9 items-center rounded-lg border bg-white px-4 text-xs font-bold text-gray-700 shadow-sm"
             onClick={(e) => {

@@ -16,7 +16,7 @@ import type {
   Period,
 } from "./types";
 
-// Fixture answers of the three HR Analytics endpoints, built by the contract's own rules from a small cast (12 staff,
+// Fixture answers of the HR Analytics endpoints, built by the contract's own rules from a small cast (12 staff,
 // 10 production employees, 1-21 Nov 2026): counts, flags, levels, scores, weekly counts, departments, HOD figures and
 // the drill-downs all agree with each other. The tests serve them through `fixtureServer`; the page never imports this.
 
@@ -587,7 +587,13 @@ export function fixtureSummary(type: AnalyticsTab, f: FixtureFilter = {}): Analy
       needingAttention: employees.filter((e) => e.level === "high" || e.level === "attention").length,
       high: employees.filter((e) => e.level === "high").length,
     },
-    options: { departments: DEPARTMENTS.map(({ headcount: _h, ...d }) => d) },
+    options: {
+      departments: DEPARTMENTS.map(({ headcount: _h, ...d }) => d),
+      // the employee picker: everyone of the type with records in the period (the department applied, not the rest)
+      employees: peopleOf(type)
+        .filter((p) => !f.departmentId || p.dept === f.departmentId)
+        .map((p) => ({ id: p.id, code: p.code, name: p.name, departmentId: p.dept })),
+    },
   };
 }
 
@@ -654,7 +660,20 @@ export function fixtureEmployee(type: AnalyticsTab, id: number): EmployeeDetail 
   };
 }
 
-/** A fake of the three endpoints for the page tests: what customFetch would get back for a URL (404 -> throws). */
+/** The month picker's counts: the cast worked from August to this month (November 2026), nothing before. */
+export function fixtureMonths(type: AnalyticsTab, year: number) {
+  const people = peopleOf(type).length;
+  return {
+    type,
+    year,
+    months: Array.from({ length: 12 }, (_, i) => ({
+      month: `${year}-${String(i + 1).padStart(2, "0")}`,
+      employees: year === 2026 && i + 1 >= 8 && i + 1 <= 11 ? people - (11 - (i + 1)) : 0,
+    })),
+  };
+}
+
+/** A fake of the endpoints for the page tests: what customFetch would get back for a URL (404 -> throws). */
 export function fixtureServer(url: string): unknown {
   const [path, qs = ""] = url.split("?");
   const params = new URLSearchParams(qs);
@@ -671,6 +690,7 @@ export function fixtureServer(url: string): unknown {
     if (!found) throw new Error("Not found");
     return found;
   }
+  if (path === "/api/hr-analytics/months") return fixtureMonths(type, Number(params.get("year")));
   const emp = /^\/api\/hr-analytics\/employee\/(\d+)$/.exec(path);
   if (emp) {
     const found = fixtureEmployee(type, Number(emp[1]));
@@ -679,14 +699,3 @@ export function fixtureServer(url: string): unknown {
   }
   return undefined;
 }
-
-/** Every employee of the cast as the lite employee list returns them (for the employee picker). */
-export const FIXTURE_EMPLOYEES_LITE = [...STAFF, ...PRODUCTION].map((p) => ({
-  id: p.id,
-  employeeCode: p.code,
-  firstName: p.name,
-  lastName: "",
-  employmentType: STAFF.includes(p) ? "staff" : "production",
-  departmentName: dept(p.dept).name,
-  designationTitle: p.designation,
-}));

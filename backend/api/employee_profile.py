@@ -363,9 +363,28 @@ def _increments(emp) -> list[dict]:
             "percent": _money(i.percent),
             "notes": i.notes,
             "by": i.added_by,
+            "payBasis": i.pay_basis,
         }
         for i in SalaryIncrement.objects.filter(employee=emp)[:50]
     ]
+
+
+def _salary_revision(emp) -> dict | None:
+    """The employee's open Promotion & Increment request (draft, waiting, or approved and not yet in effect), if any."""
+    from .models import SalaryRevision
+    from .salary_revision.serializers import status_label
+
+    rev = SalaryRevision.objects.filter(employee=emp, status__in=SalaryRevision.OPEN_STATUSES).first()
+    if rev is None:
+        return None
+    return {
+        "id": rev.pk,
+        "kind": rev.kind,
+        "status": rev.status,
+        "statusLabel": status_label(rev),
+        "newAmount": _money(rev.new_amount),
+        "effectiveDate": _iso(rev.effective_date),
+    }
 
 
 def _onboarding_candidate(emp):
@@ -600,9 +619,11 @@ def raw_sections(emp, candidate=None) -> tuple[dict, dict]:
             "salaryAmount": _money(emp.salary_amount),
             "salaryBreakup": salary_split.json_of(emp),
             "salaryPerShift": _money(emp.salary_per_shift),
+            "productionSplit": emp.production_split,
             "productionPayCycle": emp.production_pay_cycle,
             "initialSalary": _money(emp.initial_salary),
             "increments": _increments(emp),
+            "salaryRevision": _salary_revision(emp),
         },
         "other": {
             "hasPassword": bool(emp.password_hash),

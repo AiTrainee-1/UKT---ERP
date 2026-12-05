@@ -172,6 +172,10 @@ class Employee(models.Model):
     salary_per_shift = models.DecimalField(
         max_digits=8, decimal_places=2, null=True, blank=True, db_column="salary_per_shift"
     )
+    # Production employees only (Promotion & Increment, 2026-12-04): the rate per shift split into Basic and the optional
+    # other components (the staff split's eight camelCase keys), always adding up to salary_per_shift exactly. NULL = none
+    # recorded: the whole rate is Basic. Descriptive only: production pay keeps running on salary_per_shift.
+    production_split = models.JSONField(null=True, blank=True, db_column="production_rate_split")
     # Production employees only: which pay cycle their payroll runs on -Weekly, BiWeekly or Monthly (four weeks), see
     # production_cycles.py. NULL = not assigned yet, so no cycle's payroll includes them. Set on Employees ->
     # Production Employees; cleared when an employee stops being production.

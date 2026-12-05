@@ -6,11 +6,17 @@ Every period is given as {cycle, periodStart, periodEnd} (query or body; `start`
                                         the period's state (Not generated / Generated / Confirmed / Payroll Done / Paid),
                                         timeline, counts, why Confirm / Payroll Done are blocked, its batches, what the
                                         caller may do
-    POST /api/payroll/production/period-confirm    {cycle, periodStart, periodEnd}          Confirm (every row Cleared)
-    POST /api/payroll/production/period-unconfirm  {cycle, periodStart, periodEnd, reason}  Undo confirm
-    POST /api/payroll/production/period-finalize   {cycle, periodStart, periodEnd}          Payroll Done (needs Confirm)
+    POST /api/payroll/production/period-confirm    (retired 2026-12-04: 410 Gone, no Confirm step any more)
+    POST /api/payroll/production/period-unconfirm  (retired 2026-12-04: 410 Gone)
+    POST /api/payroll/production/period-finalize   {cycle, periodStart, periodEnd}          Payroll Done of a WEEK
     POST /api/payroll/production/period-paid       {cycle, periodStart, periodEnd, paidOn}  Mark as Paid: ONE new batch
-    POST /api/payroll/production/period-unlock     {cycle, periodStart, periodEnd, reason}  back to Confirmed
+                                        (the Weekly page pays the rows stamped Weekly; an old BiWeekly / Monthly period of
+                                        history that is finalized and unpaid can still be paid here)
+    POST /api/payroll/production/period-unlock     {cycle, periodStart, periodEnd, reason}  back to Generated
+
+Weekly source of truth (owner 2026-12-04, production_consolidation.py): only a WEEK is generated and finalized here; a
+BiWeekly / Monthly window is finalized, unlocked and paid on payroll/production/consolidated/* (Payroll Done / Mark as Paid /
+Unlock of a window here answer 409).
     GET  /api/payroll/production/period-pages/counts|hold|new-joiners|skipped|not-included?cycle&periodStart&periodEnd
     POST /api/payroll/production/hold-workers  {cycle, periodStart, periodEnd, employeeIds, hold, reason}
     POST /api/payroll/production/add-workers   {cycle, periodStart, periodEnd, employeeIds}
@@ -125,70 +131,16 @@ def production_period_workflow(request: Request) -> Response:
 @api_view(["POST"])
 @require_hr
 def production_period_confirm(request: Request) -> Response:
-    """POST period-confirm {cycle, periodStart, periodEnd}: HR checked the period (every This Period row Cleared, the
-    period frozen until Undo confirm)."""
-    if not wf.is_whole_company(request):
-        return _error(wf.WHOLE_COMPANY_ONLY, 403)
-    if not wf.may_clear(request):
-        return _error(
-            "Your login may not mark a salary as cleared (Account Management -> Approvals -> Mark a salary as cleared), "
-            "so it cannot confirm a period.",
-            403,
-        )
-    try:
-        cycle, start, end = _period(request.data, request)
-    except _BadRequest as exc:
-        return _error(str(exc))
-    try:
-        row = wf.confirm(cycle, start, end, wf.actor_name(request))
-    except (wf.PeriodLocked, wf.WorkflowRefused) as exc:
-        return _error(str(exc), 409)
-    snap = row.snapshot or {}
-    log_action(
-        request,
-        "update",
-        "payroll",
-        record_id=row.pk,
-        description=(
-            f"Confirmed the {wf.period_label(cycle, start, end)} production payroll ({snap.get('inPayroll', 0)} in This "
-            f"Period, {snap.get('clearedNow', 0)} marked Cleared now)"
-        ),
-        new_values={"confirmedAt": row.confirmed_at.isoformat(), **snap},
-    )
-    return Response(wf.period_status(request, cycle, start, end), status=201)
+    """(Retired 2026-12-04) POST period-confirm: production has no Confirm step any more (Generate -> Payroll Done -> Mark
+    as Paid). Answers 410 Gone."""
+    return Response({"error": wf.CONFIRM_RETIRED, "code": "confirm_retired"}, status=410)
 
 
 @api_view(["POST"])
 @require_hr
 def production_period_unconfirm(request: Request) -> Response:
-    """POST period-unconfirm {cycle, periodStart, periodEnd, reason}: Undo confirm (not once finalized)."""
-    if not wf.is_whole_company(request):
-        return _error(wf.WHOLE_COMPANY_ONLY, 403)
-    if not wf.may_clear(request):
-        return _error("Your login may not mark a salary as cleared, so it cannot undo a Confirm.", 403)
-    try:
-        cycle, start, end = _period(request.data, request)
-    except _BadRequest as exc:
-        return _error(str(exc))
-    try:
-        reason = wf.clean_reason(request.data.get("reason"))
-    except wf.WorkflowRefused as exc:
-        return _error(str(exc))
-    try:
-        was = wf.unconfirm(cycle, start, end, wf.actor_name(request), reason)
-    except wf.WorkflowRefused as exc:
-        return _error(str(exc), 409)
-    log_action(
-        request,
-        "update",
-        "payroll",
-        description=(
-            f"Undid Confirm of the {wf.period_label(cycle, start, end)} production payroll (open again). Reason: {reason}"
-        ),
-        old_values=was,
-        new_values={"state": "generated", "reason": reason},
-    )
-    return Response(wf.period_status(request, cycle, start, end))
+    """(Retired 2026-12-04) POST period-unconfirm: answers 410 Gone, like period-confirm."""
+    return Response({"error": wf.CONFIRM_RETIRED, "code": "confirm_retired"}, status=410)
 
 
 # ─────────────────────────────────────────────────────────────────────────────

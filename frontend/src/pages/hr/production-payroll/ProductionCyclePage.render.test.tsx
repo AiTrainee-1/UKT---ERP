@@ -19,8 +19,9 @@ import {
   type World,
 } from "./harness";
 
-// The shell of a Production Payroll cycle page (Weekly / BiWeekly / Monthly) in jsdom, with a fake server behind
-// customFetch: who is on the page, the states a cycle can be in (set up, not set up, nobody assigned), and the page's
+// The shell of the Weekly Production Payroll page in jsdom (the BiWeekly / Monthly pages are consolidated windows of it
+// since 2026-12-04: consolidated/Consolidated.render.test.tsx), with a fake server behind customFetch: who is on the
+// page, the states the cycle can be in (set up, not set up, nobody assigned), and the page's
 // state - tab, pay period, filters - living in the address, so a reload, a shared link and Back from a payroll's
 // details page all land on the same screen.
 
@@ -102,29 +103,16 @@ const selectedTab = () =>
     .map((t) => text(t.querySelector(".ptab-label")).replace(/\(\d+\)$/, ""));
 
 describe("a Production Payroll cycle page", () => {
-  it("names its cycle, what the period is, and the people it pays", async () => {
+  it("names its cycle, says it generates for every production worker, and counts them", async () => {
     await openPayroll();
     expect(text(q("pcp-cycle-badge"))).toBe("Weekly");
     const blurb = text(document.body.querySelector("h2")!.parentElement!.querySelector("p"));
-    expect(blurb).toContain("One-week calculation");
-    expect(blurb).toContain("7-day pay period");
+    // Weekly payroll is the single source of truth (owner 2026-12-04)
+    expect(blurb).toContain("Every production worker's week is generated and finalized here");
+    expect(blurb).toContain("BiWeekly and Monthly workers are paid on their own page");
     expect(q("production-payroll-weekly")).not.toBeNull();
     expect(text(document.body)).toContain("Production Employees(3)");
     expect(text(tab("Employees"))).toContain("3");
-  });
-
-  it("shows the other cycles with their own length", async () => {
-    world.cycles = cyclesOf();
-    mountPage("/hr/production-payroll/biweekly", "biweekly");
-    await waitFor(() => !!q("pcp-cycle-badge"), "the page");
-    expect(text(q("pcp-cycle-badge"))).toBe("BiWeekly");
-    unmountPage();
-    mountPage("/hr/production-payroll/monthly", "monthly");
-    await waitFor(() => !!q("pcp-cycle-badge"), "the page");
-    expect(text(q("pcp-cycle-badge"))).toBe("Monthly");
-    const blurb = text(document.body.querySelector("h2")!.parentElement!.querySelector("p"));
-    expect(blurb).toContain("Four-week calculation");
-    expect(blurb).toContain("28-day pay period");
   });
 
   it("links to Production Employees and to the Settings of the cycle", async () => {
@@ -149,34 +137,35 @@ describe("a Production Payroll cycle page", () => {
     await waitFor(() => !reload.disabled, "Reload to finish");
   });
 
-  it("reminds that some production employees are in no cycle", async () => {
+  it("reminds that some production employees have no pay category", async () => {
     await openPayroll();
     expect(q("pcp-unassigned-notice")).toBeNull();
     unmountPage();
     world.cycles = cyclesOf({ unassigned: 4 });
     mountPage(WEEKLY);
     await waitFor(() => !!q("pcp-unassigned-notice"), "the notice");
-    expect(text(q("pcp-unassigned-notice"))).toContain("4 production employees are not assigned to a pay cycle yet");
+    expect(text(q("pcp-unassigned-notice"))).toContain("4 production employees have no pay category yet");
+    expect(text(q("pcp-unassigned-notice"))).toContain("cannot be finalized");
   });
 
   it("a cycle with no first period start asks for it instead of showing a period", async () => {
     world.cycles = cyclesOf({
       cycles: [
-        summaryOf("weekly"),
-        summaryOf("biweekly", {
+        summaryOf("weekly", {
           configured: false,
-          configError: "Set the first period start date for BiWeekly in Settings -> Production Payroll -> BiWeekly.",
+          configError: "Set the first period start date for Weekly in Settings -> Production Payroll -> Weekly.",
           next: null,
         }),
+        summaryOf("biweekly"),
         summaryOf("monthly"),
       ],
     });
     world.failing.set("/api/payroll/production/periods", 400);
-    mountPage("/hr/production-payroll/biweekly", "biweekly");
+    mountPage(WEEKLY);
     await waitFor(() => !!q("pcp-setup-needed"), "the set-up notice");
-    expect(text(q("pcp-setup-needed"))).toContain("BiWeekly payroll is not set up yet");
-    expect(text(q("pcp-setup-needed"))).toContain("Set the first period start date for BiWeekly");
-    expect(document.body.querySelector('a[href*="biweekly-first-period"]')).not.toBeNull();
+    expect(text(q("pcp-setup-needed"))).toContain("Weekly payroll is not set up yet");
+    expect(text(q("pcp-setup-needed"))).toContain("Set the first period start date for Weekly");
+    expect(document.body.querySelector('a[href*="weekly-first-period"]')).not.toBeNull();
     // no period to pick, nothing to generate
     expect(q("pcp-period")).toBeNull();
     expect(q("pcp-generate-open")).toBeNull();

@@ -60,8 +60,17 @@ export const navGroups: NavGroupData[] = [
   {
     items: [
       { path: '/hr/dashboard', label: 'Dashboard', icon: LayoutDashboard },
-      // Attendance patterns and recurring issues per employee (owner 2026-11-21): right under the dashboard.
-      { path: '/hr/analytics', label: 'Analytics', icon: BarChart3 },
+      // Attendance patterns and recurring issues per employee (owner 2026-11-21): right under the dashboard. A page per
+      // type since 2026-12-04, each month by month; the bare /hr/analytics redirects to the one the role can see.
+      {
+        path: '/hr/analytics',
+        label: 'Analytics',
+        icon: BarChart3,
+        children: [
+          { path: '/hr/analytics/staff', label: 'Staff Analytics' },
+          { path: '/hr/analytics/production', label: 'Production Analytics' },
+        ],
+      },
       // The Managing Director's own portal: shown to that one account only (filtered below).
       { path: '/md/dashboard', label: 'MD Portal', icon: Crown },
       {
@@ -127,8 +136,30 @@ export const navGroups: NavGroupData[] = [
       { path: '/hr/requests', label: 'Requests', icon: CheckCircle2 },
       { path: '/hr/enquiries', label: 'Enquiries', icon: MessageCircleQuestion },
       { path: '/hr/promotion', label: 'Promotion', icon: Award },
-      { path: '/hr/increment', label: 'Increment', icon: TrendingUp },
-      { path: '/hr/bonus', label: 'Bonus', icon: Gift },
+      {
+        // Promotion & Increment (2026-12-04): the hub and one page per kind; every salary change is approved first. The hub
+        // is a path prefix of the other two, so it is lit on its own path only.
+        path: '/hr/increment',
+        label: 'Promotion & Increment',
+        icon: TrendingUp,
+        children: [
+          { path: '/hr/increment', label: 'Overview' },
+          { path: '/hr/increment/staff', label: 'Staff' },
+          { path: '/hr/increment/production', label: 'Production' },
+        ],
+      },
+      {
+        // Bonus Management (2026-12-04, pages/hr/bonus/routes.ts): the hub and one page per category, each with its own
+        // settings. The hub is a path prefix of the other two, so it is lit on its own path only.
+        path: '/hr/bonus',
+        label: 'Bonus Management',
+        icon: Gift,
+        children: [
+          { path: '/hr/bonus', label: 'Overview' },
+          { path: '/hr/bonus/staff', label: 'Staff Bonus' },
+          { path: '/hr/bonus/production', label: 'Production Bonus' },
+        ],
+      },
       { path: '/hr/id-cards', label: 'ID Cards', icon: CreditCard },
       { path: '/hr/recruitment/documents', label: 'Documents', icon: FolderOpen },
     ],

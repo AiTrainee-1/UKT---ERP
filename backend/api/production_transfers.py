@@ -10,6 +10,11 @@ Paying a worker under Weekly and then BiWeekly could pay the same days twice, so
       gives a short reason; every move -assigning an Unassigned worker and taking one off a cycle included- writes a
       ProductionCycleTransfer, which the cycle pages read (New Joiners on the new cycle, Moved out on the old one).
 
+Weekly source of truth (owner 2026-12-04, production_consolidation.py): every worker is generated week by week on the Weekly
+page whatever their category, so a move changes only the CATEGORY the next generated weeks are stamped with (the page that
+pays them). Weeks already generated keep their stamp until they are generated again (a draft); a finalized week keeps it
+for good, and that category's page pays it - never two pages. The facts below are therefore worked out on the next WEEK.
+
 Everything here reads; record_moves() is the only writer.
 """
 
@@ -24,7 +29,7 @@ from django.utils import timezone
 
 from .models import Employee, Payroll, ProductionCycleTransfer
 from .production_coverage import PeriodPlan, draft_json, fmt_day, fmt_range, fmt_ranges, plan_period, ranges_json
-from .production_cycles import CYCLE_LABELS
+from .production_cycles import CYCLE_LABELS, WEEKLY
 from .production_period import InvalidPeriodConfig, next_cycle_period
 
 REASON_MAX = 500
@@ -182,8 +187,8 @@ class MoveFacts:
             )
             if self.to_cycle is not None:
                 draft_note += (
-                    f" A {new_label} period that shares days with a draft replaces it when it is generated, so those days "
-                    f"are paid once, under {new_label}; a draft that shares no day stays on the {old_label} page."
+                    f" A draft week is stamped {new_label} when it is generated again; until then the {old_label} page "
+                    "would pay it. A finalized week keeps its category."
                 )
             parts.append(draft_note)
         if self.to_cycle is None:
@@ -203,21 +208,20 @@ class MoveFacts:
             if self.plan is not None and self.first_period is not None:
                 first = fmt_range(*self.first_period)
                 if self.plan.refused:
-                    parts.append(
-                        f"Every day of the {new_label} period {first} is already paid, so nothing is paid there."
-                    )
+                    parts.append(f"Every day of the next week {first} is already paid, so nothing is paid there.")
                 else:
                     days = self.plan.paid_days
                     replacing = f", replacing the {self.plan.drafts_text()}" if self.plan.drafts else ""
                     parts.append(
-                        f"First {new_label} period: {first}, paying {_plural(days, 'day')} "
-                        f"({fmt_ranges(self.plan.paid_ranges)}){replacing}."
+                        f"Next week to generate: {first}, paying {_plural(days, 'day')} "
+                        f"({fmt_ranges(self.plan.paid_ranges)}){replacing}; it is stamped {new_label} and paid on the "
+                        f"{new_label} page."
                     )
                 for c in self.plan.catch_up:
                     n = (c.end - c.start).days + 1
                     parts.append(
                         f"{fmt_range(c.start, c.end)} {'was' if n == 1 else 'were'} not paid by any payroll, so "
-                        f"{'it is' if n == 1 else 'they are'} added to that first {new_label} payroll as catch-up days."
+                        f"{'it is' if n == 1 else 'they are'} added to that week's payroll as catch-up days."
                     )
                 if self.plan.legacy_gap is not None:
                     g = self.plan.legacy_gap
@@ -225,7 +229,10 @@ class MoveFacts:
                         f"{fmt_range(g.start, g.end)} were not paid by any payroll; the payroll before them was generated "
                         "before pay cycles existed, so they are not added automatically."
                     )
-            parts.append(f"They will be listed under New Joiners on the {new_label} page until HR adds them.")
+            parts.append(
+                f"Payroll is still generated every week on the Weekly page; the {new_label} page pays the weeks stamped "
+                f"{new_label}."
+            )
         if self.config_problem:
             parts.append(f"Note: {self.config_problem}")
         return " ".join(parts)
@@ -271,13 +278,22 @@ class MoveFacts:
 
 
 def target_period(ps, to_cycle: str | None, branch_id: int | None) -> tuple[tuple[date, date] | None, str | None]:
-    """(the target cycle's next due period, or None; why it cannot be worked out, or None)."""
+    """(the next WEEK to generate, or None; why it cannot be worked out, or None). Every category is generated weekly
+    since 2026-12-04, so the move takes effect from the next generated week, whatever the new category."""
     if to_cycle is None:
         return None, None
     try:
-        return next_cycle_period(ps, to_cycle, branch_id=branch_id), None
+        week = next_cycle_period(ps, WEEKLY, branch_id=branch_id)
     except InvalidPeriodConfig as exc:
         return None, str(exc)
+    from .production_cycles import CONSOLIDATED
+
+    if to_cycle in CONSOLIDATED:
+        # their weeks are paid per window, counted from the category's first week: say so when it is not set up
+        from .production_consolidation import first_week_json
+
+        return week, first_week_json(ps, to_cycle)["firstWeekProblem"]
+    return week, None
 
 
 def facts_for(
@@ -300,12 +316,13 @@ def facts_for(
         old_cycle = emp.production_pay_cycle
 
         def on_old(row) -> bool:
-            return not row.staff and (old_cycle is None or row.cycle in (old_cycle, None))
+            # the rows the old category paid: stamped with it (2026-12-04), or generated on it before the stamp
+            return not row.staff and (old_cycle is None or row.pay_category in (old_cycle, None))
 
         rows = {s.row.payroll_id: s.row for s in own if on_old(s.row)}
         finals = [r for r in rows.values() if r.final]
         drafts = sorted((r for r in rows.values() if not r.final), key=lambda r: (r.period_start, r.payroll_id))
-        plan = plan_period(own, nxt[0], nxt[1], to_cycle) if nxt is not None else None
+        plan = plan_period(own, nxt[0], nxt[1], WEEKLY) if nxt is not None else None
         if plan is not None and not plan.refused:
             pays_from = plan.paid_ranges[0][0]
         else:

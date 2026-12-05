@@ -608,10 +608,12 @@ class SettingsApiTests(TestCase):
             self.assertIs(body["permissionPricingEnabled"], False)
             self.assertEqual(body["permissionFreeAllowance"], 0)
             self.assertEqual(body["permissionDeductionSlabs"], [])
-            self.assertEqual(
-                (body["prodBonusPercent"], body["prodBonusWageCeiling"], body["prodBonusEligibilityCeiling"]),
-                (8.33, 7000.0, 21000.0),
-            )
+            self.assertNotIn("prodBonusPercent", body)  # the bonus rules are their own settings since 2026-12-04
+        production = self.client.get("/api/bonus-settings/production", **self.admin).json()["settings"]
+        self.assertEqual(
+            (production["percent"], production["wageCeiling"], production["eligibilityCeiling"]),
+            (8.33, 7000.0, 21000.0),
+        )
 
     def test_the_new_keys_round_trip(self):
         r = self.put(
@@ -702,25 +704,22 @@ class SettingsApiTests(TestCase):
         self.assertEqual([r["fromPermissions"] for r in stored], list(range(1, 50)))
         self.assertEqual(next(r for r in stored if r["fromPermissions"] == 7)["deductionShifts"], 2.0)
 
-    def test_the_prod_bonus_keys_use_the_staff_bonus_ranges(self):
-        for key, attr in (
-            ("prodBonusPercent", "prod_bonus_percent"),
-            ("prodBonusWageCeiling", "prod_bonus_wage_ceiling"),
-            ("prodBonusEligibilityCeiling", "prod_bonus_eligibility_ceiling"),
+    def test_the_bonus_keys_moved_to_their_own_settings(self):
+        # 2026-12-04: Settings -> Bonus (/api/bonus-settings/<category>, tests_bonus_split.py) holds the staff and the
+        # production bonus rules; this endpoint refuses the old keys with where they went and stores nothing of the save
+        for key in (
+            "bonusPercent",
+            "bonusWageCeiling",
+            "bonusEligibilityCeiling",
+            "prodBonusPercent",
+            "prodBonusWageCeiling",
+            "prodBonusEligibilityCeiling",
         ):
-            staff_key = key.replace("prodBonus", "bonus")
-            staff_key = staff_key[0].lower() + staff_key[1:]
-            for value in (0, 8.33, 12.5, 20, 100) if "Percent" in key else (0, 7000, 99999999.99):
-                self.assertEqual(self.put({key: value}).status_code, 200, (key, value))
-                self.assertEqual(getattr(self.row(), attr), Decimal(str(value)).quantize(Decimal("0.01")))
-            bad = (-1, 100.01, 1000, "x", True, None, "NaN") if "Percent" in key else (-1, 1e11, "x", True, None, "NaN")
-            for value in bad:
-                r = self.put({"companyName": "Should Not Stick", key: value})
-                self.assertEqual(r.status_code, 400, (key, value, r.content))
-                # the very same refusal the staff key gives for the same value
-                r2 = self.put({"companyName": "Should Not Stick", staff_key: value})
-                self.assertEqual(r2.status_code, 400, (staff_key, value))
-            self.assertNotEqual(self.row().company_name, "Should Not Stick")
+            r = self.put({"companyName": "Should Not Stick", key: 10})
+            self.assertEqual(
+                (r.status_code, r.json()["error"], r.json()["fields"]), (400, "bonus_settings_moved", [key])
+            )
+        self.assertNotEqual(self.row().company_name, "Should Not Stick")
 
     # ── company-wide ──
     def test_a_branch_login_gets_403_company_wide_rule_for_every_permission_key(self):
@@ -764,13 +763,24 @@ class SettingsApiTests(TestCase):
         )
 
     def test_a_branch_login_can_still_edit_the_production_bonus(self):
+        # now on Settings -> Bonus -> Production bonus settings, which follows the old Production Payroll sub-tab
+        from .bonus.rules import rules_for
+        from .models import BonusBranchOverride
+
         branch = Branch.objects.create(name="Bonus Unit")
         headers = _login("bonus_branch", {"settings.production_payroll": "edit"}, branch)
-        r = self.put({"prodBonusPercent": 11.5}, headers)
+        r = self.client.put(
+            "/api/bonus-settings/production",
+            json.dumps({"percent": 11.5}),
+            content_type="application/json",
+            **headers,
+        )
         self.assertEqual(r.status_code, 200, r.content)
-        self.assertEqual(r.json()["prodBonusPercent"], 11.5)
-        self.assertEqual(self.row().prod_bonus_percent, Decimal("8.33"))  # the company row is untouched
-        self.assertEqual(BranchSettingsOverride.objects.get(branch=branch).overrides, {"prod_bonus_percent": "11.5"})
+        self.assertEqual((r.json()["settings"]["percent"], r.json()["scope"]), (11.5, "branch"))
+        self.assertEqual(rules_for("production").percent, Decimal("8.33"))  # the company row is untouched
+        self.assertEqual(
+            BonusBranchOverride.objects.get(branch=branch, category="production").overrides, {"percent": "11.50"}
+        )
 
     # ── permission groups ──
     def test_the_permission_keys_need_the_late_detection_group_and_the_bonus_keys_the_production_one(self):
@@ -779,26 +789,38 @@ class SettingsApiTests(TestCase):
             {"permissionPricingEnabled": False},
             {"permissionFreeAllowance": 1},
             {"permissionDeductionSlabs": SLABS},
-            {"prodBonusPercent": 9},
-            {"prodBonusWageCeiling": 8000},
-            {"prodBonusEligibilityCeiling": 22000},
         ):
             r = self.put(body, only_payroll)
             self.assertEqual(r.status_code, 403, body)
             self.assertEqual(r.json()["error"], "permission_denied", body)
         late_only = _login("late_only", {"settings.late_detection": "edit"})
         self.assertEqual(self.put({"permissionFreeAllowance": 4}, late_only).status_code, 200)
-        self.assertEqual(self.put({"prodBonusPercent": 9}, late_only).status_code, 403)
         prod_only = _login("prod_only", {"settings.production_payroll": "edit"})
-        self.assertEqual(self.put({"prodBonusPercent": 9}, prod_only).status_code, 200)
         self.assertEqual(self.put({"permissionFreeAllowance": 5}, prod_only).status_code, 403)
         self.assertEqual(self.row().permission_free_allowance, 4)
+        # the production bonus follows the Production Payroll group on its own settings (2026-12-04)
+        for headers, status in ((only_payroll, 403), (late_only, 403), (prod_only, 200)):
+            r = self.client.put(
+                "/api/bonus-settings/production",
+                json.dumps({"percent": 9}),
+                content_type="application/json",
+                **headers,
+            )
+            self.assertEqual(r.status_code, status, r.content)
 
-    def test_the_retired_staff_bonus_keys_keep_working(self):
-        # staff bonus stays on the Payroll group and is independent of the production one
-        self.assertEqual(self.put({"bonusPercent": 10}).status_code, 200)
+    def test_the_staff_bonus_is_independent_of_the_production_one(self):
+        # on their own settings since 2026-12-04 (Settings -> Bonus); the old payroll_settings columns stay untouched
+        from .bonus.rules import rules_for
+
+        r = self.client.put(
+            "/api/bonus-settings/staff", json.dumps({"percent": 10}), content_type="application/json", **_admin()
+        )
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(
+            (rules_for("staff").percent, rules_for("production").percent), (Decimal("10.00"), Decimal("8.33"))
+        )
         row = self.row()
-        self.assertEqual((row.bonus_percent, row.prod_bonus_percent), (Decimal("10.00"), Decimal("8.33")))
+        self.assertEqual((row.bonus_percent, row.prod_bonus_percent), (Decimal("8.33"), Decimal("8.33")))
 
 
 # ─────────────────────────────────────────────────────────────────────────────

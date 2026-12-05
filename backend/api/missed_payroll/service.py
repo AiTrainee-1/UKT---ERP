@@ -492,6 +492,12 @@ def move_production(emps, cycle: str, start: date, end: date, origin: str, actor
     if origin not in PRODUCTION_MOVE_ORIGINS:
         raise ValueError("from must be hold, new_joiners, skipped or not_included.")
     label = period_workflow.period_label(cycle, start, end)
+    if period_workflow.is_consolidated_close(period_workflow.period_close(cycle, start, end)):
+        # a BiWeekly / Monthly window (2026-12-04) holds weekly rows: move them from their finalized week's page instead
+        raise ValueError(
+            f"{label} is a consolidated window: move the worker to Missed Payroll from their finalized week's Hold / New "
+            "Joiners / Skipped / Not Included page on the Weekly page."
+        )
     if not period_workflow.is_locked(cycle, start, end):
         raise ValueError(f"Finalize {label} first: Move to Missed Payroll is for after the period is finalized.")
     ctx = period_lists._Ctx(cycle, start, end)

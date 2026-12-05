@@ -24,8 +24,8 @@ import type { Tone } from "@/lib/statusTones";
 import { newJoinerReason } from "../period-workflow";
 
 // The Hold / New Joiners / Skipped / Not Included pages of a Production Payroll cycle page -> Payroll (owner 2026-12-03,
-// Staff Payroll's pages per pay period): what they filter, who may act on whom while the period is open, confirmed or
-// finalized, what their exports hold and how each bulk action's answer is told back. Pure, so it is tested without a
+// Staff Payroll's pages per pay period; since 2026-12-04 the Weekly page's, for every production worker): what they
+// filter, who may act on whom while the week is open or finalized, what their exports hold and how each bulk action's answer is told back. Pure, so it is tested without a
 // screen. The generic parts (filters in the address, search, departments, Missed Payroll words) are the shared
 // components/payroll/kit/people-logic.ts.
 
@@ -79,33 +79,34 @@ export const skippedReason = (v: string): ProductionSkippedRow["reasonCode"] | t
 export const missedPayrollPath = (month: number, year: number): string =>
   `/hr/missed-payroll?month=${month}&year=${year}&tab=production`;
 
-// ── Where the period stands (owner 2026-12-03) ───────────────────────────────
-// Open: Unhold / Add to Payroll work. Confirmed: they are shown but closed (Undo confirm on This Period first). Finalized
-// (or paid): they are gone - nobody can go back into a finalized period's payroll - and Move to Missed Payroll is the
-// only action.
+// ── Where the week stands (owner 2026-12-03; no Confirm step since 2026-12-04) ──
+// Open: Unhold / Add to Payroll work. Finalized (or paid): they are gone - nobody can go back into a finalized week's
+// payroll - and Move to Missed Payroll is the only action.
 
-export type PeriodPhase = "open" | "confirmed" | "finalized";
+export type PeriodPhase = "open" | "finalized";
 
 type StatusLike = {
   state: ProductionPagesPeriodState;
   locked: boolean;
   frozen: boolean;
-  confirmed: boolean;
 };
 
-/** The period's phase from the page's own answer and the period's status (either may still be loading; null: both are). */
+/** The week's phase from the page's own answer and the week's status (either may still be loading; null: both are). */
 export function periodPhase(
   page: { finalized: boolean; frozen: boolean } | undefined,
   status: Partial<StatusLike> | undefined,
 ): PeriodPhase | null {
-  if (page?.finalized || status?.locked || status?.state === "finalized" || status?.state === "paid")
+  if (
+    page?.finalized ||
+    page?.frozen ||
+    status?.locked ||
+    status?.frozen ||
+    status?.state === "finalized" ||
+    status?.state === "paid"
+  )
     return "finalized";
-  if (page?.frozen || status?.frozen || status?.confirmed || status?.state === "confirmed") return "confirmed";
   return page || status ? "open" : null;
 }
-
-export const confirmedReason = (label: string): string =>
-  `${label} is confirmed: press Undo confirm on This Period to change who is in it.`;
 
 const finalizedReason = (label: string): string =>
   `${label} is finalized: its salaries can no longer go back to This Period. Move them to Missed Payroll to pay them.`;
@@ -122,7 +123,6 @@ type PeriodCtx = { phase: PeriodPhase | null; loading: boolean; label: string };
 /** Why Unhold is closed for the whole period now (null: open). */
 export function unholdProblem(ctx: PeriodCtx & { mayUnhold: boolean }): string | null {
   if (ctx.phase === "finalized") return finalizedReason(ctx.label);
-  if (ctx.phase === "confirmed") return confirmedReason(ctx.label);
   if (ctx.loading || ctx.phase === null) return "Loading the period's status";
   if (!ctx.mayUnhold) return "Your role may not unhold salaries (Production Payroll -> Hold needs Edit).";
   return null;
@@ -131,7 +131,6 @@ export function unholdProblem(ctx: PeriodCtx & { mayUnhold: boolean }): string |
 /** Why Add to Payroll is closed for the whole period now (null: open). */
 export function addPeriodProblem(ctx: PeriodCtx & { mayAdd: boolean }): string | null {
   if (ctx.phase === "finalized") return finalizedReason(ctx.label);
-  if (ctx.phase === "confirmed") return confirmedReason(ctx.label);
   if (ctx.loading || ctx.phase === null) return "Loading the period's status";
   if (!ctx.mayAdd)
     return "Your role may not add workers to the payroll (Production Payroll -> New Joiners needs Edit).";
@@ -211,7 +210,7 @@ export function holdSummary(
     );
   if (r.keptFrozen > 0)
     lines.push(
-      `${plural(r.keptFrozen, "payroll")} of a confirmed or finalized period ${r.keptFrozen === 1 ? "stays" : "stay"} as ${r.keptFrozen === 1 ? "it was" : "they were"}${r.hold ? "" : ": move it to Missed Payroll to pay it"}.`,
+      `${plural(r.keptFrozen, "payroll")} of a finalized week ${r.keptFrozen === 1 ? "stays" : "stay"} as ${r.keptFrozen === 1 ? "it was" : "they were"}${r.hold ? "" : ": move it to Missed Payroll to pay it"}.`,
     );
   for (const line of reasons(r.refused)) lines.push(`Not ${r.hold ? "held" : "released"}: ${line}`);
   const count = r.employees - r.refused.length;

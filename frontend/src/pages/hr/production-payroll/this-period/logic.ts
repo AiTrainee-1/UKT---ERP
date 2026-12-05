@@ -1,25 +1,28 @@
 import type { TableColumn } from "@/components/payroll/kit/export-table";
 import { dateShort, dateTime, inr, plural } from "@/components/payroll/kit/format";
 import type {
+  PayCategory,
   PermissionLevel,
   ProductionBankCheck,
   ProductionPaymentBatch,
   ProductionPayrollItem,
-  ProductionPeriodPagesStatus,
+  ProductionWeekStatus,
 } from "@/lib/api-client/custom-hooks";
 import { daysAfterFinalizing, elapsedLabel } from "../../staff-payroll/month-workflow/logic";
 import { WHOLE_COMPANY_ONLY } from "../period-workflow";
 
-// This Period of a Production Payroll cycle page (owner 2026-12-03, Staff Payroll's This Month per pay period): the
-// period's workflow Generate -> Confirm -> Finalize (the old Payroll Done) -> Paid as a card with ONE next action, who may
-// hold a salary from a row, the payroll report's columns and the payment batches (one per Mark as Paid). Pure functions
-// only: the components in this folder draw what these say.
+// This Period of the Weekly page (owner 2026-12-04: WEEKLY payroll is the single source of truth): the week's workflow
+// Generate -> Finalize (Payroll Done: locks the week for every pay category) -> Mark as Paid (pays the Weekly-category
+// workers only; BiWeekly / Monthly workers are paid with their window on their own page) as a card with ONE next action,
+// the week split by pay category, who may hold a salary from a row, the payroll report's columns and the payment batches
+// (one per Mark as Paid). There is no Confirm step any more. Pure functions only: the components in this folder draw what
+// these say.
 
-type Status = ProductionPeriodPagesStatus;
+type Status = ProductionWeekStatus;
 
 // ── the workflow card ────────────────────────────────────────────────────────
 
-export type WorkflowStepKey = "generated" | "confirmed" | "finalized" | "paid";
+export type WorkflowStepKey = "generated" | "finalized" | "paid";
 export type WorkflowStepState = "done" | "current" | "upcoming";
 
 export type WorkflowStep = {
@@ -32,18 +35,18 @@ export type WorkflowStep = {
   detail: string;
 };
 
-/** Confirmed or finalized: the period may not be generated again, held or changed (an older server: finalized only). */
-export const isFrozen = (s: Pick<Status, "frozen" | "locked"> | undefined): boolean => !!(s?.frozen ?? s?.locked);
+/** Finalized (Payroll Done): the week may not be generated again, held or changed. */
+export const isFrozen = (s: Pick<Status, "frozen" | "locked"> | undefined): boolean => !!(s?.locked || s?.frozen);
 
-/** The four steps of the period, each done / current (the first not done) / upcoming, with when and by whom. */
+/** The three steps of the week, each done / current (the first not done) / upcoming, with when and by whom. */
 export function workflowSteps(s: Status | undefined, now: Date = new Date()): WorkflowStep[] {
   const finalized = !!s?.finalizedAt;
   const generated = !!s?.firstGeneratedAt || finalized;
   const regenerated = !!s?.firstGeneratedAt && !!s?.lastComputedAt && s.lastComputedAt !== s.firstGeneratedAt;
-  const confirmed = !!s && (!!s.confirmed || !!s.confirmedAt || finalized);
   const paid = !!s?.paidAt;
   const backfill = !!s?.snapshot?.backfill;
   const batches = s?.batches?.length ?? 0;
+  const history = !!s?.history;
 
   const steps: Omit<WorkflowStep, "state">[] = [
     {
@@ -54,21 +57,9 @@ export function workflowSteps(s: Status | undefined, now: Date = new Date()): Wo
         ? regenerated
           ? `Last computed ${dateTime(s!.lastComputedAt)}`
           : "Computed once"
-        : "Not generated yet: press Generate Payroll",
-    },
-    {
-      key: "confirmed",
-      title: "Confirmed",
-      when: s?.confirmedAt ? dateTime(s.confirmedAt) : null,
-      detail: s?.confirmedAt
-        ? s.confirmSnapshot?.fromUnlock
-          ? `Back from Unlock by ${s.confirmedBy || "HR"}${s.confirmSnapshot.reason ? `: ${s.confirmSnapshot.reason}` : ""}`
-          : `By ${s.confirmedBy || "HR"} · every record Cleared`
-        : confirmed
-          ? backfill
-            ? "Cleared before the period workflow existed"
-            : "Finalized before the Confirm step existed"
-          : "HR checks the period: every record is marked Cleared",
+        : history
+          ? "Not generated"
+          : "Not generated yet: press Generate Payroll",
     },
     {
       key: "finalized",
@@ -78,7 +69,9 @@ export function workflowSteps(s: Status | undefined, now: Date = new Date()): Wo
         ? backfill
           ? "Every payroll was Cleared before the period workflow existed"
           : `Payroll Done by ${s!.finalizedBy || "HR"} · locked for good`
-        : "Payroll Done: locks the period's payroll for good",
+        : history
+          ? "Not finalized: its weeks are paid through the Weekly payroll now"
+          : "Payroll Done: locks the week for every pay category",
     },
     {
       key: "paid",
@@ -92,15 +85,17 @@ export function workflowSteps(s: Status | undefined, now: Date = new Date()): Wo
             }`
         : finalized
           ? `Waiting for payment: ${elapsedLabel(s!.finalizedAt, now)} so far`
-          : "Mark as Paid records the day and makes the payment batch",
+          : history
+            ? "Not paid here"
+            : "Mark as Paid pays the Weekly workers and makes the payment batch",
     },
   ];
-  const done = [generated, confirmed, finalized, paid];
+  const done = [generated, finalized, paid];
   const current = done.indexOf(false);
   return steps.map((step, i) => ({ ...step, state: done[i] ? "done" : i === current ? "current" : "upcoming" }));
 }
 
-export type WorkflowAction = "confirm" | "finalize" | "markPaid";
+export type WorkflowAction = "finalize" | "markPaid";
 
 export type WorkflowNext = {
   /** The next step's button (null: nothing to press - nothing in This Period yet, or paid). */
@@ -109,39 +104,46 @@ export type WorkflowNext = {
   allowed: boolean;
   /** Why it may not ("" when it may, or there is no action). */
   blocked: string;
-  /** The way back this login may take now: Undo confirm (confirmed) or Unlock (finalized, nothing paid). */
-  undo: "unconfirm" | "unlock" | null;
+  /** The way back this login may take now: Unlock (finalized, nothing paid). */
+  undo: "unlock" | null;
 };
 
 export const WORKFLOW_ACTION_LABEL: Record<WorkflowAction, string> = {
-  confirm: "Confirm",
   finalize: "Finalize",
   markPaid: "Mark as Paid",
 };
 
 const NO_RIGHT: Record<WorkflowAction, string> = {
-  confirm:
-    "Your role cannot confirm production payroll (Production Payroll -> Confirm needs Edit, and the login the Mark a salary as cleared approval).",
   finalize: "Your role cannot finalize production payroll (Production Payroll -> Payroll Done needs Edit).",
   markPaid: "Your role cannot mark production payroll as paid (Production Payroll -> Mark as Paid needs Edit).",
 };
 
 /** Each step's own permission key (Account Management -> Roles & Permissions): Edit presses it, View only sees it. */
-export const WORKFLOW_KEY: Record<WorkflowAction | "unconfirm" | "unlock", string> = {
-  confirm: "production_payroll.confirm",
-  unconfirm: "production_payroll.confirm",
+export const WORKFLOW_KEY: Record<WorkflowAction | "unlock", string> = {
   finalize: "production_payroll.finalize",
   unlock: "production_payroll.finalize",
   markPaid: "production_payroll.mark_paid",
 };
 
+/** Workers of This Period with no pay category: nobody pays them, and the week cannot be finalized while they are in it. */
+export const unassignedInWeek = (s: Pick<Status, "categories"> | undefined): number =>
+  s?.categories?.unassigned?.inPayroll ?? 0;
+
+/** Why Finalize is closed by workers with no pay category ("" when it is not). */
+export function unassignedReason(s: Pick<Status, "categories" | "unassignedBlocked"> | undefined): string {
+  const n = unassignedInWeek(s);
+  if (!s?.unassignedBlocked && n === 0) return "";
+  const who = n > 0 ? plural(n, "worker") : "Some workers";
+  return `${who} in This Period ${n === 1 ? "has" : "have"} no pay category. Give them one on Production Employees and generate the week again, or hold them, before you finalize.`;
+}
+
 /**
- * The ONE next action of the period for this login, why it is closed, and the way back it may take. `mayEdit` says
- * whether the role may press a step on this screen (its key is Edit); the server's `can` says the rest.
+ * The ONE next action of the week for this login, why it is closed, and the way back it may take. `mayEdit` says whether
+ * the role may press a step on this screen (its key is Edit); the server's `can` says the rest.
  */
 export function workflowNext(
   s: Status | undefined,
-  mayEdit: (step: WorkflowAction | "unconfirm" | "unlock") => boolean = () => true,
+  mayEdit: (step: WorkflowAction | "unlock") => boolean = () => true,
 ): WorkflowNext {
   const none: WorkflowNext = { action: null, allowed: false, blocked: "", undo: null };
   if (!s || s.state === "paid") return none;
@@ -153,17 +155,13 @@ export function workflowNext(
     action = "markPaid";
     allowed = !!s.can.markPaid;
     undo = s.can.unlock && mayEdit("unlock") ? "unlock" : null;
-  } else if (s.state === "confirmed") {
+  } else {
+    // open: nothing to finalize until This Period has records
+    if (s.counts.inPayroll === 0) return none;
     action = "finalize";
     allowed = !!s.can.finalize;
-    undo = s.can.unconfirm && mayEdit("unconfirm") ? "unconfirm" : null;
-    problems = s.finalizeBlockers ?? [];
-  } else {
-    // open: nothing to confirm until This Period has records
-    if (s.counts.inPayroll === 0) return none;
-    action = "confirm";
-    allowed = !!s.can.confirm;
-    problems = s.confirmBlockers ?? [];
+    const unassigned = unassignedReason(s);
+    problems = [...(unassigned ? [unassigned] : []), ...(s.finalizeBlockers ?? [])];
   }
   const viewOnly = allowed && !mayEdit(action);
   const blocked =
@@ -174,28 +172,15 @@ export function workflowNext(
         : viewOnly
           ? NO_RIGHT[action]
           : problems.length > 0
-            ? problems.join(" ")
+            ? [...new Set(problems)].join(" ")
             : NO_RIGHT[action];
   return { action, allowed: allowed && !viewOnly, blocked, undo };
 }
 
-/** Why Generate Payroll is off for the period ("" = it is not). */
+/** Why Generate Payroll is off for the week ("" = it is not). */
 export function generateBlocked(s: Status | undefined, label: string): string {
   if (!s || !isFrozen(s)) return "";
-  if (s.locked) return `${label} is finalized (Payroll Done): its payroll is locked for good`;
-  return `${label} is confirmed: press Undo confirm before generating it again`;
-}
-
-/** What Confirm does, in the words of its dialog. */
-export function confirmPoints(s: Status): string[] {
-  const c = s.counts;
-  return [
-    `All ${plural(c.inPayroll, "record")} on This Period are marked Cleared${
-      c.notCleared > 0 ? ` (${c.notCleared} ${c.notCleared === 1 ? "is" : "are"} not Cleared yet)` : ""
-    }.`,
-    "The period is frozen: Generate Payroll, Hold, Unhold, Add to Payroll, adjustments and Excess / Detection are refused until someone presses Undo confirm and gives a reason.",
-    "Next, Finalize (Payroll Done) locks the period for good; then Mark as Paid once the wages are paid.",
-  ];
+  return `${label} is finalized (Payroll Done): its payroll is locked for good`;
 }
 
 /** What the Finalize popup points out before HR says Yes (it never blocks: the server's blockers do). */
@@ -221,23 +206,66 @@ export function finalizeSummary(s: Status): string {
   const parts = [`${plural(c.inPayroll, "worker")} in the payroll, total NET ${inr(c.mainNet)}`];
   if (c.onHold > 0) parts.push(`${c.onHold} on hold`);
   if (c.parked > 0) parts.push(`${plural(c.parked, "new joiner")} not added`);
-  return `${parts.join(", ")}. After this nothing in the period can be generated, recomputed, adjusted, cleared or held again; anyone left out can then be moved to Missed Payroll and paid there.`;
+  return `${parts.join(", ")}. Finalizing locks the week for every pay category: nothing in it can be generated, recomputed, adjusted, cleared or held again; anyone left out can then be moved to Missed Payroll and paid there.`;
+}
+
+// ── the week by pay category (only Weekly is paid on this page) ──────────────
+
+export const PAY_CATEGORY_ORDER: readonly PayCategory[] = ["weekly", "biweekly", "monthly", "unassigned"];
+
+export const PAY_CATEGORY_LABEL: Record<PayCategory, string> = {
+  weekly: "Weekly",
+  biweekly: "BiWeekly",
+  monthly: "Monthly",
+  unassigned: "No pay category",
+};
+
+/** Where the rows of a category are paid, in a few words. */
+export function categoryPaidWhere(category: PayCategory): string {
+  if (category === "weekly") return "Paid on this page";
+  if (category === "unassigned") return "Paid by nobody until assigned";
+  return `Paid on the ${PAY_CATEGORY_LABEL[category]} page`;
+}
+
+/** The Weekly workers Mark as Paid would pay now, and the workers of the other categories it leaves to their pages. */
+export function weekPayCounts(s: Pick<Status, "categories" | "counts">): {
+  toPay: number;
+  otherPages: { category: PayCategory; label: string; inPayroll: number }[];
+} {
+  const cats = s.categories;
+  if (!cats) return { toPay: s.counts.notPaid, otherPages: [] };
+  const weekly = cats.weekly;
+  const toPay = weekly ? Math.max(0, weekly.inPayroll - weekly.paid) : 0;
+  const otherPages = (["biweekly", "monthly", "unassigned"] as const)
+    .map((category) => ({
+      category,
+      label: PAY_CATEGORY_LABEL[category],
+      inPayroll: cats[category]?.inPayroll ?? 0,
+    }))
+    .filter((c) => c.inPayroll > 0);
+  return { toPay, otherPages };
 }
 
 // ── Hold from a row ──────────────────────────────────────────────────────────
 
-/** May this login hold a salary from This Period's rows? Never in a frozen period, never without the right or edit. */
+/** May this login hold a salary from This Period's rows? Never in a finalized week, never without the right or edit. */
 export function mayHoldFromRows(s: Status | undefined, holdLevel: PermissionLevel): boolean {
   return !!s && !isFrozen(s) && !!s.can.hold && holdLevel === "edit";
 }
 
 // ── the payroll report (Export -> Payroll report) ────────────────────────────
 
-/** The shown records as a sheet: who, the shifts, the money, Cleared and the payment status. */
+/** The shown records as a sheet: who, their pay category, the shifts, the money, Cleared and the payment status. */
 export const PAYROLL_REPORT_COLUMNS: TableColumn<ProductionPayrollItem>[] = [
   { key: "code", label: "Code", width: 12, value: (r) => r.employeeCode ?? "" },
   { key: "name", label: "Name", width: 26, value: (r) => r.employeeName ?? "" },
   { key: "department", label: "Department", width: 20, value: (r) => r.departmentName ?? "" },
+  {
+    key: "category",
+    label: "Pay category",
+    width: 16,
+    value: (r) => (r.payCategory ? PAY_CATEGORY_LABEL[r.payCategory] : ""),
+  },
   { key: "shifts", label: "Shifts", width: 10, type: "number", value: (r) => r.presentDays },
   { key: "gross", label: "Gross", width: 14, type: "money", value: (r) => r.grossSalary },
   { key: "bonus", label: "Excess", width: 12, type: "money", value: (r) => r.bonus },
@@ -254,9 +282,12 @@ export const PAYROLL_REPORT_COLUMNS: TableColumn<ProductionPayrollItem>[] = [
 
 // ── payment batches (one per Mark as Paid) ───────────────────────────────────
 
-/** "PPB-W-2026-11-001 · 3 Dec 2026, 10:42 · 12 workers · ₹1,20,000" (the batch picker's option). */
+/**
+ * "PPB-W-2026-11-001 · 3 Dec 2026, 10:42 · 12 workers · ₹1,20,000" (the batch picker's option). A BiWeekly / Monthly
+ * window's batch counts its weekly rows (several per worker).
+ */
 export const batchLabel = (b: ProductionPaymentBatch): string =>
-  `${b.code} · ${dateTime(b.createdAt)} · ${plural(b.employeeCount, "worker")} · ${inr(b.totalNet)}`;
+  `${b.code} · ${dateTime(b.createdAt)} · ${plural(b.employeeCount, b.cycle === "weekly" ? "worker" : "weekly row")} · ${inr(b.totalNet)}`;
 
 /** The batch the address names, else the newest (the server lists them newest first); null when there is none. */
 export function pickBatch(batches: readonly ProductionPaymentBatch[] | undefined, raw: string | undefined) {

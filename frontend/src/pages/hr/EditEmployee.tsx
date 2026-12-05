@@ -25,6 +25,7 @@ import { ORG_CATEGORY_LABEL, categoryForEmploymentType, departmentOptions, desig
 import { OrgNativeOptions } from "@/lib/org-select";
 import { CircleLoader } from "@/components/ui/CircleLoader";
 import SalarySplitFields from "@/components/SalarySplitFields";
+import LockedSalary, { salaryIsSet } from "@/pages/hr/increment/LockedSalary";
 import {
   EMPTY_SPLIT,
   defaultSplit,
@@ -53,6 +54,8 @@ const schema = z.object({
   salaryAmount: z.string().optional(),
   split: splitSchema,
   salaryPerShift: z.string().optional(),
+  // Promotion & Increment (2026-12-04): a salary already on record is fixed here (read-only); only an empty one is entered
+  salaryLocked: z.boolean().optional(),
   joinDate: z.string().optional(),
   bankName: z.string().optional(),
   bankAccount: z.string().optional(),
@@ -68,7 +71,7 @@ const schema = z.object({
   emergencyContact: z.string().optional(),
 }).superRefine((data, ctx) => {
   // A salary is always split 50% + 50% (Basic/DA/Retaining | Other/Petrol/HRA/Special/CA); production pay is per shift.
-  if (data.employmentType !== "production") addSplitIssue(ctx, data.salaryAmount, data.split);
+  if (data.employmentType !== "production" && !data.salaryLocked) addSplitIssue(ctx, data.salaryAmount, data.split);
 });
 
 type FormData = z.infer<typeof schema>;
@@ -106,6 +109,7 @@ function employeeToFormData(employee: Employee): FormData {
     salaryAmount: e.salaryAmount ? String(e.salaryAmount) : "",
     split: initialSplit(employee),
     salaryPerShift: e.salaryPerShift ? String(e.salaryPerShift) : "",
+    salaryLocked: salaryIsSet(e.salaryAmount),
     joinDate: e.joinDate ?? "",
     bankName: e.bankName ?? "",
     bankAccount: e.bankAccount ?? "",
@@ -234,6 +238,12 @@ function EditEmployeeForm({ empId, employee }: { empId: number; employee: Employ
   const fillSplitFromSalary = (amount: string | undefined) => setSplit(defaultSplit(amount) ?? EMPTY_SPLIT);
   const setSplitField = (key: SplitKey, value: string) => form.setValue(`split.${key}`, value, { shouldDirty: true });
 
+  // The salary on record is fixed (owner 2026-12-04): it changes only through an approved Promotion & Increment request,
+  // so the form shows it read-only and never sends it. A salary still empty (e.g. after a change of employment type) can
+  // be entered once here.
+  const staffSalaryLocked = salaryIsSet(employee.salaryAmount);
+  const shiftRateLocked = salaryIsSet((employee as Employee & { salaryPerShift?: number | null }).salaryPerShift);
+
   const onSubmit = (data: FormData) => {
     mutation.mutate(
       {
@@ -251,9 +261,9 @@ function EditEmployeeForm({ empId, employee }: { empId: number; employee: Employ
           designationId: data.designationId ? Number(data.designationId) : null,
           branchId: data.branchId ? Number(data.branchId) : null,
           salaryType: data.salaryType,
-          salaryAmount: data.employmentType === "production" ? undefined : (data.salaryAmount ? Number(data.salaryAmount) : undefined),
-          salaryBreakup: data.employmentType === "production" || !data.salaryAmount ? undefined : splitPayload(data.split),
-          salaryPerShift: data.employmentType === "production" ? (data.salaryPerShift ? Number(data.salaryPerShift) : undefined) : undefined,
+          salaryAmount: data.employmentType === "production" || staffSalaryLocked ? undefined : (data.salaryAmount ? Number(data.salaryAmount) : undefined),
+          salaryBreakup: data.employmentType === "production" || staffSalaryLocked || !data.salaryAmount ? undefined : splitPayload(data.split),
+          salaryPerShift: data.employmentType === "production" && !shiftRateLocked ? (data.salaryPerShift ? Number(data.salaryPerShift) : undefined) : undefined,
           joinDate: data.joinDate || undefined,
           bankName: data.bankName || undefined,
           bankAccount: data.bankAccount || undefined,
@@ -471,7 +481,14 @@ function EditEmployeeForm({ empId, employee }: { empId: number; employee: Employ
                 <CardTitle className="text-sm uppercase tracking-wider text-muted-foreground">Salary</CardTitle>
               </CardHeader>
               <CardContent className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                {employmentType === "production" ? (
+                {employmentType === "production" && shiftRateLocked ? (
+                  <LockedSalary
+                    kind="production"
+                    employeeId={empId}
+                    amount={(employee as Employee & { salaryPerShift?: number | null }).salaryPerShift}
+                    className="sm:col-span-2"
+                  />
+                ) : employmentType === "production" ? (
                   <FormField control={form.control} name="salaryPerShift" render={({ field }) => (
                     <FormItem className="sm:col-span-2">
                       <FormLabel>Salary Per Shift (₹) *</FormLabel>
@@ -484,23 +501,29 @@ function EditEmployeeForm({ empId, employee }: { empId: number; employee: Employ
                   )} />
                 ) : (
                   <>
+                    {/* fixed when the employee is created (owner 2026-12-04): shown, never edited; the stored value is sent back */}
                     <FormField control={form.control} name="salaryType" render={({ field }) => (
                       <FormItem>
-                        <FormLabel>Salary Type *</FormLabel>
-                        <FormControl>
-                          <select
-                            value={field.value ?? "monthly"}
-                            onChange={field.onChange}
-                            className="w-full h-9 rounded-md border px-3 text-sm bg-background"
-                            data-testid="select-salary-type"
-                          >
-                            <option value="monthly">Monthly</option>
-                            <option value="weekly">Weekly</option>
-                          </select>
-                        </FormControl>
-                        <FormMessage />
+                        <FormLabel>Salary Type</FormLabel>
+                        <p
+                          className="flex h-9 items-center rounded-md border bg-slate-50 px-3 text-sm font-medium text-slate-700"
+                          data-testid="salary-type-fixed"
+                        >
+                          {(field.value ?? "monthly") === "weekly" ? "Weekly" : "Monthly"}
+                        </p>
+                        <p className="text-xs text-muted-foreground">Fixed when the employee is created.</p>
                       </FormItem>
                     )} />
+                    {staffSalaryLocked ? (
+                      <LockedSalary
+                        kind="staff"
+                        employeeId={empId}
+                        amount={employee.salaryAmount}
+                        split={employee.salaryBreakup ?? null}
+                        className="sm:col-span-2"
+                      />
+                    ) : (
+                    <>
                     <FormField control={form.control} name="salaryAmount" render={({ field }) => (
                       <FormItem><FormLabel>Amount (₹) *</FormLabel><FormControl><Input type="number" data-testid="input-salary-amount" {...field} onChange={(e) => { field.onChange(e); fillSplitFromSalary(e.target.value); }} /></FormControl><FormMessage /></FormItem>
                     )} />
@@ -511,6 +534,8 @@ function EditEmployeeForm({ empId, employee }: { empId: number; employee: Employ
                       onReset={() => fillSplitFromSalary(salaryAmount)}
                       notRecorded={splitNotRecorded}
                     />
+                    </>
+                    )}
                   </>
                 )}
               </CardContent>

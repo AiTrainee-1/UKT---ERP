@@ -178,7 +178,9 @@ test("Leave, Permission and Requests give HR buttons only on HR's turn, say who 
   await configure(page, "leave", steps("hr"));
   await page.reload();
   await expect(requestCard).toBeVisible();
-  await expect(requestCard).not.toContainText("Waiting for");
+  // (the hub's status line says whose turn it is since 2026-12-02: here HR's, so no HOD chip and HR may decide)
+  await expect(requestCard).not.toContainText("Waiting for HOD");
+  await expect(requestCard).toContainText("Waiting for HR");
   await buttons(requestCard, "Approve").click();
   await expect(page.getByText("Leave approved").first()).toBeVisible();
   await expect(requestCard).toContainText("approved");
@@ -230,7 +232,9 @@ test("Missing Punch: HR decides only on its turn; a request waiting for the HOD 
   await expect(row).toHaveCount(0); // it left the Pending list
 });
 
-test("Resignations: the stepper follows the pipeline, HR may always reject, and an approval says whether it is final", async ({
+// Resignations live on Staff Offboarding since 2026-11-30 (/hr/resignation): the old Recruitment address opens its
+// Requests tab, and a resignation is decided on its own page, Approval tab (/hr/resignation/requests/<id>/approval).
+test("Resignations: the Approval tab follows the pipeline, HR may always reject, and an approval says whether it is the last step", async ({
   page,
 }) => {
   await loginAsHr(page);
@@ -239,49 +243,69 @@ test("Resignations: the stepper follows the pipeline, HR may always reject, and 
   expect(created.status, JSON.stringify(created.body)).toBe(201);
   const id = created.body!.id as number;
   made.resignation.push(id);
-  const row = page.getByTestId(`resignation-${id}`);
 
-  // built-in pipeline (HOD then HR): waiting for the HOD; HR cannot approve yet but may reject
+  // the old address lands on Staff Offboarding -> Requests, which lists the new resignation
   await page.goto("/hr/recruitment/resignations");
-  await expect(page.getByTestId("pipeline-note-resignation")).toContainText("Employee → HOD → HR");
-  await expect(row).toBeVisible();
-  // the stepper is the row's status: the HOD's step is pending, HR's is not reached yet
-  await expect(row.getByTestId("approval-trail")).toContainText(/SubmittedHODPendingHRNot reached/);
-  await expect(buttons(row, "Approve")).toHaveCount(0);
-  await expect(buttons(row, "Reject")).toBeVisible();
-  // the details dialog says it in words
-  await row.getByRole("button", { name: "View" }).click();
-  await expect(page.getByRole("dialog")).toContainText("Waiting for HOD");
-  await page.keyboard.press("Escape");
+  await expect(page).toHaveURL(/\/hr\/resignation\/requests/);
+  await expect(page.getByTestId(`row-${id}`)).toBeVisible({ timeout: 30_000 });
 
-  // HR first, then the HOD: it is HR's turn, but HR's approval is not the last one
+  const approvalPage = `/hr/resignation/requests/${id}/approval`;
+  const step = (n: number) => page.getByTestId("approval-steps").locator('li[data-testid^="approval-step-"]').nth(n);
+  const actions = page.getByTestId("approval-actions");
+  const dialog = page.getByTestId("decision-dialog");
+
+  // built-in pipeline (Department Head, then HR): the Department Head's step waits; HR cannot approve yet but may reject
+  await page.goto(approvalPage);
+  await expect(page.getByTestId("approval-submitted")).toContainText("Employee submitted", { timeout: 30_000 });
+  await expect(step(0)).toContainText("Department Head");
+  await expect(step(0)).toHaveAttribute("data-state", "current");
+  await expect(step(0)).toContainText("Waiting for the decision");
+  await expect(step(1)).toContainText("HR");
+  await expect(step(1)).toHaveAttribute("data-state", "waiting");
+  await expect(actions.getByTestId("approve")).toHaveCount(0);
+  await expect(actions.getByTestId("reject")).toBeVisible();
+
+  // HR first, then the Department Head: it is HR's turn, and HR's approval only moves it to the next step
   await configure(page, "resignation", steps("hr", "hod"));
   await page.reload();
-  await expect(page.getByTestId("pipeline-note-resignation")).toContainText("Employee → HR → HOD");
-  await expect(row.getByTestId("approval-trail")).toContainText(/SubmittedHRPendingHODNot reached/);
-  await buttons(row, "Approve").click();
-  const dialog = page.getByRole("alertdialog");
-  await expect(dialog).toContainText("Approve Resignation?");
-  await expect(dialog).not.toContainText("Final Approve");
-  await expect(dialog).toContainText("It still needs HOD before it is final");
-  await expect(dialog).toContainText("the account stays Active until then");
+  await expect(step(0)).toContainText("HR", { timeout: 30_000 });
+  await expect(step(0)).toHaveAttribute("data-state", "current");
+  await expect(step(1)).toContainText("Department Head");
+  await expect(step(1)).toHaveAttribute("data-state", "waiting");
+  await expect(actions).toContainText("It is HR's turn.");
+  await actions.getByTestId("approve").click();
+  await expect(dialog).toContainText("Approve");
+  await expect(dialog).toContainText("The resignation moves to the next step of its approval.");
+  await expect(dialog).not.toContainText("This is the last step");
   await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).toHaveCount(0);
 
-  // HR only: its approval would be final, and the dialog says what that does; leave it undecided
+  // HR only: its approval is the last step, and the dialog says the employee stays active through the notice period
+  // (nothing is deactivated by an approval: HR confirms the separation later); leave it undecided
   await configure(page, "resignation", steps("hr"));
   await page.reload();
-  await buttons(row, "Approve").click();
-  await expect(page.getByRole("alertdialog")).toContainText("Final Approve Resignation?");
-  await expect(page.getByRole("alertdialog")).toContainText("Inactive");
-  await page.getByRole("alertdialog").getByRole("button", { name: "Cancel" }).click();
+  await expect(step(0)).toHaveAttribute("data-state", "current", { timeout: 30_000 });
+  await actions.getByTestId("approve").click();
+  await expect(dialog).toContainText("This is the last step: the resignation is accepted");
+  await expect(dialog).toContainText("The employee stays active through the notice period.");
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).toHaveCount(0);
 
-  // back to the built-in pipeline: waiting for the HOD again, and HR rejects it out of turn
+  // back to the built-in pipeline: waiting for the Department Head again, and HR rejects it out of turn, with a reason
   await api(page, "DELETE", "/api/approval-workflows/resignation");
   await page.reload();
-  await expect(row.getByTestId("approval-trail")).toContainText(/SubmittedHODPendingHRNot reached/);
-  await buttons(row, "Reject").click();
-  await page.getByTestId("resignation-reject-text").fill("e2e: rejected out of turn");
-  await page.getByTestId("resignation-reject-confirm").click();
-  await expect(page.getByText("Resignation Rejected").first()).toBeVisible();
-  await expect(row).toHaveCount(0); // it left the Active tab
+  await expect(step(0)).toContainText("Department Head", { timeout: 30_000 });
+  await expect(step(0)).toHaveAttribute("data-state", "current");
+  await actions.getByTestId("reject").click();
+  await expect(dialog).toContainText("Reject");
+  await dialog.getByTestId("decision-confirm").click(); // a reason is required
+  await expect(dialog).toBeVisible();
+  await dialog.getByTestId("decision-comment").fill("e2e: rejected out of turn");
+  await dialog.getByTestId("decision-confirm").click();
+  await expect(page.getByText("Resignation rejected").first()).toBeVisible();
+  await expect(dialog).toHaveCount(0);
+  const after = await api(page, "GET", `/api/offboarding/requests/${id}`);
+  expect(after.status).toBe(200);
+  expect((after.body?.request as { stage?: string } | undefined)?.stage).toBe("rejected");
+  await expect(actions).toHaveCount(0); // nothing left to decide
 });

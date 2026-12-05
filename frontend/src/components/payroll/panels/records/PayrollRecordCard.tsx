@@ -18,6 +18,7 @@ import {
   markPaidTitle,
   metricLabel,
   metricText,
+  otherPayCategoryOf,
   periodText,
 } from "./records-logic";
 
@@ -122,6 +123,7 @@ function PayrollRecordCardImpl({
   const name = displayName(run);
   const cycle = cycleLabelOf(run);
   const pending = run.status !== "paid";
+  const other = otherPayCategoryOf(run);
   // The TDS cell exists only on the card of an employee on the TDS list.
   const tds = hasTds(run);
   const extras = [
@@ -157,6 +159,11 @@ function PayrollRecordCardImpl({
                   <Chip tone="caution" icon={Repeat}>
                     {cycle}
                   </Chip>
+                )}
+                {other && (
+                  <span title={other.note} data-testid={`payroll-record-category-${run.id}`}>
+                    <Chip tone={other.category === "unassigned" ? "danger" : "info"}>{other.label}</Chip>
+                  </span>
                 )}
                 <Chip tone="neutral" icon={CalendarRange}>
                   {periodText(run)}

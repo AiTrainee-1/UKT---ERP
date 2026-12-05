@@ -200,6 +200,9 @@ class UpdateCreatesDesignations(Fixtures):
 
     def test_a_failed_row_does_not_stop_the_others_and_the_designation_it_made_stays_usable(self):
         bad, good = self.person("S1"), self.person("S2")
+        # a salary on record is locked (Promotion & Increment, 2026-12-04) and would be refused before the save; an
+        # empty one may be filled once, so the oversized amount still reaches the database and fails there
+        Employee.objects.filter(pk=bad.pk).update(salary_amount=None)
         r = self.update_staff(
             [
                 self.edit(bad, **{"Designation": "Planner", "Salary Amount": 10**12}),  # too big for the column

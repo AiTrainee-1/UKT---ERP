@@ -21,11 +21,12 @@ import {
   type World,
 } from "../harness";
 
-// This Period of a Production Payroll cycle page (owner 2026-12-03) in jsdom, with the fake server of ../harness.tsx:
-// the workflow card (Generate -> Confirm -> Finalize -> Paid, Undo confirm with a reason, Unlock back to Confirmed), Hold
-// salary from a row while the period is open, Mark as Paid's toast naming the new payment batch with View batch, the
-// batch picker and card with its exports and the bank file (checked first, every download logged), the payment column
-// and the Moved out sub-page.
+// This Period of the Weekly Production Payroll page (owner 2026-12-04: Weekly payroll is the single source of truth) in
+// jsdom, with the fake server of ../harness.tsx: the workflow card (Generate -> Finalize -> Paid, no Confirm; Unlock back
+// to Generated with a reason), the week split by pay category with workers of no category closing Finalize, Hold salary
+// from a row while the week is open, Mark as Paid (Weekly workers only) and its toast naming the new payment batch with
+// View batch, the batch picker and card with its exports and the bank file (checked first, every download logged), the
+// payment column and the Moved out sub-page.
 
 const h = vi.hoisted(() => ({
   fetch: vi.fn(),
@@ -94,8 +95,7 @@ async function openThisPeriod(url = WEEKLY) {
 
 const posts = () => world.writes.filter((w) => w.method === "POST");
 const disabled = (id: string) => (must(id) as HTMLButtonElement).disabled;
-const stepStates = () =>
-  ["generated", "confirmed", "finalized", "paid"].map((k) => must(`pcp-step-${k}`).dataset.state ?? "");
+const stepStates = () => ["generated", "finalized", "paid"].map((k) => must(`pcp-step-${k}`).dataset.state ?? "");
 
 /** Types into a textarea the way React sees it (the reason boxes). */
 const typeReason = (el: HTMLElement, value: string) =>
@@ -104,22 +104,11 @@ const typeReason = (el: HTMLElement, value: string) =>
     el.dispatchEvent(new Event("input", { bubbles: true }));
   });
 
-const confirmedPeriod = () => {
-  world.workflow = {
-    state: "confirmed",
-    confirmed: true,
-    frozen: true,
-    confirmedAt: "2026-02-09T12:00:00+05:30",
-    confirmedBy: "Priya",
-  };
-};
 const finalizedPeriod = () => {
   world.workflow = {
     state: "finalized",
-    confirmed: true,
     locked: true,
     frozen: true,
-    confirmedAt: "2026-02-09T12:00:00+05:30",
     finalizedAt: "2026-02-10T10:00:00+05:30",
     finalizedBy: "Priya",
     can: { markPaid: true, unlock: true, moveToMissed: true },
@@ -141,78 +130,92 @@ const paidPeriod = () => {
 // ── the workflow card ─────────────────────────────────────────────────────────
 
 describe("the workflow card", () => {
-  it("a generated period: Generated done, Confirm next, and the header says Generated", async () => {
+  it("a generated week: Generated done, Finalize next (no Confirm step), and the header says Generated", async () => {
     await openThisPeriod();
     expect(must("pcp-workflow").dataset.state).toBe("generated");
-    expect(stepStates()).toEqual(["done", "current", "upcoming", "upcoming"]);
-    expect(must("pcp-next-action").dataset.action).toBe("confirm");
+    expect(stepStates()).toEqual(["done", "current", "upcoming"]);
+    expect(q("pcp-step-confirmed")).toBeNull();
+    expect(must("pcp-next-action").dataset.action).toBe("finalize");
+    expect(text(must("pcp-next-action"))).toBe("Finalize");
     expect(disabled("pcp-next-action")).toBe(false);
     expect(q("pcp-unconfirm-open")).toBeNull();
     await waitFor(() => !!q("pcp-header-state"), "the header chip");
     expect(text(q("pcp-header-state"))).toBe("Generated");
   });
 
-  it("Confirm says what it does, marks every record Cleared and freezes the period", async () => {
+  it("splits the week by pay category, and says Mark as Paid here pays the Weekly workers only", async () => {
+    world.workflow = {
+      categories: {
+        weekly: { label: "Weekly", generated: 1, inPayroll: 1, net: 3000, paid: 0, paidOn: "weekly" },
+        biweekly: { label: "BiWeekly", generated: 2, inPayroll: 2, net: 5000, paid: 0, paidOn: "biweekly" },
+        monthly: { label: "Monthly", generated: 1, inPayroll: 1, net: 4000, paid: 0, paidOn: "monthly" },
+        unassigned: { label: "No pay category", generated: 0, inPayroll: 0, net: 0, paid: 0, paidOn: null },
+      },
+    };
+    await openThisPeriod();
+    await waitFor(() => !!q("pcp-categories"), "the category strip");
+    expect(text(must("pcp-category-weekly"))).toContain("Paid on this page");
+    expect(text(must("pcp-category-biweekly"))).toContain("Paid on the BiWeekly page");
+    expect(text(must("pcp-category-monthly"))).toContain("Paid on the Monthly page");
+    expect(text(must("pcp-categories-note"))).toContain("cover the Weekly workers only");
+    const links = [...must("pcp-categories-note").querySelectorAll("a")].map((a) => a.getAttribute("href"));
+    expect(links).toEqual(["/hr/production-payroll/biweekly", "/hr/production-payroll/monthly"]);
+    // nobody without a category: no warning, Finalize open
+    expect(q("pcp-unassigned-warning")).toBeNull();
+    expect(disabled("pcp-next-action")).toBe(false);
+  });
+
+  it("workers with no pay category close Finalize: named, with why and a link to give them one", async () => {
+    Object.assign(world.people[0].payroll!, { payCategory: "unassigned" });
+    world.workflow = {
+      unassignedBlocked: true,
+      categories: {
+        weekly: { label: "Weekly", generated: 0, inPayroll: 0, net: 0, paid: 0, paidOn: "weekly" },
+        biweekly: { label: "BiWeekly", generated: 0, inPayroll: 0, net: 0, paid: 0, paidOn: "biweekly" },
+        monthly: { label: "Monthly", generated: 0, inPayroll: 0, net: 0, paid: 0, paidOn: "monthly" },
+        unassigned: { label: "No pay category", generated: 1, inPayroll: 1, net: 3000, paid: 0, paidOn: null },
+      },
+      can: { finalize: false },
+    };
+    await openThisPeriod();
+    await waitFor(() => !!q("pcp-unassigned-people"), "the names");
+    expect(text(must("pcp-unassigned-warning"))).toContain("1 worker in This Period has no pay category");
+    expect(text(must("pcp-unassigned-people"))).toContain("Asha Worker");
+    expect(must("pcp-unassigned-assign").getAttribute("href")).toBe("/hr/employees/productionEmployee");
+    expect(world.requests()).toContain(
+      "/api/payroll/production?cycle=weekly&periodStart=2026-02-02&periodEnd=2026-02-08&category=unassigned",
+    );
+    expect(disabled("pcp-next-action")).toBe(true);
+    expect(must("pcp-next-action").parentElement!.title).toContain("1 worker in This Period has no pay category");
+    expect(text(must("pcp-workflow-blocked"))).toContain("Give them one on Production Employees");
+  });
+
+  it("Finalize asks the owner's question and locks the week for every pay category", async () => {
     await openThisPeriod(`${WEEKLY}?layout=table`);
     await waitFor(() => !!q("payroll-record-markpaid-11") && !!q("payroll-record-hold-11"), "the row's actions");
     click(must("pcp-next-action"));
-    expect(text(must("pcp-confirm-question"))).toContain(`Have you checked the payroll of ${LABEL}?`);
-    expect(text(must("pcp-confirm-points"))).toContain("All 1 record on This Period are marked Cleared");
-    click(must("pcp-confirm-yes"));
-    await waitFor(() => posts().length === 1, "the request");
-    expect(posts()[0]).toEqual({ method: "POST", url: "/api/payroll/production/period-confirm", body: PERIOD });
-    await waitFor(() => must("pcp-workflow").dataset.state === "confirmed", "Confirmed");
-    expect(h.toast).toHaveBeenCalledWith(expect.objectContaining({ title: `${LABEL} is confirmed` }));
-    expect(must("pcp-next-action").dataset.action).toBe("finalize");
-    expect(q("pcp-unconfirm-open")).not.toBeNull();
-    expect(text(q("pcp-period-locked"))).toBe("Confirmed: frozen");
-    // frozen: no Generate, no Mark as Cleared, no Hold
-    expect(disabled("pcp-generate-open")).toBe(true);
-    expect(must("pcp-generate-open").parentElement!.title).toBe(
-      `${LABEL} is confirmed: press Undo confirm before generating it again`,
-    );
-    await waitFor(() => !q("payroll-record-markpaid-11") && !q("payroll-record-hold-11"), "the row actions to go");
-    await waitFor(() => text(q("pcp-header-state")) === "Confirmed", "the header chip");
-  });
-
-  it("Undo confirm needs a reason and opens the period again", async () => {
-    confirmedPeriod();
-    await openThisPeriod();
-    click(must("pcp-unconfirm-open"));
-    expect(text(must("pcp-unconfirm-consequence"))).toContain("The period opens again");
-    expect(disabled("pcp-unconfirm-yes")).toBe(true);
-    typeReason(must("pcp-unconfirm-reason"), "Attendance corrected");
-    click(must("pcp-unconfirm-yes"));
-    await waitFor(() => posts().length === 1, "the request");
-    expect(posts()[0]).toEqual({
-      method: "POST",
-      url: "/api/payroll/production/period-unconfirm",
-      body: { ...PERIOD, reason: "Attendance corrected" },
-    });
-    await waitFor(() => must("pcp-workflow").dataset.state === "generated", "open again");
-    expect(must("pcp-next-action").dataset.action).toBe("confirm");
-  });
-
-  it("Finalize (the old Payroll Done) needs Confirm, asks the owner's question and locks the period", async () => {
-    confirmedPeriod();
-    await openThisPeriod();
-    expect(stepStates()).toEqual(["done", "done", "current", "upcoming"]);
-    expect(text(must("pcp-step-confirmed"))).toContain("By Priya · every record Cleared");
-    click(must("pcp-next-action"));
-    expect(text(must("pcp-finalize-question"))).toContain("permanently locked for this period");
+    expect(text(must("pcp-finalize-question"))).toContain("payroll generation and recomputation will be locked");
     expect(text(must("pcp-finalize-summary"))).toContain("1 worker in the payroll, total NET ₹3,000");
+    expect(text(must("pcp-finalize-summary"))).toContain("locks the week for every pay category");
     click(must("pcp-finalize-yes"));
     await waitFor(() => posts().length === 1, "the request");
-    expect(posts()[0].url).toBe("/api/payroll/production/period-finalize");
+    expect(posts()[0]).toEqual({ method: "POST", url: "/api/payroll/production/period-finalize", body: PERIOD });
     await waitFor(() => must("pcp-workflow").dataset.state === "finalized", "Finalized");
+    expect(h.toast).toHaveBeenCalledWith(expect.objectContaining({ title: `${LABEL} is finalized` }));
+    expect(stepStates()).toEqual(["done", "done", "current"]);
     expect(must("pcp-next-action").dataset.action).toBe("markPaid");
     expect(q("pcp-unlock-open")).not.toBeNull();
     expect(text(q("pcp-period-locked"))).toBe("Finalized: locked");
+    // locked: no Generate, no Mark as Cleared, no Hold
+    expect(disabled("pcp-generate-open")).toBe(true);
+    expect(must("pcp-generate-open").parentElement!.title).toBe(
+      `${LABEL} is finalized (Payroll Done): its payroll is locked for good`,
+    );
+    await waitFor(() => !q("payroll-record-markpaid-11") && !q("payroll-record-hold-11"), "the row actions to go");
   });
 
   it("Finalize is closed with the server's reason while something blocks it", async () => {
-    confirmedPeriod();
-    world.workflow!.can = { finalize: false };
+    world.workflow = { can: { finalize: false } };
     world.workflow!.finalizeBlockers = ["1 worker is still waiting in New Joiners. Add them to the payroll first."];
     await openThisPeriod();
     expect(disabled("pcp-next-action")).toBe(true);
@@ -220,11 +223,11 @@ describe("the workflow card", () => {
     expect(text(must("pcp-workflow-blocked"))).toContain("waiting in New Joiners");
   });
 
-  it("Unlock takes a finalized, unpaid period back to Confirmed, with a reason", async () => {
+  it("Unlock takes a finalized, unpaid week back to Generated, with a reason", async () => {
     finalizedPeriod();
     await openThisPeriod();
     click(must("pcp-unlock-open"));
-    expect(text(must("pcp-unlock-consequence"))).toContain("goes back to Confirmed");
+    expect(text(must("pcp-unlock-consequence"))).toContain("the week is open again");
     typeReason(must("pcp-unlock-reason"), "A salary has to be corrected");
     click(must("pcp-unlock-yes"));
     await waitFor(() => posts().length === 1, "the request");
@@ -233,31 +236,32 @@ describe("the workflow card", () => {
       url: "/api/payroll/production/period-unlock",
       body: { ...PERIOD, reason: "A salary has to be corrected" },
     });
-    await waitFor(() => must("pcp-workflow").dataset.state === "confirmed", "Confirmed again");
+    await waitFor(() => must("pcp-workflow").dataset.state === "generated", "open again");
+    expect(must("pcp-next-action").dataset.action).toBe("finalize");
   });
 
   it("a paid period is locked for good: nothing to press", async () => {
     paidPeriod();
     world.batches = [batchOf()];
     await openThisPeriod();
-    expect(stepStates()).toEqual(["done", "done", "done", "done"]);
+    expect(stepStates()).toEqual(["done", "done", "done"]);
     expect(q("pcp-next-action")).toBeNull();
     expect(text(must("pcp-workflow-paid"))).toContain("Paid: locked for good");
     expect(text(must("pcp-step-paid"))).toContain("1 payment batch");
   });
 
   it("a unit login sees the steps, read only", async () => {
-    world.workflow = { wholeCompany: false, can: { confirm: false } };
+    world.workflow = { wholeCompany: false, can: { finalize: false } };
     await openThisPeriod();
     expect(q("pcp-workflow-actions")).toBeNull();
-    expect(text(must("pcp-workflow-readonly"))).toContain("only a whole-company login can confirm");
+    expect(text(must("pcp-workflow-readonly"))).toContain("only a whole-company login can finalize it");
   });
 
-  it("a role that may only view Confirm sees it closed, with why", async () => {
-    h.levels["production_payroll.confirm"] = "view";
+  it("a role that may only view Payroll Done sees Finalize closed, with why", async () => {
+    h.levels["production_payroll.finalize"] = "view";
     await openThisPeriod();
     expect(disabled("pcp-next-action")).toBe(true);
-    expect(text(must("pcp-workflow-blocked"))).toContain("Production Payroll -> Confirm needs Edit");
+    expect(text(must("pcp-workflow-blocked"))).toContain("Production Payroll -> Payroll Done needs Edit");
   });
 });
 
@@ -268,7 +272,8 @@ describe("Mark as Paid", () => {
     finalizedPeriod();
     await openThisPeriod();
     click(must("pcp-next-action"));
-    expect(text(must("pcp-paid-count"))).toContain("1 worker will be marked Paid, in one new payment batch");
+    expect(text(must("pcp-paid-count"))).toContain("1 Weekly worker will be marked Paid, in one new payment batch");
+    expect(q("pcp-paid-other-pages")).toBeNull();
     const day = must("pcp-paid-on") as HTMLInputElement;
     typeInto(day, "2999-01-01");
     await waitFor(() => !!q("pcp-paid-on-problem"), "the problem");

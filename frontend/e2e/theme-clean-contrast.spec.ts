@@ -265,8 +265,9 @@ test("the menu open, collapsed and the phone's drawer", async () => {
 
 test("dialogs: add a department, add a shift, an employee picker's popover", async () => {
   await open("/hr/departments");
+  // (the button reads "New Staff Department" since departments were split into staff and production)
   await shared
-    .getByRole("button", { name: /add department|new department/i })
+    .getByRole("button", { name: /(add|new) (staff )?department/i })
     .first()
     .click();
   await expect(shared.getByRole("dialog")).toBeVisible();

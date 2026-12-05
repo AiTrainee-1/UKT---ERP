@@ -26,6 +26,8 @@ export const SETTINGS_TAB_MODULE: Record<string, string> = {
   documents: "settings.documents",
   payroll: "settings.payroll",
   production_payroll: "settings.production_payroll",
+  // Bonus (2026-12-04): staff and production bonus settings, each sub-tab following the sub-tab it came from
+  bonus: "settings.bonus",
   // PF & ESI is read by every HR login that may see it; changing it is the super admin's alone (the API decides)
   pf_esi: "settings.pf_esi",
   "salary-slip": "settings.salary_slip",
@@ -55,6 +57,7 @@ export const SETTINGS_SUBTAB_MODULE: Record<string, Record<string, string>> = {
     monthly: "settings.production_payroll.monthly",
     payBonus: "settings.production_payroll.pay_bonus",
   },
+  bonus: { staff: "settings.bonus.staff", production: "settings.bonus.production" },
   pf_esi: { staff: "settings.pf_esi.staff", production: "settings.pf_esi.production" },
   documents: {
     offer_letter: "settings.documents.offer_letter",
@@ -83,6 +86,11 @@ export function subtabKeysOf(tab: string): string[] {
   const own = Object.values(SETTINGS_SUBTAB_MODULE[tab] ?? {});
   return tab === "late_detection" ? [...own, ...Object.values(LATE_CYCLE_MODULE)] : own;
 }
+
+// Tabs made only of sub-tabs that each followed another tab's sub-tab before they existed (Bonus: Staff Payroll -> Bonus and
+// Production Payroll -> Pay & Bonus): the tab is offered to a login when at least one of its sub-tabs is open to it, so a role
+// that had only one of the two old sub-tabs still finds its bonus settings, and one with neither does not see an empty tab.
+export const TABS_OF_SUBTABS: ReadonlySet<string> = new Set(["bonus"]);
 
 // Tabs that are not a role permission at all: only the super admin sees them (the Settings page hides them from every other
 // login, the search and the address alike, and their API refuses everybody else). They have no entry in SETTINGS_TAB_MODULE

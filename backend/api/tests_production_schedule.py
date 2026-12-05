@@ -152,6 +152,14 @@ class ScheduleTestCase(TestCase):
                 payment_status=Payroll.PAYMENT_PAID
             )
 
+    def old_gen(self, cycle, period, emp):
+        """(2026-12-04) BiWeekly / Monthly are never generated any more (their Generate answers 409): an OLD per-cycle row
+        (history) built with the core the old Generate used."""
+        from .production_payroll_views import run_cycle_period
+
+        out = run_cycle_period(cycle, period[0], period[1], [emp], regenerate=False, replace=False)
+        self.assertEqual(len(out["generated"]), 1, out["skipped"])
+
     def gen_close(self, cycle, period, paid=False):
         out = self.gen(cycle, period)
         self.assertGreaterEqual(out["generated"], 1, out)
@@ -411,71 +419,9 @@ class WeekStartAfterDraftTests(ScheduleTestCase):
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-class AnchorMovedTests(ScheduleTestCase):
-    def setUp(self):
-        super().setUp()
-        self.b = _worker("SC1", cycle="biweekly")
-        self.m = _worker("SC2", cycle="monthly")
-        for emp in (self.b, self.m):
-            _shifts(emp, D(2026, 10, 5), D(2026, 12, 9))
-
-    def test_biweekly_forward_one_week_after_finalized_periods(self):
-        for period in ((D(2026, 11, 2), D(2026, 11, 15)), (D(2026, 11, 16), D(2026, 11, 29))):
-            self.gen_close("biweekly", period)
-        self.set_cycle("biweekly", anchorDate="2026-12-07")
-        # 30 Nov to the end of the first new fortnight starting on or after it (7 - 20 Dec)
-        self.assertEqual(self.nxt("biweekly"), (D(2026, 11, 30), D(2026, 12, 20)))
-        self.assertEqual(
-            resolve_cycle_period(D(2026, 11, 20), PayrollSettings.get(), "biweekly"), (D(2026, 11, 16), D(2026, 11, 29))
-        )
-
-    def test_a_first_period_start_inside_a_finalized_period_is_refused(self):
-        self.gen_close("biweekly", (D(2026, 11, 2), D(2026, 11, 15)))
-        r = self.put(SETTINGS, {"prodCycles": {"biweekly": {"anchorDate": "2026-11-12"}}})
-        self.assertEqual(r.status_code, 400)
-        self.assertIn("is inside 2 Nov – 15 Nov 2026, which is finalized or paid", r.json()["error"])
-        self.assertEqual(cycle_config(PayrollSettings.get(), "biweekly").anchor_date, D(2026, 11, 2))
-        p = self.get(f"{PREVIEW}?cycle=biweekly&anchorDate=2026-11-12").json()
-        self.assertIn("finalized or paid", p["problem"])
-
-    def test_a_week_start_change_moves_the_anchor_forward_never_back(self):
-        self.gen_close("biweekly", (D(2026, 11, 2), D(2026, 11, 15)))
-        out = self.set_cycle("biweekly", weekStart="tuesday")["prodCycles"]["biweekly"]
-        self.assertEqual(out["anchorDate"], "2026-11-03")  # Mon 2 Nov -> Tue 3 Nov, not back to Tue 27 Oct
-        # 16 Nov to the end of the first Tuesday fortnight starting on or after it (17 - 30 Nov)
-        self.assertEqual(self.nxt("biweekly"), (D(2026, 11, 16), D(2026, 11, 30)))
-
-    def test_an_odd_weekday_typed_after_the_frontier_is_moved_forward(self):
-        self.gen_close("biweekly", (D(2026, 11, 2), D(2026, 11, 15)))
-        out = self.set_cycle("biweekly", anchorDate="2026-11-19")["prodCycles"]["biweekly"]  # a Thursday
-        self.assertEqual(out["anchorDate"], "2026-11-23")
-        self.assertEqual(self.nxt("biweekly"), (D(2026, 11, 16), D(2026, 12, 6)))
-
-    def test_biweekly_draft_replaced_by_the_changeover_period(self):
-        self.gen_close("biweekly", (D(2026, 11, 2), D(2026, 11, 15)))
-        self.gen("biweekly", (D(2026, 11, 16), D(2026, 11, 29)))  # a draft
-        self.set_cycle("biweekly", anchorDate="2026-11-23")
-        self.assertEqual(self.nxt("biweekly"), (D(2026, 11, 16), D(2026, 12, 6)))
-        made = self.gen("biweekly")
-        self.assertEqual((made["generated"], made["replaced"]), (1, 1))
-        self.assertEqual(Payroll.objects.get(employee=self.b, period_start=D(2026, 11, 16)).gross_salary, RATE * 21)
-        self.assert_never_paid_twice(self.b)
-
-    def test_monthly_after_a_finalized_first_period(self):
-        self.gen_close("monthly", (D(2026, 11, 2), D(2026, 11, 29)))
-        self.set_cycle("monthly", anchorDate="2026-12-07")
-        # 30 Nov to the end of the first new four weeks starting on or after it (7 Dec - 3 Jan)
-        self.assertEqual(self.nxt("monthly"), (D(2026, 11, 30), D(2027, 1, 3)))
-        r = self.put(SETTINGS, {"prodCycles": {"monthly": {"anchorDate": "2026-11-16"}}})
-        self.assertEqual(r.status_code, 400)  # inside the finalized 2 - 29 Nov
-
-    def test_monthly_before_its_first_period_waits_for_it(self):
-        self.set_cycle("monthly", anchorDate="2026-12-14")
-        self.assertEqual(self.nxt("monthly"), (D(2026, 12, 14), D(2027, 1, 10)))
-        r = self.post(GEN, body("monthly"))
-        self.assertEqual(r.status_code, 400)
-        self.assertIn("has not ended yet", r.json()["error"])
-        self.assertFalse(Payroll.objects.exists())
+# AnchorMovedTests (2026-12-03) is retired (2026-12-04): BiWeekly and Monthly have no per-cycle schedule to generate any more;
+# their consolidated windows are counted from the category's first week on the WEEKLY schedule
+# (tests_production_weekly_source.WindowTests: derived / saved first week, refused inside a finalized window, the cut).
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -489,12 +435,18 @@ class IndependenceTests(ScheduleTestCase):
         _shifts(w, D(2026, 11, 2), D(2026, 11, 29))
         for week in MON_WEEKS:
             self.gen_close("weekly", week)
-        before = (self.nxt("biweekly"), self.nxt("monthly"), copy.deepcopy(PayrollSettings.get().prod_cycles))
+        before = copy.deepcopy(PayrollSettings.get().prod_cycles)
         self.set_cycle("weekly", weekStart="tuesday")
         stored = PayrollSettings.get().prod_cycles
-        self.assertEqual((self.nxt("biweekly"), self.nxt("monthly")), before[:2])
-        self.assertEqual((stored["biweekly"], stored["monthly"]), (before[2]["biweekly"], before[2]["monthly"]))
+        self.assertEqual((stored["biweekly"], stored["monthly"]), (before["biweekly"], before["monthly"]))
         self.assertNotIn("history", stored["biweekly"])
+        # (2026-12-04) their windows are made of WEEKLY periods: after the change they follow the Tuesday weeks
+        ps = PayrollSettings.get()
+        for cycle in ("biweekly", "monthly"):
+            start, end = resolve_cycle_period(D(2026, 12, 20), ps, cycle)
+            weeks = sched.schedule_of(ps, "weekly")
+            self.assertEqual(weeks.period_of(start)[0], start, cycle)
+            self.assertEqual(weeks.period_of(end)[1], end, cycle)
 
     def test_a_branch_keeps_only_its_late_rules_and_never_freezes_the_schedule(self):
         unit = Branch.objects.create(name="Unit 2", code="SU2")
@@ -596,10 +548,13 @@ class LegacyChangeAndResetTests(ScheduleTestCase):
         cycles = copy.deepcopy(PayrollSettings.get().prod_cycles)
         cycles["weekly"] = {"weekStart": "tuesday"}
         _settings(prod_cycles=cycles)
-        # another cycle's draft, which Reset of Weekly never touches
+        # an OLD per-cycle BiWeekly draft (history), which Reset of Weekly never touches; the worker has left since, so
+        # the weekly generation (every ACTIVE production worker, 2026-12-04) does not replace it either
         self.b = _worker("SL3", cycle="biweekly")
         _shifts(self.b, D(2026, 11, 2), D(2026, 12, 9))
-        self.gen("biweekly", (D(2026, 11, 16), D(2026, 11, 29)))
+        self.old_gen("biweekly", (D(2026, 11, 16), D(2026, 11, 29)), self.b)
+        self.b.status = "inactive"
+        self.b.save(update_fields=["status"])
 
     def test_the_stub_period_never_reparks_a_worker_who_joined_before_its_paid_days(self):
         self.assertEqual(self.nxt("weekly"), (D(2026, 11, 24), D(2026, 11, 30)))  # not aligned: still a Tuesday week
@@ -758,38 +713,34 @@ class ProductionAutoGenerationTests(ScheduleTestCase):
         )
         cfg = auto.config_json(True, now=datetime(2026, 12, 10, 12, 0, tzinfo=FACTORY_TZ))
         by = {c["cycle"]: c for c in cfg["production"]}
-        # Weekly: the changeover period has ended; BiWeekly and Monthly (first run): the latest period that has ended
+        # Weekly: the changeover period has ended. (2026-12-04) Only weeks are generated, for every category
+        self.assertEqual(list(by), ["weekly"])
         self.assertEqual(
             [(p["periodStart"], p["periodEnd"], p["willGenerate"]) for p in by["weekly"]["periods"]],
             [("2026-11-30", "2026-12-07", True)],
-        )
-        self.assertEqual(
-            [(p["periodStart"], p["periodEnd"]) for p in by["biweekly"]["periods"]], [("2026-11-16", "2026-11-29")]
-        )
-        self.assertEqual(
-            [(p["periodStart"], p["periodEnd"]) for p in by["monthly"]["periods"]], [("2026-11-02", "2026-11-29")]
         )
         run = auto.run(PayrollAutoGenerationRun.TRIGGER_MANUAL, "HR", today=self.TODAY, staff=False)
         out = auto.run_json(run)
         self.assertEqual(out["months"], [])
         done = {(p["cycle"], p["periodStart"]): p for p in out["production"]}
-        self.assertEqual(done[("weekly", "2026-11-30")]["generated"], 1)
-        self.assertEqual(done[("biweekly", "2026-11-16")]["generated"], 1)
+        self.assertEqual(done[("weekly", "2026-11-30")]["generated"], 2)  # the Weekly and the BiWeekly worker
         row = Payroll.objects.get(employee=self.w, period_start=D(2026, 11, 30))
         self.assertEqual((row.period_end, row.gross_salary), (D(2026, 12, 7), RATE * 8))
+        self.assertEqual(Payroll.objects.get(employee=self.b, period_start=D(2026, 11, 30)).pay_category, "biweekly")
         self.assertEqual(ProductionPeriodClose.objects.count(), 4)  # nothing finalized by the run
         # the next run works the drafts out again (never twice)
         auto.run(PayrollAutoGenerationRun.TRIGGER_MANUAL, "HR", today=self.TODAY, staff=False)
         self.assertEqual(Payroll.objects.filter(employee=self.w, period_start=D(2026, 11, 30)).count(), 1)
         self.assert_never_paid_twice(self.w)
 
-    def test_a_confirmed_or_finalized_period_is_left_alone(self):
+    def test_a_finalized_period_is_left_alone(self):
         auto.save_settings(None, None, "HR", production=True)
-        with patch.object(wf, "is_confirmed", return_value=True):
+        # (no Confirm step since 2026-12-04: only a finalized period freezes)
+        with patch.object(wf, "is_locked", return_value=True):
             run = auto.run(PayrollAutoGenerationRun.TRIGGER_MANUAL, "HR", today=self.TODAY, staff=False)
         weekly = [p for p in auto.run_json(run)["production"] if p["cycle"] == "weekly"]
         self.assertEqual((weekly[0]["action"], weekly[0]["generated"]), ("skipped", 0))
-        self.assertIn("confirmed", weekly[0]["reason"])
+        self.assertIn("finalized", weekly[0]["reason"])
         self.assertFalse(Payroll.objects.filter(period_start=D(2026, 11, 30)).exists())
 
     def test_the_production_switch_alone_makes_the_daily_run_due(self):

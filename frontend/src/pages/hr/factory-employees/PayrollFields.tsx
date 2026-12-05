@@ -2,8 +2,9 @@ import { CalendarCheck } from "lucide-react";
 import SalarySplitFields from "@/components/SalarySplitFields";
 import { Input } from "@/components/ui/input";
 import type { FactoryPayCycle, FactoryPayrollCategory } from "@/lib/api-client/custom-hooks";
-import { EMPTY_SPLIT, defaultSplit, type SplitKey } from "@/lib/salary-split";
+import { EMPTY_SPLIT, defaultSplit, type SalaryBreakup, type SplitKey } from "@/lib/salary-split";
 import { cn } from "@/lib/utils";
+import LockedSalary from "../increment/LockedSalary";
 import { CATEGORY_LABEL, PAY_CYCLE_LABEL, PAY_CYCLE_LIST, type PayrollField, type PayrollForm } from "./logic";
 import { ChoiceCards, Field } from "./parts";
 
@@ -27,6 +28,7 @@ export function PayrollFields({
   notRecorded = false,
   amountOptional = false,
   autoFocusAmount = false,
+  locked = null,
 }: {
   form: PayrollForm;
   onChange: (patch: Partial<PayrollForm>) => void;
@@ -38,6 +40,9 @@ export function PayrollFields({
   /** Set payroll for many: the amount may be left blank to keep each person's own. */
   amountOptional?: boolean;
   autoFocusAmount?: boolean;
+  /** Edit: the salary / rate of the chosen category that is already on record (fixed, owner 2026-12-04): shown read-only
+   *  with the way to Promotion & Increment instead of the input. Null when it is still empty (it can be entered). */
+  locked?: { employeeId: number; amount: number; split?: Partial<SalaryBreakup> | null } | null;
 }) {
   const production = form.category === "production";
   const setSalary = (amount: string) => onChange({ salaryAmount: amount, split: defaultSplit(amount) ?? EMPTY_SPLIT });
@@ -104,14 +109,24 @@ export function PayrollFields({
         )}
       </Field>
 
-      {production ? (
+      {locked ? (
+        <LockedSalary
+          kind={production ? "production" : "staff"}
+          employeeId={locked.employeeId}
+          amount={locked.amount}
+          split={production ? null : (locked.split ?? null)}
+          testId={`${testId}-locked`}
+        />
+      ) : production ? (
         <Field
           label="Salary per shift (₹)"
           htmlFor={`${testId}-rate`}
           required={!amountOptional}
           error={problems.salaryPerShift}
           hint={
-            amountOptional ? "Leave blank to keep each person's own rate." : "Pay = shifts worked × salary per shift."
+            amountOptional
+              ? "Only for those whose rate is still empty; anyone with a rate keeps it (it changes through Promotion & Increment)."
+              : "Pay = shifts worked × salary per shift."
           }
         >
           <Input
@@ -136,7 +151,7 @@ export function PayrollFields({
             error={problems.salaryAmount}
             hint={
               amountOptional
-                ? "Leave blank to keep each person's own salary. A new one is split 50% + 50% automatically."
+                ? "Only for those whose salary is still empty (split 50% + 50% automatically); anyone with a salary keeps it: it changes through Promotion & Increment."
                 : undefined
             }
             className="sm:col-span-2"

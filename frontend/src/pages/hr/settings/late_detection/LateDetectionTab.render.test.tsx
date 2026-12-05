@@ -7,7 +7,8 @@ import { LATE_DETECTION_SETTINGS, LATE_VIEW_OF } from "../LateDetectionTab.meta"
 // jsdom render checks of Settings -> Late Detection with a fake server. Staff page: the late policy, the permission policy
 // and the permission pricing, each with its own Save and a confirm before it, each request carrying only its own keys, the
 // examples following what is typed, the plain links to the Attendance switches, the company-wide rules locked for a branch
-// login. Production page: the switch, the mode and each pay cycle's late rules, saved with only what changed. The pills keep
+// login. Production page: the switch, the mode and the Weekly late rules (every production worker's since 2026-12-04), saved
+// with only what changed; the BiWeekly / Monthly late rules are shown as not used, read-only, and never sent. The pills keep
 // what was typed on the other page.
 
 const { toast } = vi.hoisted(() => ({ toast: vi.fn() }));
@@ -416,10 +417,11 @@ describe("Settings -> Late Detection: the Production page", () => {
     expect(mode).toContain("last punch 16:49 (before 16:50)late (left early)");
     await choose("#prod-attendance-mode-input", "simple");
     expect(text('[data-testid="production-mode-preview"]')).toContain("not late in Simple mode");
-    // 7 lates on each cycle's saved rules: Weekly shares (3 free, slabs 3/6), BiWeekly has its own (1 free, 1 -> 0.5)
+    // 7 lates on the saved Weekly rules (3 free, slabs 3/6), every worker's: BiWeekly's own (1 free, 1 -> 0.5) is not used
     const on = text('[data-testid="production-late-switch-preview"]');
-    expect(on).toContain("Switch on, Weekly (3 free days, 2 slabs)4 billable - -0.25 shift = ₹150.00");
-    expect(on).toContain("Switch on, BiWeekly (1 free day, 1 slab)6 billable - -0.5 shift = ₹300.00");
+    expect(on).toContain("whatever their pay category");
+    expect(on).toContain("Switch on (3 free days, 2 slabs)4 billable - -0.25 shift = ₹150.00");
+    expect(on).not.toContain("BiWeekly");
   });
 
   it("prices a cycle's late rules from what is typed and sends only what changed, never a period key", async () => {
@@ -509,15 +511,51 @@ describe("Settings -> Late Detection: the Production page", () => {
     expect(puts).toEqual([{ prodAttendanceMode: "simple", prodLateDetectionEnabled: false }]);
   });
 
-  it("a BiWeekly edit stays while Weekly is open, and says so; the pills keep both pages' edits", async () => {
+  it("BiWeekly and Monthly late rules are not used: their stored values are read-only, point to Weekly, and are never sent", async () => {
     await open();
     await openPill("Production");
     await openPill("BiWeekly");
-    await page!.type("#biweekly-late-allowance-input", "2");
+    expect(page!.text()).toContain("BiWeekly late deductions (not used)");
+    expect(text('[data-testid="biweekly-late-retired"]')).toContain(
+      "BiWeekly pays 2 consecutive weeks of the Weekly payroll. Weeks, their start day and the late rules are the Weekly ones",
+    );
+    expect(q('[data-testid="biweekly-late-retired"] a')?.getAttribute("href")).toBe(
+      "/hr/settings?tab=late_detection#weekly-late-allowance",
+    );
+    // BiWeekly's own values (1 free day, one slab) are kept and shown, never edited
+    expect(text('[data-testid="biweekly-late-stored-allowance"]')).toBe(
+      "Stored, not used: 1 free late day a period (its own values).",
+    );
+    expect(text('[data-testid="biweekly-late-stored-slabs"]')).toBe(
+      "Stored, not used: from 1 billable late: 0.5 shifts.",
+    );
+    expect(q("#biweekly-late-allowance-input")).toBeNull();
+    expect(q('[data-testid="biweekly-slab-table"]')).toBeNull();
+    expect(buttonNamed("Use the shared rules again")).toBeUndefined();
+    expect(buttonNamed("Save Production Late Detection")?.disabled).toBe(true);
+    await openPill("Monthly");
+    expect(page!.text()).toContain("Monthly late deductions (not used)");
+    expect(text('[data-testid="monthly-late-stored-allowance"]')).toBe(
+      "Stored, not used: 3 free late days a period (the shared production values).",
+    );
+    // a Weekly edit is saved alone: nothing of BiWeekly / Monthly is ever sent, and their stored values stay
     await openPill("Weekly");
-    expect(page!.text()).toContain("Not saved yet: BiWeekly");
+    await page!.type("#weekly-late-allowance-input", "2");
+    await press("Save Production Late Detection");
+    await press("Confirm and save");
+    expect(puts).toEqual([{ prodCycles: { weekly: { lateFreeAllowance: 2 } } }]);
+    expect(stored.biweekly.lateFreeAllowance).toBe(1);
+    expect(stored.biweekly.lateSlabs).toEqual([{ fromLates: 1, deductionShifts: 0.5 }]);
+  });
+
+  it("a Weekly edit stays while BiWeekly is open, and says so; the pills keep both pages' edits", async () => {
+    await open();
+    await openPill("Production");
+    await page!.type("#weekly-late-allowance-input", "2");
     await openPill("BiWeekly");
-    expect(input("#biweekly-late-allowance-input").value).toBe("2");
+    expect(page!.text()).toContain("Not saved yet: Weekly");
+    await openPill("Weekly");
+    expect(input("#weekly-late-allowance-input").value).toBe("2");
     // a staff edit made on the other page survives a visit to this one
     await openPill("Staff");
     expect(page!.text()).toContain("Not saved yet: Production");
@@ -527,8 +565,7 @@ describe("Settings -> Late Detection: the Production page", () => {
     await openPill("Staff");
     expect(input("#late-free-allowance").value).toBe("6");
     await openPill("Production");
-    await openPill("BiWeekly");
-    expect(input("#biweekly-late-allowance-input").value).toBe("2");
+    expect(input("#weekly-late-allowance-input").value).toBe("2");
   });
 
   it("lists the other cycles' unsaved late edits next to the cycle pills", async () => {
@@ -547,8 +584,10 @@ describe("Settings -> Late Detection: the Production page", () => {
     expect(input('[aria-label="Row 1: from this many billable lates"]').disabled).toBe(true);
     expect(buttonNamed("Add Slab")?.disabled).toBe(true);
     expect(buttonNamed("Save Production Late Detection")?.disabled).toBe(true);
+    // BiWeekly is not used: nothing to change there at all
     await openPill("BiWeekly");
-    expect(buttonNamed("Use the shared rules again")?.disabled).toBe(true);
+    expect(document.body.querySelectorAll('[data-testid="biweekly-late-section"] input')).toHaveLength(0);
+    expect(document.body.querySelectorAll('[data-testid="biweekly-late-section"] button')).toHaveLength(0);
   });
 
   it("opens on the page and the cycle that a setting's address names", async () => {
@@ -557,7 +596,7 @@ describe("Settings -> Late Detection: the Production page", () => {
     expect(tabNamed("Production")?.getAttribute("aria-selected")).toBe("true");
     expect(tabNamed("BiWeekly")?.getAttribute("aria-selected")).toBe("true");
     expect(q('[data-setting-id="biweekly-late-slabs"]')).not.toBeNull();
-    expect(text('[data-testid="biweekly-late-source"]')).toContain("BiWeekly has late rules of its own.");
+    expect(text('[data-testid="biweekly-late-retired"]')).toContain("Open the Weekly late rules");
   });
 
   it("opens on the Production page when the address asks for it, and on a staff setting's page for a staff setting", async () => {
@@ -595,7 +634,7 @@ describe("Settings -> Late Detection: the search catalogue", () => {
         seen.add(meta!.id);
       }
     }
-    // Weekly is open on the Production page: the other two cycles' blocks are drawn from their own pills
+    // Weekly is open on the Production page: the other two cycles' (retired, read-only) blocks are drawn from their pills
     for (const cycle of ["BiWeekly", "Monthly"]) {
       await openPill(cycle);
       for (const b of page!.container.querySelectorAll<HTMLElement>("[data-setting-id]")) {

@@ -87,24 +87,26 @@
           "key": "analytics",
           "label": "Analytics",
           "type": "page",
-          "help": "Attendance patterns and recurring issues per employee, with drill-down and exports. Read only.",
+          "help": "Attendance patterns and recurring issues per employee, month by month, with drill-down and exports. Read only.",
           "routes": ["/hr/analytics"],
           "inherits": "attendance",
           "enforce": "server",
           "children": [
             {
               "key": "analytics.staff",
-              "label": "Staff",
-              "type": "tab",
-              "help": "Staff checks, including the Department Head view.",
-              "enforce": "screen"
+              "label": "Staff Analytics",
+              "type": "page",
+              "help": "Staff checks for a month (only employees with records in it), including the Department Head view.",
+              "routes": ["/hr/analytics/staff"],
+              "enforce": "server"
             },
             {
               "key": "analytics.production",
-              "label": "Production",
-              "type": "tab",
-              "help": "Production checks: days off, late, night work, continuous leave.",
-              "enforce": "screen"
+              "label": "Production Analytics",
+              "type": "page",
+              "help": "Production checks for a month (only employees with records in it): days off, late, night work, continuous leave.",
+              "routes": ["/hr/analytics/production"],
+              "enforce": "server"
             }
           ]
         },
@@ -1262,16 +1264,25 @@
         },
         {
           "key": "increment",
-          "label": "Increment",
+          "label": "Promotion & Increment",
           "type": "page",
-          "help": "Salary increments.",
+          "help": "Salary increments, salary-changing promotions and salary corrections, each approved before it takes effect.",
           "enforce": "server",
           "children": [
             {
-              "key": "increment.apply",
-              "label": "Apply increment",
-              "type": "tab",
-              "help": "Give an employee an increment.",
+              "key": "increment.staff",
+              "label": "Staff",
+              "type": "page",
+              "help": "Staff salary change requests, approved by the employee's Department Head.",
+              "routes": ["/hr/increment/staff"],
+              "enforce": "server"
+            },
+            {
+              "key": "increment.production",
+              "label": "Production",
+              "type": "page",
+              "help": "Production rate change requests, approved by the Factory Manager.",
+              "routes": ["/hr/increment/production"],
               "enforce": "server"
             },
             {
@@ -1301,21 +1312,73 @@
           "key": "bonus",
           "label": "Bonus",
           "type": "page",
-          "help": "The yearly bonus register.",
+          "help": "Bonus Management: the hub with the staff and production totals.",
           "enforce": "server",
           "children": [
+            {
+              "key": "bonus.staff",
+              "label": "Staff Bonus",
+              "type": "page",
+              "help": "The staff bonus register: preview, generate, approve, paid and its history.",
+              "routes": ["/hr/bonus/staff"],
+              "enforce": "server",
+              "children": [
+                {
+                  "key": "bonus.staff.generate",
+                  "label": "Generate the register",
+                  "type": "feature",
+                  "help": "Work out and save a year's staff bonus.",
+                  "inherits": "bonus.generate",
+                  "enforce": "server"
+                },
+                {
+                  "key": "bonus.staff.export",
+                  "label": "Export",
+                  "type": "feature",
+                  "help": "Download the staff register as Excel.",
+                  "inherits": "bonus.export",
+                  "enforce": "server"
+                }
+              ]
+            },
+            {
+              "key": "bonus.production",
+              "label": "Production Bonus",
+              "type": "page",
+              "help": "The production bonus register: preview, generate, approve, paid and its history.",
+              "routes": ["/hr/bonus/production"],
+              "enforce": "server",
+              "children": [
+                {
+                  "key": "bonus.production.generate",
+                  "label": "Generate the register",
+                  "type": "feature",
+                  "help": "Work out and save a year's production bonus.",
+                  "inherits": "bonus.generate",
+                  "enforce": "server"
+                },
+                {
+                  "key": "bonus.production.export",
+                  "label": "Export",
+                  "type": "feature",
+                  "help": "Download the production register as Excel.",
+                  "inherits": "bonus.export",
+                  "enforce": "server"
+                }
+              ]
+            },
             {
               "key": "bonus.generate",
               "label": "Generate the register",
               "type": "feature",
-              "help": "Work out and save a year's bonus.",
+              "help": "Work out and save a year's bonus (both categories; Staff and Production Bonus follow it until set).",
               "enforce": "server"
             },
             {
               "key": "bonus.export",
               "label": "Export",
               "type": "feature",
-              "help": "Download the register as Excel.",
+              "help": "Download the register as Excel (both categories; Staff and Production Bonus follow it until set).",
               "enforce": "server"
             }
           ]
@@ -1561,14 +1624,14 @@
               "key": "production_payroll.finalize",
               "label": "Payroll Done",
               "type": "feature",
-              "help": "Finalize a pay period, and unlock a finalized one that is not paid yet (a whole-company login only).",
+              "help": "Finalize a pay period (a week; a BiWeekly / Monthly window), and unlock a finalized one that is not paid yet (a whole-company login only).",
               "enforce": "server"
             },
             {
               "key": "production_payroll.mark_paid",
               "label": "Mark as Paid",
               "type": "feature",
-              "help": "Record the day a finalized pay period was paid (a whole-company login only); it makes the period's payment batch.",
+              "help": "Record the day a finalized pay period was paid (a whole-company login only); it makes the period's payment batch (a week's Weekly workers; a BiWeekly / Monthly window's workers).",
               "enforce": "server"
             },
             {
@@ -2539,7 +2602,7 @@
               "key": "user_management.approval_workflow",
               "label": "Approval Workflow Control",
               "type": "tab",
-              "help": "Who approves each kind of request, in what order, on or off.",
+              "help": "Who approves each kind of request, in what order, on or off, and the Factory Manager.",
               "enforce": "server"
             }
           ]
@@ -3175,7 +3238,7 @@
                   "key": "settings.payroll.bonus",
                   "label": "Bonus",
                   "type": "subtab",
-                  "help": "Bonus percentage and ceilings.",
+                  "help": "Where the staff bonus moved (Settings -> Bonus) and the financial year start month; Settings -> Bonus -> Staff bonus settings follow it until set.",
                   "enforce": "server"
                 },
                 {
@@ -3226,7 +3289,32 @@
                   "key": "settings.production_payroll.pay_bonus",
                   "label": "Pay & Bonus",
                   "type": "subtab",
-                  "help": "Salary per shift and the production bonus.",
+                  "help": "Salary per shift (the production bonus moved to Settings -> Bonus, whose Production bonus settings follow it until set).",
+                  "enforce": "server"
+                }
+              ]
+            },
+            {
+              "key": "settings.bonus",
+              "label": "Bonus",
+              "type": "tab",
+              "help": "The staff and the production bonus rules.",
+              "enforce": "parts",
+              "children": [
+                {
+                  "key": "settings.bonus.staff",
+                  "label": "Staff bonus settings",
+                  "type": "subtab",
+                  "help": "Rate, ceilings, minimum days, base, leavers, financial year and rounding of the staff bonus.",
+                  "inherits": "settings.payroll.bonus",
+                  "enforce": "server"
+                },
+                {
+                  "key": "settings.bonus.production",
+                  "label": "Production bonus settings",
+                  "type": "subtab",
+                  "help": "Rate, ceilings, minimum days, base, leavers, financial year and rounding of the production bonus.",
+                  "inherits": "settings.production_payroll.pay_bonus",
                   "enforce": "server"
                 }
               ]

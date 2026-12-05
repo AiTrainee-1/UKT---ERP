@@ -159,6 +159,8 @@ describe("the keys behind the sub-tabs and the search", () => {
       return settingPartKeys(meta);
     };
     expect(of("payroll", "bonus-percent")).toEqual(["settings.payroll.bonus"]);
+    expect(of("bonus", "staff-bonus-percent")).toEqual(["settings.bonus.staff"]);
+    expect(of("bonus", "production-bonus-rounding")).toEqual(["settings.bonus.production"]);
     expect(of("attendance", "production-late")).toEqual(["settings.attendance.production"]);
     expect(of("backup", "restore-upload")).toEqual(["settings.backup.restore"]);
     expect(of("backup", "backup-run-now")).toEqual([]);

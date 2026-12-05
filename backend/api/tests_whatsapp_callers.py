@@ -82,6 +82,7 @@ GUIDE = {
     "resignation_letter": ("hrms_resignation_letter", "document", "UTILITY"),
     "other": ("hrms_document", "document", "UTILITY"),
     "attendance_report": ("hrms_attendance_report", "", "UTILITY"),
+    "salary_approval_request": ("hrms_salary_approval_request", "", "UTILITY"),
     "otp_login": ("hrms_otp", "", "AUTHENTICATION"),
     "otp_reset": ("hrms_otp", "", "AUTHENTICATION"),
     "otp_activate": ("hrms_otp", "", "AUTHENTICATION"),

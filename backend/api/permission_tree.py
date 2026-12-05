@@ -902,30 +902,105 @@ PROMOTION = N(
     N("promotion.due", "Due for review", "tab", "Who is due a promotion review."),
 )
 
+# Promotion & Increment (owner 2026-12-04, api/salary_revision/): every salary change is a request its approver decides
+# through a secure link (staff: the employee's Department Head; production: the Factory Manager). The hub keeps the
+# applied-changes history / due / insights tabs; the direct "Apply increment" tab was retired with the salary lock.
 INCREMENT = N(
     "increment",
-    "Increment",
+    "Promotion & Increment",
     "page",
-    "Salary increments.",
-    N("increment.apply", "Apply increment", "tab", "Give an employee an increment.", api=["increments/summary"]),
+    "Salary increments, salary-changing promotions and salary corrections, each approved before it takes effect.",
+    N(
+        "increment.staff",
+        "Staff",
+        "page",
+        "Staff salary change requests, approved by the employee's Department Head.",
+        routes=["/hr/increment/staff"],
+        api=["increments/staff"],
+    ),
+    N(
+        "increment.production",
+        "Production",
+        "page",
+        "Production rate change requests, approved by the Factory Manager.",
+        routes=["/hr/increment/production"],
+        api=["increments/production"],
+    ),
     N("increment.history", "History", "tab", "Past increments."),
     N("increment.due", "Due for increment", "tab", "Who is due an increment."),
     N("increment.insights", "Insights", "tab", "Increment charts."),
 )
 
+# Bonus Management (owner 2026-12-04, api/bonus/): the hub (/hr/bonus) and one page per category, each with its own
+# settings. The category pages and their Generate / Export follow the Bonus page and its old Generate / Export keys until a
+# role sets them, so every role keeps exactly the access it had.
 BONUS = N(
     "bonus",
     "Bonus",
     "page",
-    "The yearly bonus register.",
+    "Bonus Management: the hub with the staff and production totals.",
+    N(
+        "bonus.staff",
+        "Staff Bonus",
+        "page",
+        "The staff bonus register: preview, generate, approve, paid and its history.",
+        N(
+            "bonus.staff.generate",
+            "Generate the register",
+            "feature",
+            "Work out and save a year's staff bonus.",
+            api=["bonus/staff/generate"],
+            inherits="bonus.generate",
+        ),
+        N(
+            "bonus.staff.export",
+            "Export",
+            "feature",
+            "Download the staff register as Excel.",
+            api=["bonus/staff/export"],
+            inherits="bonus.export",
+        ),
+        routes=["/hr/bonus/staff"],
+        api=["bonus/staff"],
+    ),
+    N(
+        "bonus.production",
+        "Production Bonus",
+        "page",
+        "The production bonus register: preview, generate, approve, paid and its history.",
+        N(
+            "bonus.production.generate",
+            "Generate the register",
+            "feature",
+            "Work out and save a year's production bonus.",
+            api=["bonus/production/generate"],
+            inherits="bonus.generate",
+        ),
+        N(
+            "bonus.production.export",
+            "Export",
+            "feature",
+            "Download the production register as Excel.",
+            api=["bonus/production/export"],
+            inherits="bonus.export",
+        ),
+        routes=["/hr/bonus/production"],
+        api=["bonus/production"],
+    ),
     N(
         "bonus.generate",
         "Generate the register",
         "feature",
-        "Work out and save a year's bonus.",
+        "Work out and save a year's bonus (both categories; Staff and Production Bonus follow it until set).",
         api=["bonus/generate"],
     ),
-    N("bonus.export", "Export", "feature", "Download the register as Excel.", api=["bonus/export"]),
+    N(
+        "bonus.export",
+        "Export",
+        "feature",
+        "Download the register as Excel (both categories; Staff and Production Bonus follow it until set).",
+        api=["bonus/export"],
+    ),
 )
 
 ID_CARDS = N(
@@ -1104,7 +1179,11 @@ PRODUCTION_PAYROLL = N(
         "Hold",
         "view",
         "Workers whose salary is on hold (a hold lasts until Unhold; Edit: Hold / Unhold while the period is open).",
-        api=["payroll/production/period-pages/hold", "payroll/production/hold-workers"],
+        api=[
+            "payroll/production/period-pages/hold",
+            "payroll/production/hold-workers",
+            "payroll/production/consolidated/hold",
+        ],
     ),
     N(
         "production_payroll.new_joiners",
@@ -1130,16 +1209,22 @@ PRODUCTION_PAYROLL = N(
         "production_payroll.finalize",
         "Payroll Done",
         "feature",
-        "Finalize a pay period, and unlock a finalized one that is not paid yet (a whole-company login only).",
-        api=["payroll/production/period-finalize", "payroll/production/period-unlock"],
+        "Finalize a pay period (a week; a BiWeekly / Monthly window), and unlock a finalized one that is not paid yet (a "
+        "whole-company login only).",
+        api=[
+            "payroll/production/period-finalize",
+            "payroll/production/period-unlock",
+            "payroll/production/consolidated/finalize",
+            "payroll/production/consolidated/unlock",
+        ],
     ),
     N(
         "production_payroll.mark_paid",
         "Mark as Paid",
         "feature",
         "Record the day a finalized pay period was paid (a whole-company login only); it makes the period's payment "
-        "batch.",
-        api=["payroll/production/period-paid"],
+        "batch (a week's Weekly workers; a BiWeekly / Monthly window's workers).",
+        api=["payroll/production/period-paid", "payroll/production/consolidated/paid"],
     ),
     N(
         "production_payroll.batches",
@@ -1175,7 +1260,12 @@ PRODUCTION_PAYROLL = N(
         "tab",
         "The Excess tab (was Salary): amounts HR adds to (Excess) or takes off (Detection) a worker's earned salary for "
         "the period, with a remark, and their history. Edit = add, change and remove.",
-        api=["payroll/production/salary-statement", "production-payroll-excess"],
+        api=[
+            "payroll/production/salary-statement",
+            "production-payroll-excess",
+            "payroll/production/consolidated/statement",
+            "payroll/production/consolidated/download/statement",
+        ],
     ),
     N(
         "production_payroll.payslip",
@@ -1466,15 +1556,31 @@ SETTLEMENT = N(
 )
 
 # Main -> Analytics (/hr/analytics, api/hr_analytics/; owner 2026-11-21): who needs HR's attention and why (frequent
-# leave, late arrival, missing punches, On-Duty without punches, HOD patterns ...), Staff and Production tabs. It reads
-# attendance and request records, so until a role sets it, it follows Attendance.
+# leave, late arrival, missing punches, On-Duty without punches, HOD patterns ...). It reads attendance and request
+# records, so until a role sets it, it follows Attendance. Since 2026-12-04 Staff and Production are pages of their own
+# (/hr/analytics/staff, /hr/analytics/production; the bare address goes to the one the role may open) and each type's
+# calls check its key in the view (?type=staff|production on the same API), so they follow `analytics` until set.
 ANALYTICS = N(
     "analytics",
     "Analytics",
     "page",
-    "Attendance patterns and recurring issues per employee, with drill-down and exports. Read only.",
-    N("analytics.staff", "Staff", "tab", "Staff checks, including the Department Head view."),
-    N("analytics.production", "Production", "tab", "Production checks: days off, late, night work, continuous leave."),
+    "Attendance patterns and recurring issues per employee, month by month, with drill-down and exports. Read only.",
+    N(
+        "analytics.staff",
+        "Staff Analytics",
+        "page",
+        "Staff checks for a month (only employees with records in it), including the Department Head view.",
+        routes=["/hr/analytics/staff"],
+        viewCheck=True,
+    ),
+    N(
+        "analytics.production",
+        "Production Analytics",
+        "page",
+        "Production checks for a month (only employees with records in it): days off, late, night work, continuous leave.",
+        routes=["/hr/analytics/production"],
+        viewCheck=True,
+    ),
     api=["hr-analytics"],
     routes=["/hr/analytics"],
     inherits="attendance",
@@ -2006,7 +2112,9 @@ USER_MANAGEMENT = N(
         "user_management.approval_workflow",
         "Approval Workflow Control",
         "tab",
-        "Who approves each kind of request, in what order, on or off.",
+        "Who approves each kind of request, in what order, on or off, and the Factory Manager.",
+        # the Factory Manager (owner 2026-12-04): who approves production salary changes (Promotion & Increment)
+        api=["salary-approval-settings"],
     ),
 )
 
@@ -2459,7 +2567,14 @@ SETTINGS = N(
         "tab",
         "Staff payroll rules.",
         N("settings.payroll.rates", "Payroll Rules", "subtab", "Basic / HRA split, pay day.", viewCheck=True),
-        N("settings.payroll.bonus", "Bonus", "subtab", "Bonus percentage and ceilings.", viewCheck=True),
+        N(
+            "settings.payroll.bonus",
+            "Bonus",
+            "subtab",
+            "Where the staff bonus moved (Settings -> Bonus) and the financial year start month; Settings -> Bonus -> Staff "
+            "bonus settings follow it until set.",
+            viewCheck=True,
+        ),
         N(
             "settings.payroll.ot_compensation",
             "OT / Compensation",
@@ -2488,10 +2603,35 @@ SETTINGS = N(
             "settings.production_payroll.pay_bonus",
             "Pay & Bonus",
             "subtab",
-            "Salary per shift and the production bonus.",
+            "Salary per shift (the production bonus moved to Settings -> Bonus, whose Production bonus settings follow "
+            "it until set).",
             viewCheck=True,
         ),
         viewCheck=True,
+    ),
+    # Settings -> Bonus (owner 2026-12-04): the staff and the production bonus rules, apart. Each sub-tab follows the
+    # Settings sub-tab its values were on before (Staff Payroll -> Bonus, Production Payroll -> Pay & Bonus).
+    N(
+        "settings.bonus",
+        "Bonus",
+        "tab",
+        "The staff and the production bonus rules.",
+        N(
+            "settings.bonus.staff",
+            "Staff bonus settings",
+            "subtab",
+            "Rate, ceilings, minimum days, base, leavers, financial year and rounding of the staff bonus.",
+            api=["bonus-settings/staff"],
+            inherits="settings.payroll.bonus",
+        ),
+        N(
+            "settings.bonus.production",
+            "Production bonus settings",
+            "subtab",
+            "Rate, ceilings, minimum days, base, leavers, financial year and rounding of the production bonus.",
+            api=["bonus-settings/production"],
+            inherits="settings.production_payroll.pay_bonus",
+        ),
     ),
     N(
         "settings.pf_esi",

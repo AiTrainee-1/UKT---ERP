@@ -33,6 +33,13 @@ so nothing changed for an existing role).
 The period workflow (owner 2026-11-16, production_period_workflow.py): a worker parked in the period's New Joiners (joined
 during the period, or moved here from another cycle, not added to the payroll yet) is NOT on the statement (scope_payrolls
 leaves them out, as the staff statement leaves a parked new joiner out); a note says how many are waiting.
+
+Weekly source of truth (owner 2026-12-04, production_consolidation.py): payroll is generated weekly for every worker and
+each weekly row is stamped with the worker's pay category. Weekly prints the week's workers stamped WEEKLY (the ones the
+Weekly page pays). BiWeekly / Monthly print the category's consolidated WINDOW (2 / 4 weekly periods from the category's
+first week; any day of it is enough): ONE line per worker with the weeks added up (Remarks says how many weeks), the PF,
+ESI & TDS details one line per week. An old per-cycle BiWeekly / Monthly period (history, generated before 4 Dec 2026)
+still prints as before when its dates are given.
 """
 
 from __future__ import annotations
@@ -47,7 +54,7 @@ from api.models import Employee, Payroll
 from api.payroll_insights import KIND_PRODUCTION, dec, ddmmyyyy, period_label, production_period, slips_for
 from api.payroll_insights_views import Scope, scope_payrolls
 from api.payroll_statement_views import NO_DEPARTMENT, statement_rows
-from api.production_cycles import CYCLE_LABELS, CYCLES
+from api.production_cycles import CONSOLIDATED, CYCLE_LABELS, CYCLES
 
 from .. import filters as F
 from ..filters import ReportParamError
@@ -195,6 +202,106 @@ def resolve_period(ctx, cycle: str) -> tuple[date | None, date | None]:
     )
 
 
+def _window_of(ctx, cycle: str) -> tuple[date, date] | None:
+    """BiWeekly / Monthly (2026-12-04): the consolidated window to print, or None to print an old per-cycle period instead
+    (its dates were given, or nothing newer exists). No dates: the window holding the latest weekly row stamped with the
+    category, when it is newer than every old per-cycle period. Raises ReportParamError for dates touching two windows."""
+    from api.production_consolidation import windows_for
+    from api.production_period import InvalidPeriodConfig
+    from api.user_settings import settings_for
+
+    try:
+        wins = windows_for(settings_for(ctx.request), cycle)
+    except InvalidPeriodConfig:
+        return None
+    stamped = Payroll.objects.filter(
+        salary_mode=Payroll.SALARY_MODE_SHIFT, pay_cycle="weekly", pay_category=cycle, period_start__isnull=False
+    ).filter(ctx.emp_q("employee__"))
+    old = Payroll.objects.filter(
+        salary_mode=Payroll.SALARY_MODE_SHIFT, pay_cycle=cycle, period_start__isnull=False
+    ).filter(ctx.emp_q("employee__"))
+    d_from, d_to = ctx.date_from, ctx.date_to
+    if d_from is None and d_to is None:
+        latest = stamped.order_by("-period_end").values_list("period_end", flat=True).first()
+        latest_old = old.order_by("-period_end").values_list("period_end", flat=True).first()
+        if latest is None or (latest_old is not None and latest_old >= latest):
+            return None
+        return wins.window_of(latest)
+    d_from, d_to = d_from or d_to, d_to or d_from
+    if old.filter(period_start__lte=d_to, period_end__gte=d_from).exists():
+        return None  # an old per-cycle period of history holds these dates
+    first, last = wins.window_of(d_from), wins.window_of(d_to)
+    if first != last:
+        raise ReportParamError(
+            f"These dates touch two {CYCLE_LABELS[cycle]} windows ({period_label(*first)} and {period_label(*last)}). "
+            "Pick dates inside one window.",
+            "dateFrom",
+        )
+    return first
+
+
+def _window_run(ctx, cycle: str, window: tuple[date, date]) -> ReportResult:
+    """The consolidated window's statement: one line per worker, the weeks added up (production_consolidation)."""
+    from api.production_consolidation import combine_values, statement_payrolls
+
+    label = CYCLE_LABELS[cycle]
+    start, end = window
+    ctx.params["date_from"], ctx.params["date_to"] = start, end
+    emp_ids = set(
+        Employee.objects.filter(ctx.emp_q(), status="active", employment_type="production").values_list("id", flat=True)
+    )
+    payrolls = [p for p in statement_payrolls(ctx.request, cycle, window) if p.employee_id in emp_ids]
+    payment = ctx.params.get("paymentStatus")
+    if payment:
+        payrolls = [p for p in payrolls if p.status == payment]
+    payrolls = payrolls[: ctx.row_limit]
+    info = production_period(start, end, cycle)
+    statement, no_slip, mismatched = statement_rows(payrolls, KIND_PRODUCTION, info) if payrolls else ({}, 0, 0)
+    reps, combined, weekly = combine_values(payrolls, statement) if payrolls else ([], {}, {})
+    values = {p.id: report_values(combined[p.id]) for p in reps}
+    blocks = unit_blocks(reps, values, SUM_KEYS, _GROUP_COLUMNS)
+    ordered = [
+        {**r["values"], "_payrollId": r["payrollId"]}
+        for block in blocks
+        for group in block.groups
+        for r in group["rows"]
+    ]
+    rows = statement_lines(blocks, SUM_KEYS)
+    if ctx.purpose in ("xlsx", "pdf"):
+        ctx._cache[PLAN_KEY] = blocks
+    weeks = sorted({(p.period_start, p.period_end) for p in payrolls})
+    notes = [
+        f"Production Salary Statement From {ddmmyyyy(start)} To {ddmmyyyy(end)} ({label} window): the WEEKLY payroll of "
+        f"the {label} workers added up per worker (payroll is generated and finalized week by week on the Weekly page; "
+        f"the {label} page pays the window). Each line is the sum of the worker's weeks"
+        + (f" ({', '.join(period_label(a, b) for a, b in weeks)})" if weeks else "")
+        + "; Remarks says how many weeks.",
+        "Sub totals, the unit totals and the total line add up the money columns (Gross Earned to NET); the rate "
+        "and the day columns are not added up.",
+        "Only ACTIVE workers in the window's payroll are listed (held workers and workers waiting in New Joiners are "
+        "not); nothing is calculated or saved here.",
+        *column_notes(),
+    ]
+    if not payrolls:
+        notes.append(f"No {label} weekly payroll is in this window yet for this selection.")
+    if no_slip:
+        notes.append(
+            f"{no_slip} weekly payroll(s) have no stored day-by-day breakdown, so their day counts come from the payroll "
+            "record instead."
+        )
+    if mismatched:
+        notes.append(
+            f"For {mismatched} weekly payroll(s) NET is the saved payroll figure, which differs from Gross Earned - Total "
+            "Deduction: the payroll was edited after it was generated."
+        )
+    sections = []
+    if ctx.purpose in ("xlsx", "pdf") and payrolls:
+        # PF, ESI & TDS one line per worker per week (each week's slip holds its own wages and rates)
+        week_order = [{"_payrollId": w["payrollId"]} for v in ordered for w in weekly.get(v["_payrollId"], [])]
+        sections = [statutory_section(payrolls, week_order, slips_for(payrolls), production=True)]
+    return ReportResult(rows=rows, notes=notes, sections=sections)
+
+
 def _parked_count(ctx, cycle: str, start: date, end: date) -> int:
     """Payrolls of the period, in the report's scope, parked in New Joiners (not on the statement until added)."""
     return (
@@ -248,13 +355,24 @@ def build_statement_xlsx(ctx, out) -> bytes:
 def _run(ctx) -> ReportResult:
     cycle = ctx.params.get("cycle") or CYCLES[0]
     label = CYCLE_LABELS[cycle]
+    if cycle in CONSOLIDATED:
+        window = _window_of(ctx, cycle)
+        if window is not None:
+            return _window_run(ctx, cycle, window)
     start, end = resolve_period(ctx, cycle)
     payrolls: list = []
     if start is not None:
         # The filters echo (screen, file header, audit log) is read from these params after the run: it names the
         # period printed, also when the dates were left empty or named only a day of it.
         ctx.params["date_from"], ctx.params["date_to"] = start, end
-        scope = Scope(kind=KIND_PRODUCTION, cycle=cycle, period_start=start, period_end=end)
+        # Weekly (2026-12-04): the workers the Weekly page pays (stamped Weekly); the week also holds the other categories
+        scope = Scope(
+            kind=KIND_PRODUCTION,
+            cycle=cycle,
+            period_start=start,
+            period_end=end,
+            category="weekly" if cycle == "weekly" else None,
+        )
         qs = (
             scope_payrolls(ctx.request, scope)
             .defer("employee__password_hash")

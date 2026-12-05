@@ -48,7 +48,7 @@ export function UnassignedNotice({ unassigned }: { unassigned: number }) {
       </span>
       <span className="min-w-0 flex-1 basis-56">{text}</span>
       <Link href="/hr/employees/productionEmployee" className="font-semibold text-amber-800 underline">
-        Assign them on Production Employees
+        Give them a pay category on Production Employees
       </Link>
     </div>
   );

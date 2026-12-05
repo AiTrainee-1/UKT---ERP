@@ -298,6 +298,7 @@ Priority order: **Department Head messages first** (the current priority), then 
 | `resignation_letter` | `hrms_resignation_letter` | Utility | Document | employee_name, last_working_day |
 | `other` (document) | `hrms_document` | Utility | Document | employee_name, document_category |
 | `attendance_report` | `hrms_attendance_report` | Utility | — | report_title, date, summary (one line: `Absent 4, CL 2, On Leave 1`) |
+| `salary_approval_request` | `hrms_salary_approval_request` | Utility | — | approver_name, request_type, employee_name, employee_code, current_salary, new_salary, change, effective_from, reason, approval_link (the secure single-use `/salary-approval/<token>` page, Promotion & Increment 2026-12-04), valid_until |
 | `otp_login`, `otp_reset`, `otp_activate` | `hrms_otp` (one template for all three) | **Authentication** | — | the code (Meta's fixed text) |
 | `visitor_contact` | *(none)* | — | — | Dropped: the visitor's phone is in `hrms_visitor_at_reception` instead |
 

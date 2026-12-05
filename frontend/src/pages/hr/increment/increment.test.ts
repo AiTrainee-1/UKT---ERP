@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   amountOf,
-  checkIncrement,
   departmentBreakdown,
   dueForIncrement,
   filterDue,
@@ -215,51 +214,6 @@ describe("who is due for an increment", () => {
     expect(filterDue(due, { ...NO_DUE_FILTERS, basis: "increment" }).map((r) => r.employee.id)).toEqual([2]);
     expect(filterDue(due, { ...NO_DUE_FILTERS, query: "last4" }).map((r) => r.employee.id)).toEqual([4]);
     expect(filterDue(due, { ...NO_DUE_FILTERS, department: "Cutting" })).toEqual([]);
-  });
-});
-
-describe("checkIncrement", () => {
-  const base = { percent: "10", effectiveDate: TODAY, currentSalary: 20000, joinDate: "2020-01-01" };
-
-  it("a good form has a projection and nothing to say", () => {
-    const c = checkIncrement(base, TODAY);
-    expect(c.errors).toEqual([]);
-    expect(c.warnings).toEqual([]);
-    expect(c.projection).toEqual({ newSalary: 22000, increase: 2000 });
-  });
-
-  it("explains a missing or bad percentage and gives no projection", () => {
-    expect(checkIncrement({ ...base, percent: "" }, TODAY)).toMatchObject({
-      errors: ["Enter the increment percentage."],
-      projection: null,
-    });
-    expect(checkIncrement({ ...base, percent: "0" }, TODAY).errors).toEqual(["The percentage must be more than 0."]);
-    expect(checkIncrement({ ...base, percent: "900" }, TODAY).projection).toBeNull();
-  });
-
-  it("refuses an employee with no salary, as the server does", () => {
-    const c = checkIncrement({ ...base, currentSalary: 0 }, TODAY);
-    expect(c.errors[0]).toContain("no base salary");
-    expect(c.projection).toBeNull();
-  });
-
-  it("needs a real effective date", () => {
-    expect(checkIncrement({ ...base, effectiveDate: "" }, TODAY).errors).toEqual(["Pick the effective date."]);
-  });
-
-  it("warns, without stopping, about large, recent, back-dated and future increments", () => {
-    expect(checkIncrement({ ...base, percent: "35" }, TODAY).warnings[0]).toContain("large increase");
-    const recent = checkIncrement(base, TODAY, { date: "2026-08-20", percent: 7 });
-    expect(recent.errors).toEqual([]);
-    expect(recent.warnings).toEqual(["Their last increment (7%) was only 1 month ago."]);
-    expect(checkIncrement(base, TODAY, { date: "2026-10-05", percent: 7 }).warnings[0]).toContain("this month");
-    expect(
-      checkIncrement({ ...base, effectiveDate: "2026-01-01" }, TODAY, { date: "2026-03-01", percent: 7 }).warnings,
-    ).toContain("The effective date is earlier than their last increment.");
-    expect(checkIncrement({ ...base, effectiveDate: "2019-01-01" }, TODAY).warnings).toEqual([
-      "The effective date is before their joining date.",
-    ]);
-    expect(checkIncrement({ ...base, effectiveDate: "2026-12-01" }, TODAY).warnings[0]).toContain("in the future");
   });
 });
 

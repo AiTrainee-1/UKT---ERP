@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { AlertTriangle, CalendarRange, Undo2 } from "lucide-react";
+import { AlertTriangle, CalendarRange, Info, Undo2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { PillTabs } from "@/components/ui/pill-tabs";
 import { useListShifts, type PayCycle, type PayrollSettingsItem } from "@/lib/api-client/custom-hooks";
@@ -11,7 +11,13 @@ import { CYCLE_LATE_SECTIONS, LATE_SECTIONS, lateText } from "../LateDetectionTa
 import { numberOr, RANGES } from "../payroll/form";
 import { formatPaise } from "../payroll/preview";
 import { ConfirmChanges, NumberInput, SelectInput, TextLink } from "../payroll/ui";
-import { CYCLE_INFO, CYCLES } from "../production-payroll/cycles";
+import {
+  consolidatedLine,
+  CYCLE_INFO,
+  CYCLES,
+  isConsolidated,
+  type ConsolidatedCycle,
+} from "../production-payroll/cycles";
 import { judgeProductionDay, productionLatePenalty } from "../production-payroll/preview";
 import { cutText, PER_SHIFT, SlabExample, SlabTable } from "../production-payroll/SlabEditor";
 import {
@@ -44,11 +50,16 @@ function at(base: string, minutes: number, seconds = 0): string {
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
+/** Where the Weekly late rules are (the ones every production worker is judged by since 2026-12-04). */
+const WEEKLY_LATE_LINK = "/hr/settings?tab=late_detection#weekly-late-allowance";
+
 /**
  * Settings -> Late Detection -> Production: whether a late day costs a production worker pay, what makes a day late, and
- * each pay cycle's free late days and deduction slabs (one pill per cycle). Separate from the staff pool: it counts per
- * pay period (not per month), has no permission pool and is priced in shifts of each worker's own Salary Per Shift. The
- * form state, the Save bar and the confirm are the tab's; this draws the page.
+ * the free late days and deduction slabs (one pill per cycle). Since 2026-12-04 every production worker's payroll is a
+ * week generated on Weekly, so the WEEKLY late rules judge everyone; the BiWeekly / Monthly pills show their stored values
+ * as "not used", read-only (never sent: nothing of theirs can change, so the tab's save leaves them out). Separate from
+ * the staff pool: it counts per week (not per month), has no permission pool and is priced in shifts of each worker's
+ * own Salary Per Shift. The form state, the Save bar and the confirm are the tab's; this draws the page.
  */
 export function ProductionPage({
   form,
@@ -90,8 +101,9 @@ export function ProductionPage({
   // the shifts of Manage Shifts: the first active production shift with times is the mode example's shift
   const shifts = useListShifts().data;
 
-  const rules = CYCLES.map((c) => ({ cycle: c, ...CYCLE_INFO[c], ...cycleLateRules(settings, c) }));
-  const priced = rules.map((r) => ({ ...r, ...productionLatePenalty(7, r.allowance, r.slabs, PER_SHIFT) }));
+  // the Weekly late rules price every worker's week, whatever their pay category
+  const weeklyRules = cycleLateRules(settings, "weekly");
+  const weeklyPriced = productionLatePenalty(7, weeklyRules.allowance, weeklyRules.slabs, PER_SHIFT);
 
   const real = (shifts ?? []).find((s) => s.shiftType === "production" && s.isActive && s.startTime && s.endTime);
   const shift = real
@@ -114,7 +126,7 @@ export function ProductionPage({
       <SettingsSection
         icon={AlertTriangle}
         title={LATE_SECTIONS.production}
-        purpose="Whether a late day costs a production worker pay, and what makes a day late, on every pay cycle. Off by default. This is not the Staff page: it counts per pay period (not per month), has no permission pool, and is priced in shifts of each worker's own Salary Per Shift."
+        purpose="Whether a late day costs a production worker pay, and what makes a day late, for every production worker. Off by default. This is not the Staff page: it counts per week (not per month) by the Weekly late rules, has no permission pool, and is priced in shifts of each worker's own Salary Per Shift."
         usedBy={CYCLES.map((c) => ({
           label: `Production Payroll - ${CYCLE_INFO[c].label}`,
           to: CYCLE_INFO[c].path,
@@ -128,7 +140,7 @@ export function ProductionPage({
           affects={[
             {
               where: "Production Payroll - every cycle",
-              what: "On: late days in the period beyond the cycle's free allowance are priced by the cycle's slabs and taken off take-home pay (gross stays shifts x rate); the payslip breakdown shows the late summary and each late day's reason.",
+              what: "On: late days in a week beyond the Weekly free allowance are priced by the Weekly slabs and taken off take-home pay (gross stays shifts x rate), for every worker; the payslip breakdown shows the late summary and each late day's reason.",
               to: CYCLE_INFO.weekly.path,
             },
             {
@@ -137,7 +149,7 @@ export function ProductionPage({
               to: CYCLE_INFO.weekly.path,
             },
             {
-              where: "Generate dialog of each cycle",
+              where: "Generate dialog of the Weekly page",
               what: 'summarises the rule ("Enabled - 3 free - 2 slabs").',
               to: CYCLE_INFO.weekly.path,
             },
@@ -152,17 +164,14 @@ export function ProductionPage({
           }
           preview={
             <PreviewCard
-              scenario={`7 late days in one pay period, ${formatPaise(PER_SHIFT * 100)} a shift, with each cycle's saved allowance and slabs.`}
+              scenario={`7 late days in one week, ${formatPaise(PER_SHIFT * 100)} a shift, with the saved Weekly allowance and slabs (every worker's, whatever their pay category).`}
               testId="production-late-switch-preview"
             >
-              {priced.map((r) => (
-                <PreviewLine
-                  key={r.cycle}
-                  label={`Switch on, ${r.label} (${plural(r.allowance, "free day")}, ${plural(r.slabs.length, "slab")})`}
-                  result={`${r.billable} billable - ${cutText(r.shifts, r.penalty)}`}
-                  tone={form.enabled ? "info" : "neutral"}
-                />
-              ))}
+              <PreviewLine
+                label={`Switch on (${plural(weeklyRules.allowance, "free day")}, ${plural(weeklyRules.slabs.length, "slab")})`}
+                result={`${weeklyPriced.billable} billable - ${cutText(weeklyPriced.shifts, weeklyPriced.penalty)}`}
+                tone={form.enabled ? "info" : "neutral"}
+              />
               <PreviewLine
                 label={`Switch off${form.enabled ? "" : " (as set now)"}`}
                 result="lateness ignored - no deduction"
@@ -192,7 +201,7 @@ export function ProductionPage({
               to: CYCLE_INFO.weekly.path,
             },
             {
-              where: "Generate dialog of each cycle",
+              where: "Generate dialog of the Weekly page",
               what: "shows the mode in force.",
               to: CYCLE_INFO.weekly.path,
             },
@@ -271,6 +280,8 @@ export function ProductionPage({
         <p className="text-sm text-slate-500" data-testid="production-late-no-cycle">
           No pay cycle's late rules are open to your role.
         </p>
+      ) : isConsolidated(cycle) ? (
+        <RetiredCycleLateSection key={cycle} cycle={cycle} settings={settings} />
       ) : (
         <CycleLateSection
           key={cycle}
@@ -316,7 +327,58 @@ export function ProductionPage({
   );
 }
 
-/** One pay cycle's free late days and slabs, with where they come from (its own or the shared values). */
+/**
+ * BiWeekly / Monthly (retired 2026-12-04): the engine judges every week by the Weekly late rules, so the values stored for
+ * the cycle are shown read-only as not used, with a link to the Weekly ones. Nothing here can change, so nothing is sent.
+ */
+function RetiredCycleLateSection({ cycle, settings }: { cycle: ConsolidatedCycle; settings: PayrollSettingsItem }) {
+  const info = CYCLE_INFO[cycle];
+  const stored = cycleLateRules(settings, cycle);
+  const storedSlabs = stored.slabs.length
+    ? stored.slabs
+        .map((r) => `from ${plural(r.fromLates, "billable late")}: ${plural(r.deductionShifts, "shift")}`)
+        .join("; ")
+    : "none";
+  const source = stored.own ? "its own values" : "the shared production values";
+
+  return (
+    <SettingsSection
+      icon={CalendarRange}
+      title={CYCLE_LATE_SECTIONS[cycle]}
+      purpose={`Not used since 4 Dec 2026. What a late day costs a ${info.label} worker is decided by the Weekly late rules, week by week.`}
+      usedBy={[{ label: "Weekly late rules", to: WEEKLY_LATE_LINK }]}
+      testId={`${cycle}-late-section`}
+    >
+      <p
+        className="my-2 flex items-start gap-2 rounded-xl border border-blue-100 bg-blue-50/70 px-3 py-2 text-[12px] leading-snug text-blue-900"
+        data-testid={`${cycle}-late-retired`}
+      >
+        <Info size={14} className="mt-0.5 shrink-0 text-blue-500" />
+        <span>
+          {consolidatedLine(cycle)} <TextLink to={WEEKLY_LATE_LINK}>Open the Weekly late rules</TextLink>
+        </span>
+      </p>
+
+      <SettingBlock {...block(`${cycle}-late-allowance`)}>
+        <p className="text-[13px] text-slate-700" data-testid={`${cycle}-late-stored-allowance`}>
+          Stored, not used: <b className="tabular-nums">{plural(stored.allowance, "free late day")}</b> a period (
+          {source}).
+        </p>
+      </SettingBlock>
+
+      <SettingBlock {...block(`${cycle}-late-slabs`)}>
+        <p className="text-[13px] text-slate-700" data-testid={`${cycle}-late-stored-slabs`}>
+          Stored, not used: <span className="tabular-nums">{storedSlabs}</span>.
+        </p>
+        <p className="text-[11px] text-gray-500">
+          Payslips generated before 4 Dec 2026 keep the late deduction they were given.
+        </p>
+      </SettingBlock>
+    </SettingsSection>
+  );
+}
+
+/** The Weekly free late days and slabs (every production worker's), with where they come from (its own or shared). */
 function CycleLateSection({
   cycle,
   form,
@@ -363,9 +425,11 @@ function CycleLateSection({
     <SettingsSection
       icon={CalendarRange}
       title={CYCLE_LATE_SECTIONS[cycle]}
-      purpose={`What a late day costs a worker on the ${info.label} cycle, per ${info.days}-day period, priced in shifts of their own Salary Per Shift. The on/off switch and what counts as late are the same for every cycle (above). The pay period itself is set on Production Payroll.`}
+      purpose={`What a late day costs a production worker, per ${info.days}-day week, priced in shifts of their own Salary Per Shift, whatever their pay category: BiWeekly and Monthly workers are paid the same weeks, judged by these rules. The on/off switch and what counts as late are above. The week itself is set on Production Payroll.`}
       usedBy={[
         { label: `Production Payroll - ${info.label}`, to: info.path },
+        { label: "Production Payroll - BiWeekly", to: CYCLE_INFO.biweekly.path },
+        { label: "Production Payroll - Monthly", to: CYCLE_INFO.monthly.path },
         { label: `${info.label} pay period`, to: `/hr/settings?tab=production_payroll#${cycle}-week-start` },
       ]}
       testId={`${cycle}-late-section`}
@@ -386,7 +450,7 @@ function CycleLateSection({
           <p className="text-[11px] opacity-80">
             {own
               ? `The production-wide values saved before the cycles existed (${sharedWords}) are not used for ${info.label}.`
-              : `Edit the free late days or the slabs below and save to give ${info.label} rules of its own; the other cycles keep theirs.`}
+              : `Edit the free late days or the slabs below and save to give ${info.label} rules of its own.`}
           </p>
         </div>
         {own && (
@@ -414,8 +478,8 @@ function CycleLateSection({
         ]}
         note={
           <>
-            Per {info.days}-day period, not per month: a {info.label} worker gets {plural(allowance, "free late day")}{" "}
-            {info.every}.
+            Per {info.days}-day week, not per month: every production worker gets {plural(allowance, "free late day")} a
+            week, BiWeekly and Monthly workers included.
             {branchLogin &&
               " You are signed in to a branch: what you save here applies to your branch's employees only."}
           </>
@@ -476,7 +540,7 @@ function CycleLateSection({
           7 late days with the values above: {price(7).billable} billable, {cutText(price(7).shifts, price(7).penalty)}.
         </p>
         <p className="text-[11px] text-gray-500">
-          The pay period of this cycle (week start, first period start) is on{" "}
+          The week (week start, first period start) is on{" "}
           <TextLink to={`/hr/settings?tab=production_payroll#${cycle}-week-start`}>Production Payroll</TextLink>.
         </p>
       </SettingBlock>

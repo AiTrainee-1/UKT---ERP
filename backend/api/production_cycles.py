@@ -28,6 +28,16 @@ CYCLES: tuple[str, ...] = (WEEKLY, BIWEEKLY, MONTHLY)
 CYCLE_CHOICES = [(WEEKLY, "Weekly"), (BIWEEKLY, "BiWeekly"), (MONTHLY, "Monthly")]
 CYCLE_LABELS: dict[str, str] = dict(CYCLE_CHOICES)
 
+# Weekly source of truth (owner 2026-12-04, production_consolidation.py): payroll is GENERATED only on the Weekly grid, for
+# every production worker; the worker's cycle is their PAY CATEGORY (when, and on which page, they are paid). BiWeekly and
+# Monthly consolidate 2 / 4 weekly payrolls. A weekly row is stamped with the category (Payroll.pay_category); a worker
+# with none is stamped UNASSIGNED: worked out, never paid or exported until assigned.
+GENERATED_CYCLE = WEEKLY
+CONSOLIDATED: tuple[str, ...] = (BIWEEKLY, MONTHLY)
+UNASSIGNED = "unassigned"
+CATEGORIES: tuple[str, ...] = (*CYCLES, UNASSIGNED)
+CATEGORY_LABELS: dict[str, str] = {**CYCLE_LABELS, UNASSIGNED: "No pay category"}
+
 # One pay period, in whole weeks. "Monthly" is four weeks, not a calendar month.
 CYCLE_WEEKS: dict[str, int] = {WEEKLY: 1, BIWEEKLY: 2, MONTHLY: 4}
 CYCLE_DAYS: dict[str, int] = {cycle: weeks * 7 for cycle, weeks in CYCLE_WEEKS.items()}
@@ -51,10 +61,11 @@ DEFAULT_WEEK_START = WEEK_START_MONDAY
 LEGACY_WEEK_STARTS: dict[str, str] = {"mon_sat": "monday", "sun_sat": "sunday"}
 
 # The keys one cycle may carry in PayrollSettings.prod_cycles.
-CYCLE_SETTING_KEYS: tuple[str, ...] = ("weekStart", "anchorDate", "lateFreeAllowance", "lateSlabs")
+CYCLE_SETTING_KEYS: tuple[str, ...] = ("weekStart", "anchorDate", "lateFreeAllowance", "lateSlabs", "firstWeek")
 # The period rule (the SCHEDULE, production_schedule.py) of a cycle: one company-wide answer since 2026-12-03, never a
-# branch's private value (user_settings._SettingsOverlay). "history" is written by the server only.
-SCHEDULE_KEYS: tuple[str, ...] = ("weekStart", "anchorDate", "history")
+# branch's private value (user_settings._SettingsOverlay). "history" is written by the server only. "firstWeek" (2026-12-04,
+# BiWeekly / Monthly only): the weekly period their consolidated windows are counted from (production_consolidation.py).
+SCHEDULE_KEYS: tuple[str, ...] = ("weekStart", "anchorDate", "history", "firstWeek")
 LATE_KEYS: tuple[str, ...] = ("lateFreeAllowance", "lateSlabs")
 LATE_ALLOWANCE_MAX = 366
 LATE_SLAB_MAX_SHIFTS = 31
@@ -67,6 +78,11 @@ def normalize_cycle(value) -> str | None:
     """'Weekly', ' bi-weekly ', 'BIWEEKLY' -> the stored key; None when it is not one of the three."""
     text = str(value or "").strip().lower().replace("-", "").replace("_", "").replace(" ", "")
     return text if text in CYCLES else None
+
+
+def category_of(emp) -> str:
+    """A production worker's pay category now: their cycle, or UNASSIGNED."""
+    return normalize_cycle(getattr(emp, "production_pay_cycle", None)) or UNASSIGNED
 
 
 def normalize_week_start(value) -> str | None:
@@ -153,6 +169,7 @@ def prod_cycles_response(ps) -> dict:
     """PayrollSettings.prod_cycles as the settings API returns it: every cycle, every key, shared values filled in, plus
     the read-only schedule history (production_schedule.py: the period rule in force from each date; empty when the rule
     was never changed after a period was finalized) and its one-line summary."""
+    from .production_consolidation import first_week_json
     from .production_schedule import history_json, history_line
 
     out = {}
@@ -167,6 +184,10 @@ def prod_cycles_response(ps) -> dict:
             "history": history_json(ps, cycle),
             "historyText": history_line(ps, cycle),
         }
+        if cycle in CONSOLIDATED:
+            # (2026-12-04) the weekly period the cycle's consolidated windows are counted from: firstWeek (saved or derived
+            # from the old first period start), firstWeekSaved, firstWeekProblem
+            out[cycle].update(first_week_json(ps, cycle))
     return out
 
 
@@ -244,6 +265,25 @@ def merge_prod_cycles(stored, patch) -> tuple[dict | None, str | None]:
                 if not 2000 <= parsed.year <= 2100:
                     return None, f"{label} first period start must be a date between the years 2000 and 2100."
                 entry["anchorDate"] = parsed.isoformat()
+        if "firstWeek" in changes:
+            # (2026-12-04) BiWeekly / Monthly only: the weekly period their windows are counted from. Whether it is a weekly
+            # period start and not inside a finalized window is checked against the database by the settings view
+            # (production_consolidation.first_week_problem).
+            if cycle not in CONSOLIDATED:
+                return (
+                    None,
+                    f"{label} has no first week: only BiWeekly and Monthly are consolidated from weekly payrolls.",
+                )
+            value = changes["firstWeek"]
+            if value in (None, ""):
+                entry.pop("firstWeek", None)  # back to the one derived from the old first period start
+            else:
+                parsed = _parse_date(value) if isinstance(value, str) and len(value) == 10 else None
+                if parsed is None:
+                    return None, f"{label} first week must be a real date (YYYY-MM-DD)."
+                if not 2000 <= parsed.year <= 2100:
+                    return None, f"{label} first week must be a date between the years 2000 and 2100."
+                entry["firstWeek"] = parsed.isoformat()
         if "lateFreeAllowance" in changes:
             value = changes["lateFreeAllowance"]
             if value is None:

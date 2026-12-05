@@ -645,18 +645,10 @@ export type PayrollSettingsItem = {
   // Compensation (CTC breakdown -does not affect payroll generation)
   basicPercent: number;
   hraPercent: number;
-  // Statutory Bonus (Payment of Bonus Act)
-  bonusPercent: number;
-  bonusWageCeiling: number;
-  bonusEligibilityCeiling: number;
-  // The financial year start month is ONE company-wide value that staff and production bonus share.
+  // The company financial year start month (payroll reports, MD portal). The statutory bonus (staff and production,
+  // each with its own rules and financial year) is no longer part of this document since 2026-12-04: it lives at
+  // /api/bonus-settings/<staff|production> (pages/hr/bonus/api.ts).
   bonusFyStartMonth: number;
-  // Statutory Bonus of PRODUCTION employees (Settings -> Production Payroll -> Pay & Bonus): the same three values,
-  // kept apart from the staff ones above. Absent on a backend that predates the split (the Settings page then shows
-  // them read-only).
-  prodBonusPercent?: number;
-  prodBonusWageCeiling?: number;
-  prodBonusEligibilityCeiling?: number;
   // OT / Compensation (Compensation page's OT detection + announce)
   otDetectionEnabled?: boolean;
   otThresholdMinutes?: number;

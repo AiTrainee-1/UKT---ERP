@@ -11,6 +11,7 @@ import {
   FileSignature,
   FileText,
   Fingerprint,
+  Gift,
   HandCoins,
   Headset,
   Hourglass,
@@ -171,12 +172,8 @@ export const SETTINGS_TABS: SettingsTabDef[] = [
     group: "pay",
     icon: IndianRupee,
     purpose:
-      "What staff payslips add and when: the salary pay day and the financial year (both company-wide, for staff and production alike), staff statutory bonus and the switch for overtime pay. Production has its own tab, Production Payroll; PF and ESI have theirs.",
-    usedBy: [
-      { label: "Staff Payroll", to: "/hr/payroll" },
-      { label: "Bonus", to: "/hr/bonus" },
-      { label: "MD portal" },
-    ],
+      "What staff payslips add and when: the salary pay day and the financial year (both company-wide, for staff and production alike), and the switch for overtime pay. Production has its own tab, Production Payroll; PF and ESI have theirs; the statutory bonus has the Bonus tab.",
+    usedBy: [{ label: "Staff Payroll", to: "/hr/payroll" }, { label: "MD portal" }],
   },
   {
     id: "production_payroll",
@@ -184,10 +181,9 @@ export const SETTINGS_TABS: SettingsTabDef[] = [
     group: "pay",
     icon: Factory,
     purpose:
-      "How often production workers are paid (the pay period of each cycle), the rate suggested for new production employees and production statutory bonus. What late arrivals cost them is on Late Detection, Production page; shifts earned come from the Production Shifts tab; PF and ESI from the PF & ESI tab.",
+      "How often production workers are paid (the pay period of each cycle) and the rate suggested for new production employees. What late arrivals cost them is on Late Detection, Production page; shifts earned come from the Production Shifts tab; PF and ESI from the PF & ESI tab; the statutory bonus has the Bonus tab.",
     usedBy: [
       { label: "Production Payroll", to: "/hr/production-payroll" },
-      { label: "Bonus", to: "/hr/bonus" },
       { label: "Add Employee", to: "/hr/employees/new" },
       { label: "Manage Shifts", to: "/hr/shifts" },
     ],
@@ -205,6 +201,20 @@ export const SETTINGS_TABS: SettingsTabDef[] = [
       { label: "Employees - Co Emp", to: "/hr/employees" },
       { label: "Compensation", to: "/hr/compensation/ctc-breakdown" },
       { label: "Report Center", to: "/hr/reports" },
+    ],
+  },
+  {
+    id: "bonus",
+    label: "Bonus",
+    group: "pay",
+    icon: Gift,
+    purpose:
+      "The statutory bonus (Payment of Bonus Act, 1965) of staff and of production workers, kept apart: each has its own rate and allowed band, wage ceiling, eligibility limit, minimum days, wage base, leavers, financial year and rounding. Changing one never changes the other.",
+    usedBy: [
+      { label: "Bonus management", to: "/hr/bonus" },
+      { label: "Staff bonus", to: "/hr/bonus/staff" },
+      { label: "Production bonus", to: "/hr/bonus/production" },
+      { label: "Full and final settlement" },
     ],
   },
   {
@@ -305,6 +315,7 @@ const loaders: Record<string, () => Promise<{ default: SettingsTabComponent }>> 
   devices: () => import("./DevicesTab"),
   payroll: () => import("./PayrollTab"),
   production_payroll: () => import("./ProductionPayrollTab"),
+  bonus: () => import("./BonusTab"),
   pf_esi: () => import("./PfEsiTab"),
   "salary-slip": () => import("./SalarySlipTab"),
   settlement: () => import("./SettlementTab"),

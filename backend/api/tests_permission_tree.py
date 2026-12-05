@@ -28,7 +28,7 @@ from django.urls import get_resolver
 from django.urls.resolvers import URLPattern, URLResolver
 
 from . import approval_workflow as approval
-from . import hr_access, permission_tree
+from . import hr_access, permission_registry, permission_tree
 from . import tests_permission_snapshot as old
 from .jwt_utils import sign_token
 from .models import (
@@ -128,6 +128,11 @@ API_ALLOWLIST: tuple[tuple[str, str], ...] = (
         "the public Forms link (2026-12-01): no login, the employee code + date of birth check and its session are "
         "the key",
     ),
+    (
+        r"salary-approval/[^/]+(/decide)?",
+        "the salary approval link (Promotion & Increment, 2026-12-04): no login, the e-mailed / WhatsApp single-use "
+        "expiring token is the key (only its hash is stored)",
+    ),
 )
 
 
@@ -181,6 +186,13 @@ NEW_SINCE_SNAPSHOT: tuple[tuple[str, str], ...] = (
     (r"contract-workforce(/.*)?", "employees"),
     # Forms - employee data collection & verification (api/forms_module/), 2026-12-01: follows Reports until a role sets it
     (r"forms(/.*)?", "reports"),
+    # Settings -> Bonus (Staff / Production bonus settings), 2026-12-04: each follows the Settings sub-tab its values were on
+    # (Staff Payroll -> Bonus, Production Payroll -> Pay & Bonus) until a role sets it
+    (r"bonus-settings/staff", "settings.payroll"),
+    (r"bonus-settings/production", "settings.production_payroll"),
+    # User Management -> Approval Workflow Control -> Factory Manager (Promotion & Increment), 2026-12-04: follows the
+    # Approval Workflow Control tab until a role sets it
+    (r"salary-approval-settings", "user_management.approval_workflow"),
 )
 
 
@@ -427,6 +439,21 @@ class Completeness(SimpleTestCase):
             "contract-workforce/contractors/7": "employees.contract.contractors",
             "contract-workforce/presence": "employees.contract.presence",
             "contract-workforce/export": "employees.contract.presence",
+            # Bonus Management (2026-12-04): one page per category, its own Generate / Export, and its own settings
+            "bonus/summary": "bonus",
+            "bonus/staff": "bonus.staff",
+            "bonus/staff/calculate": "bonus.staff",
+            "bonus/staff/7": "bonus.staff",
+            "bonus/staff/7/history": "bonus.staff",
+            "bonus/staff/generate": "bonus.staff.generate",
+            "bonus/staff/export": "bonus.staff.export",
+            "bonus/production/calculate": "bonus.production",
+            "bonus/production/generate": "bonus.production.generate",
+            "bonus/production/export": "bonus.production.export",
+            "bonus/generate": "bonus.generate",
+            "bonus/7": "bonus",
+            "bonus-settings/staff": "settings.bonus.staff",
+            "bonus-settings/production": "settings.bonus.production",
         }
         for path, key in cases.items():
             self.assertEqual(resolve_module(path), key, path)
@@ -611,6 +638,19 @@ class PureRules(SimpleTestCase):
         self.assertEqual(legacy_module("biometric_connectors.device_control.push"), "attendance")
         self.assertEqual(legacy_module("payroll.issues"), "payroll.issues")
 
+    def test_the_analytics_pages_follow_analytics_then_attendance(self):
+        # Staff / Production Analytics are pages of their own since 2026-12-04 (their own addresses, the same API, which
+        # checks the page's key in the view): a role that never set them keeps exactly the access it had
+        for key in ("analytics.staff", "analytics.production"):
+            self.assertIn(key, permission_registry.VIEW_CHECKED_KEYS)
+            self.assertEqual(resolve_permission({"attendance": "view"}, key), "view")
+            self.assertEqual(resolve_permission({"attendance": "edit", "analytics": "hidden"}, key), "hidden")
+            self.assertEqual(resolve_permission({"analytics": "hidden", key: "view"}, key), "view")
+        self.assertEqual(resolve_module("hr-analytics/months"), "analytics")
+        routes = {n["key"]: n.get("routes") for n, _d, _p in permission_tree.iter_display()}
+        self.assertEqual(routes["analytics.staff"], ["/hr/analytics/staff"])
+        self.assertEqual(routes["analytics.production"], ["/hr/analytics/production"])
+
     def test_an_account_change_on_a_section_takes_every_part_with_it(self):
         acct = account(
             {"payroll": "edit", "payroll.issues": "view", "payroll.details": "edit"},
@@ -728,9 +768,13 @@ class Enforcement(TestCase):
 
     def test_a_settings_sub_tab_can_be_view_only(self):
         user = self.login({"settings": "edit", "settings.payroll.bonus": "view"})
-        r = self.call(user, "put", "/api/payroll-settings", {"bonusPercent": 9})
+        r = self.call(user, "put", "/api/payroll-settings", {"bonusFyStartMonth": 5})
         self.assertEqual(r.status_code, 403)
         self.assertEqual(self.call(user, "put", "/api/payroll-settings", {"basicPercent": 50}).status_code, 200)
+        # Settings -> Bonus -> Staff bonus settings follows the old Staff Payroll -> Bonus sub-tab (2026-12-04)
+        self.assertEqual(self.call(user, "get", "/api/bonus-settings/staff").status_code, 200)
+        self.assertEqual(self.call(user, "put", "/api/bonus-settings/staff", {"percent": 9}).status_code, 403)
+        self.assertEqual(self.call(user, "put", "/api/bonus-settings/production", {"percent": 9}).status_code, 200)
 
     def test_a_report_group_can_be_hidden(self):
         user = self.login(

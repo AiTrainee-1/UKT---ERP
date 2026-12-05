@@ -34,6 +34,7 @@ from .branch_scope import get_branch_scope, scope_to_branch
 from .employee_views import _create_employee_from_data
 from .models import Employee
 from .org_lookup import ImportContext, clean_name, is_blank_name
+from .salary_revision import lock as salary_lock
 from .serializers import parse_decimal
 from .view_common import _error
 from datetime import date, datetime
@@ -657,6 +658,11 @@ _UPDATE_TEXT_FIELDS = {
 }
 
 
+def _locked_message(header: str) -> str:
+    """The row error for a sheet that changes a salary already set (salary_revision/lock.py)."""
+    return f"{header} cannot be changed by Bulk Upload for an existing employee. {salary_lock.MESSAGE}"
+
+
 def _apply_row_updates(
     emp, row: dict, request: Request, ctx: ImportContext | None = None, touched: set | None = None, category=None
 ) -> tuple[list[str], list[str], str | None]:
@@ -704,6 +710,8 @@ def _apply_row_updates(
         return [], [], f"Status must be Active or Inactive, got '{cell(STATUS_HEADER)}'"
     if category and emp_type and emp_type != (emp.employment_type or ""):
         return [], [], "Employment Type cannot be changed here"  # the section decides the kind
+    if salary_type and emp.salary_type and salary_type != emp.salary_type.strip().lower():
+        return [], [], salary_lock.TYPE_MESSAGE  # fixed at creation (owner 2026-12-04, salary_revision/lock.py)
 
     for header, attr in _UPDATE_TEXT_FIELDS.items():
         value = cell(header)
@@ -725,11 +733,15 @@ def _apply_row_updates(
             if parsed and parsed != str(getattr(emp, attr) or ""):
                 put(attr, parsed, header)
 
+    # The salary is locked once set (owner 2026-12-04, salary_revision/lock.py): a sheet may fill an EMPTY salary, but a
+    # different amount for an employee who already has one fails the row - only Promotion & Increment changes it.
     for header, attr in [("Salary Amount", "salary_amount"), ("Salary Per Shift", "salary_per_shift")]:
         if cell(header):
             parsed = parse_decimal(row.get(header))
             current = getattr(emp, attr)
             if parsed is not None and (current is None or Decimal(str(current)) != Decimal(str(parsed))):
+                if salary_lock.amount_changes(current, parsed):
+                    return [], [], _locked_message(header)
                 put(attr, parsed, header)
 
     # The 50% + 50% salary split follows the salary. Cells typed in the sheet win (and must be a valid split); a new
@@ -743,6 +755,12 @@ def _apply_row_updates(
         typed, _typed_error = salary_split.parse_breakup(submitted_split)
         if typed is not None and typed == stored_split:
             submitted_split = None
+    if submitted_split is not None and not salary_changed and emp.salary_amount and emp.salary_amount > 0:
+        # a split for a salary that is already set: only the split shown today may come back (locked, see above)
+        typed, _typed_error = salary_split.parse_breakup(submitted_split)
+        shown, _recorded = salary_split.effective_split(emp)
+        if typed is not None and typed != shown:
+            return [], [], _locked_message("Salary Split")
     if submitted_split is not None or salary_changed:
         parts, split_error = salary_split.resolve(
             emp.salary_amount, submitted_split, stored_split, total_changed=salary_changed

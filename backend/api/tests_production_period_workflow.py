@@ -103,10 +103,29 @@ class WorkflowTestCase(CycleDbTestCase):
         return self.client.patch(url, body, content_type="application/json", **(headers or self.admin))
 
     def gen(self, emp, cycle, period, regenerate=False, expect=201, replace=False):
+        if cycle in ("biweekly", "monthly"):
+            return self.old_gen(emp, cycle, period, regenerate=regenerate, replace=replace)
         body = period_body(cycle, period, employeeIds=[emp.id], regenerate=regenerate, replaceDrafts=replace)
         r = self.post(GEN, body)
         self.assertEqual(r.status_code, expect, r.content)
         return r.json()
+
+    def old_gen(self, emp, cycle, period, regenerate=False, replace=False):
+        """(2026-12-04) BiWeekly / Monthly are never generated any more (production_consolidation.py: their Generate
+        answers 409). Tests that need a worker's OLD per-cycle rows (history, the switch-over) build them with the very core
+        the old Generate used (run_cycle_period) and get its counts back."""
+        from .production_payroll_views import run_cycle_period
+
+        out = run_cycle_period(cycle, period[0], period[1], [emp], regenerate=regenerate, replace=replace)
+        return {
+            "generated": len(out["generated"]),
+            "alreadyGenerated": len(out["already"]),
+            "skipped": len(out["skipped"]),
+            "skippedDetails": out["skipped"],
+            "partialDetails": out["partial"],
+            "replacedDetails": out["replaced"],
+            "replaced": sum(len(r["drafts"]) for r in out["replaced"]),
+        }
 
     def move(self, emp, cycle, reason="Moved by the test"):
         r = self.post(ASSIGN, {"employeeIds": [emp.id], "cycle": cycle, "confirm": True, "reason": reason})
@@ -118,10 +137,7 @@ class WorkflowTestCase(CycleDbTestCase):
         return self.post(CONFIRM, period_body(cycle, period), headers)
 
     def finalize(self, cycle, period, headers=None, confirm=True):
-        """Payroll Done. Since 2026-12-03 it needs Confirm first: the helper confirms the period (as the admin) unless it is
-        already confirmed or finalized, or `confirm` is False."""
-        if confirm and not wf.is_frozen(cycle, *period):
-            self.confirm(cycle, period)
+        """Payroll Done (no Confirm step since 2026-12-04; `confirm` is kept for old calls and ignored)."""
         return self.post(FINALIZE, period_body(cycle, period), headers)
 
     # ── the rule this whole module is about ──
@@ -153,6 +169,12 @@ class WorkflowTestCase(CycleDbTestCase):
 
 
 class NeverPaidTwiceTests(WorkflowTestCase):
+    """Rewritten 2026-12-04 (weekly source of truth, production_consolidation.py). Until then these scenarios generated
+    every cycle's own periods; now only weeks are generated, for every worker, each row stamped with the category. The
+    worker starts with history on the FIRST cycle (old per-cycle BiWeekly / Monthly rows, as generated before the change,
+    or Weekly rows), changes category, and every week is generated (and generated again) with each move: no day is ever
+    paid twice and none is lost (an old per-cycle draft is replaced by the weeks and its days caught up)."""
+
     def setUp(self):
         super().setUp()
         self.n = 0
@@ -164,59 +186,66 @@ class NeverPaidTwiceTests(WorkflowTestCase):
         return emp
 
     def generate_all(self, emp, cycle, regenerate=False, before: date | None = None, replace=False):
-        """Generate (or generate again) every ended period of `cycle` for the worker, oldest first. A period whose days
-        are all paid by a FINAL payroll is refused for the worker (it lands in skipped), and so is one sharing days with
-        a draft of another period unless `replace`: that is the rule working."""
+        """Generate (or generate again) every ended period of `cycle` for the worker, oldest first (BiWeekly / Monthly:
+        their OLD per-cycle rows, history). A period whose days are all paid by a FINAL payroll is refused for the worker
+        (it lands in skipped): that is the rule working."""
         for period in ended_periods(cycle):
             if before is not None and period[1] > before:
                 break
             self.gen(emp, cycle, period, regenerate=regenerate, replace=replace)
 
-    def scenario(self, first, second, via_unassigned=False, replace=False, finalize_first=False):
+    def weeks(self, emp, regenerate=False):
+        self.generate_all(emp, "weekly", regenerate=regenerate)
+
+    def scenario(self, first, second, via_unassigned=False, finalize_first=False):
         emp = self.last_emp = self.worker(first)
-        # the first cycle pays its first period(s)
+        # the history: the first cycle's periods up to 1 Feb (old per-cycle rows for BiWeekly / Monthly)
         self.generate_all(emp, first, before=D(2026, 2, 1))
         if finalize_first:
             Payroll.objects.filter(employee=emp).update(payment_status=Payroll.PAYMENT_PAID)
         if via_unassigned:
             self.move(emp, None)
+            self.weeks(emp)
+            self.assert_never_paid_twice(emp)
         self.move(emp, second)
-        self.generate_all(emp, second, replace=replace)
-        self.generate_all(emp, second, regenerate=True, replace=replace)
-        self.assert_never_paid_twice(emp, no_gap=not replace)
-        # and back again: every period of the first cycle generated / generated again, then the second's again
+        self.weeks(emp, regenerate=True)
+        self.weeks(emp, regenerate=True)
+        self.assert_never_paid_twice(emp)
+        # and back again
         self.move(emp, first)
-        self.generate_all(emp, first, regenerate=True, replace=replace)
-        self.assert_never_paid_twice(emp, no_gap=not replace)
+        self.weeks(emp, regenerate=True)
+        self.assert_never_paid_twice(emp)
         self.move(emp, second)
-        self.generate_all(emp, second, regenerate=True, replace=replace)
-        return self.assert_never_paid_twice(emp)
+        self.weeks(emp, regenerate=True)
+        seen = self.assert_never_paid_twice(emp)
+        # every week row is a WEEKLY-grid row stamped with the category of its last generation
+        weekly = Payroll.objects.filter(employee=emp, pay_cycle="weekly", period_start__gte=D(2026, 2, 2))
+        self.assertTrue(weekly.exists())
+        self.assertEqual(set(weekly.values_list("pay_category", flat=True)), {second})
+        return seen
 
-    def test_every_direction_between_two_cycles(self):
+    def test_every_direction_between_two_categories(self):
         for first in ("weekly", "biweekly", "monthly"):
             for second in ("weekly", "biweekly", "monthly"):
                 if first == second:
                     continue
                 with self.subTest(first=first, second=second):
                     seen = self.scenario(first, second)
-                    self.assertEqual(min(seen), FIRST_DAY)
+                    self.assertEqual((min(seen), max(seen)), (FIRST_DAY, D(2026, 3, 8)))
 
-    def test_every_direction_replacing_drafts_and_never_a_final_payroll(self):
-        # owner 2026-11-16: drafts (only Generated) are replaced by the period generated over them; a FINAL payroll (paid)
-        # never is, and its days stay excluded. Both, in every direction.
+    def test_every_direction_and_a_final_history_is_never_replaced(self):
         for first in ("weekly", "biweekly", "monthly"):
             for second in ("weekly", "biweekly", "monthly"):
                 if first == second:
                     continue
-                for finalize_first in (False, True):
-                    with self.subTest(first=first, second=second, final=finalize_first):
-                        seen = self.scenario(first, second, replace=True, finalize_first=finalize_first)
-                        self.assertEqual(min(seen), FIRST_DAY)
-                        emp = self.last_emp
-                        firsts = Payroll.objects.filter(employee=emp, pay_cycle=first, period_end__lte=D(2026, 2, 1))
-                        if finalize_first:
-                            self.assertTrue(firsts.exists())  # the paid payroll is never replaced
-                            self.assertTrue(all(p.payment_status == "paid" for p in firsts))
+                with self.subTest(first=first, second=second):
+                    seen = self.scenario(first, second, finalize_first=True)
+                    self.assertEqual(min(seen), FIRST_DAY)
+                    firsts = Payroll.objects.filter(
+                        employee=self.last_emp, pay_cycle=first, period_end__lte=D(2026, 2, 1)
+                    )
+                    self.assertTrue(firsts.exists())  # the paid payroll is never replaced
+                    self.assertTrue(all(p.payment_status == "paid" for p in firsts))
 
     def test_every_direction_through_unassigned(self):
         for first in ("weekly", "biweekly", "monthly"):
@@ -226,59 +255,61 @@ class NeverPaidTwiceTests(WorkflowTestCase):
                 with self.subTest(first=first, second=second):
                     self.scenario(first, second, via_unassigned=True)
 
-    def test_off_a_cycle_and_back_to_the_same_one_never_pays_twice(self):
+    def test_off_a_category_and_back_never_pays_twice_and_loses_no_day(self):
+        # a worker with no category is generated too (stamped unassigned), so no day is left out while unassigned
         for cycle in ("weekly", "biweekly", "monthly"):
             with self.subTest(cycle=cycle):
                 emp = self.worker(cycle)
-                self.generate_all(emp, cycle, before=D(2026, 2, 1))
+                self.weeks(emp)
                 self.move(emp, None)
+                self.weeks(emp, regenerate=True)
+                self.assertEqual(
+                    set(Payroll.objects.filter(employee=emp).values_list("pay_category", flat=True)), {"unassigned"}
+                )
                 self.move(emp, cycle)
-                self.generate_all(emp, cycle)
-                self.generate_all(emp, cycle, regenerate=True)
-                # back on the SAME cycle no catch-up is added (days while unassigned are not paid automatically)
-                self.assert_never_paid_twice(emp, no_gap=False)
+                self.weeks(emp, regenerate=True)
+                seen = self.assert_never_paid_twice(emp)
+                self.assertEqual((min(seen), max(seen)), (FIRST_DAY, D(2026, 3, 8)))
 
-    def test_a_period_finalized_without_the_worker_is_caught_up_in_the_next_one(self):
-        other = self.worker("biweekly")
-        emp = self.worker("weekly")
-        self.gen(emp, "weekly", (D(2026, 1, 5), D(2026, 1, 11)))
-        # BiWeekly 5-18 Jan is generated for the others and finalized before the worker moves there
-        self.gen(other, "biweekly", (D(2026, 1, 5), D(2026, 1, 18)))
-        self.assertEqual(self.finalize("biweekly", (D(2026, 1, 5), D(2026, 1, 18))).status_code, 201)
-        self.move(emp, "biweekly")
-        refused = self.gen(emp, "biweekly", (D(2026, 1, 5), D(2026, 1, 18)), expect=409)
+    def test_a_week_finalized_without_the_worker_is_never_paid_twice_later(self):
+        # (2026-12-04) a worker missing from a finalized week is not caught up by the next week (same grid): that week is
+        # theirs to be paid through Missed Payroll; an old per-cycle row before it is caught up (SwitchOverTests)
+        other = self.worker("weekly")
+        emp = self.worker("biweekly")
+        self.gen(other, "weekly", (D(2026, 1, 5), D(2026, 1, 11)))
+        self.assertEqual(self.finalize("weekly", (D(2026, 1, 5), D(2026, 1, 11))).status_code, 201)
+        refused = self.gen(emp, "weekly", (D(2026, 1, 5), D(2026, 1, 11)), expect=409)
         self.assertIn("finalized", refused["error"])
-        body = self.gen(emp, "biweekly", (D(2026, 1, 19), D(2026, 2, 1)))
+        body = self.gen(emp, "weekly", (D(2026, 1, 12), D(2026, 1, 18)))
         self.assertEqual(body["generated"], 1)
-        row = Payroll.objects.get(employee=emp, period_start=D(2026, 1, 19))
-        self.assertEqual(parse_ranges(row.paid_ranges), [(D(2026, 1, 12), D(2026, 2, 1))])  # 12-18 Jan caught up
-        self.assertEqual(row.gross_salary, RATE * 21)
+        row = Payroll.objects.get(employee=emp, period_start=D(2026, 1, 12))
+        self.assertIsNone(row.paid_ranges)
+        self.assertEqual((row.gross_salary, row.pay_category), (RATE * 7, "biweekly"))
         self.assert_never_paid_twice(emp)
 
-    def test_a_draft_of_the_old_cycle_is_refused_without_the_flag_and_replaced_with_it_a_final_one_never(self):
+    def test_an_old_per_cycle_draft_is_replaced_by_the_week_and_a_final_payroll_never(self):
         emp = self.worker("monthly")
-        self.gen(emp, "monthly", (D(2026, 1, 5), D(2026, 2, 1)))  # a draft (only Generated)
-        self.move(emp, "weekly")
+        self.gen(emp, "monthly", (D(2026, 1, 5), D(2026, 2, 1)))  # an OLD per-cycle draft (only Generated)
+        # no "replace drafts" tick needed: an old BiWeekly / Monthly draft can never be finalized or paid any more
         body = self.gen(emp, "weekly", (D(2026, 1, 5), D(2026, 1, 11)))
-        self.assertEqual(body["generated"], 0)
-        self.assertIn("draft payslip for 5 Jan – 1 Feb 2026 (Monthly)", body["skippedDetails"][0]["reason"])
-        # with the flag the draft is replaced: Weekly pays every day, once
-        body = self.gen(emp, "weekly", (D(2026, 1, 5), D(2026, 1, 11)), replace=True)
         self.assertEqual((body["generated"], body["replaced"]), (1, 1))
         waiting = body["replacedDetails"][0]["waiting"]
         self.assertEqual(waiting, [{"from": "2026-01-12", "to": "2026-02-01"}])  # wait for their own weeks
         self.assertFalse(Payroll.objects.filter(employee=emp, pay_cycle="monthly").exists())
-        self.generate_all(emp, "weekly", replace=True)
+        self.weeks(emp)
         seen = self.assert_never_paid_twice(emp)
         self.assertEqual((min(seen), max(seen)), (FIRST_DAY, D(2026, 3, 8)))
-        # a FINAL payroll is never replaced: its days stay excluded
+        self.assertEqual(set(Payroll.objects.filter(employee=emp).values_list("pay_category", flat=True)), {"monthly"})
+        # a FINAL payroll is never replaced: its days stay excluded; the drafts are re-stamped when generated again
         Payroll.objects.filter(employee=emp, period_start=D(2026, 1, 5)).update(payment_status=Payroll.PAYMENT_PAID)
-        self.move(emp, "monthly")
-        body = self.gen(emp, "monthly", (D(2026, 1, 5), D(2026, 2, 1)), replace=True)
-        self.assertEqual((body["generated"], body["replaced"]), (1, 3))  # 12 Jan - 1 Feb: three weekly drafts
-        month = Payroll.objects.get(employee=emp, pay_cycle="monthly")
-        self.assertEqual(parse_ranges(month.paid_ranges), [(D(2026, 1, 12), D(2026, 2, 1))])
-        self.assertTrue(Payroll.objects.filter(employee=emp, period_start=D(2026, 1, 5), pay_cycle="weekly").exists())
+        self.move(emp, "weekly")
+        self.weeks(emp, regenerate=True)
+        paid = Payroll.objects.get(employee=emp, period_start=D(2026, 1, 5))
+        self.assertEqual(paid.pay_category, "monthly")
+        self.assertEqual(
+            set(Payroll.objects.filter(employee=emp).exclude(pk=paid.pk).values_list("pay_category", flat=True)),
+            {"weekly"},
+        )
         self.assert_never_paid_twice(emp)
 
 
@@ -345,15 +376,18 @@ class TransferTests(WorkflowTestCase):
         self.assertTrue(body["needsReason"])
         mine = next(e for e in body["employees"] if e["employeeId"] == self.w.id)
         self.assertTrue(mine["warn"] and mine["needsConfirmation"])
-        self.assertEqual((mine["paidThrough"], mine["paysFrom"]), ("2026-01-11", "2026-01-12"))
+        # (2026-12-04) the move takes effect from the next week generated: the draft week itself, re-stamped when generated
+        # again
+        self.assertEqual((mine["paidThrough"], mine["paysFrom"]), ("2026-01-11", "2026-01-05"))
         # a draft (only Generated): named as such, and what happens to it
         self.assertIn(
             "has 1 draft payslip under Weekly (generated, not finalized: 5 Jan – 11 Jan 2026; ₹3,500 net)",
             mine["message"],
         )
-        self.assertIn("replaces it when it is generated", mine["message"])
+        # (2026-12-04) every category is generated weekly: a draft week is re-stamped when generated again
+        self.assertIn("A draft week is stamped BiWeekly when it is generated again", mine["message"])
         self.assertEqual((mine["finalPeriods"], mine["draftPeriods"]), (0, 1))
-        self.assertIn("New Joiners", mine["message"])
+        self.assertIn("the BiWeekly page pays the weeks stamped BiWeekly", mine["message"])
         other = next(e for e in body["employees"] if e["employeeId"] == self.u.id)
         self.assertFalse(other["warn"])
         self.assertIsNone(other["message"])
@@ -416,11 +450,10 @@ class NewJoinerTests(WorkflowTestCase):
         self.assertEqual(waiting["waiting"][0]["joinedOn"], "2026-01-21")
         self.assertEqual(waiting["waiting"][0]["days"]["eligibleDays"], 7)
 
-        # Payroll Done needs Confirm (2026-12-03; workers waiting in New Joiners no longer block it: once the period is
-        # finalized they can only be moved to Missed Payroll, so they are added first here)
-        refused = self.finalize("weekly", WEEK3, confirm=False)
-        self.assertEqual(refused.status_code, 409)
-        self.assertIn("Confirm", refused.json()["error"])
+        # workers waiting in New Joiners never block Payroll Done (once the period is finalized they can only be moved to
+        # Missed Payroll, so they are added first here); there is no Confirm step any more (2026-12-04)
+        status = self.get(f"{WORKFLOW}?{query('weekly', WEEK3)}").json()
+        self.assertEqual(status["finalizeBlockers"], [])
 
         r = self.post(f"{NEW_JOINERS}/add", {"payrollIds": [row.pk]})
         self.assertEqual((r.status_code, r.json()["added"]), (200, 1))
@@ -439,42 +472,31 @@ class NewJoinerTests(WorkflowTestCase):
         self.run_week(WEEK4)
         self.assertFalse(Payroll.objects.get(employee=self.new, period_start=WEEK4[0]).new_joiner_parked)
 
-    def test_a_worker_who_moved_here_is_parked_in_their_first_period_only(self):
+    def test_a_worker_who_moved_is_never_parked_for_it(self):
+        # (2026-12-04) every worker is generated week by week whatever their category: a move only changes the stamp,
+        # so nobody is parked for it (until then their first period on the new cycle waited in New Joiners)
         mover = _worker("NJ3", cycle="monthly", join_date="2024-01-01")
         _shifts(mover, FIRST_DAY, D(2026, 3, 9))
-        self.gen(mover, "monthly", (D(2026, 1, 5), D(2026, 2, 1)))
+        self.gen(mover, "weekly", (D(2026, 1, 26), D(2026, 2, 1)))
         self.move(mover, "weekly")
-        status = self.get(
-            f"/api/payroll/production/period-status?{query('weekly', (D(2026, 2, 2), D(2026, 2, 8)))}"
-        ).json()
+        week = (D(2026, 2, 2), D(2026, 2, 8))
+        status = self.get(f"/api/payroll/production/period-status?{query('weekly', week)}").json()
         row = next(e for e in status["employees"] if e["employeeCode"] == "NJ3")
-        self.assertEqual((row["movedIn"]["cameFrom"], row["movedIn"]["toCycle"]), ("monthly", "weekly"))
-        check = self.get(f"/api/payroll/production/skip-check?{query('weekly', (D(2026, 2, 2), D(2026, 2, 8)))}").json()
-        self.assertEqual([m["employeeCode"] for m in check["movedIn"]], ["NJ3"])
-        body = self.gen(mover, "weekly", (D(2026, 2, 2), D(2026, 2, 8)))
-        self.assertEqual(body["movedInDetails"][0]["move"]["cameFromLabel"], "Monthly")
-        self.assertEqual(body["movedInDetails"][0]["coverage"]["payDays"], 7)
-        first = Payroll.objects.get(employee=mover, period_start=D(2026, 2, 2))
-        self.assertEqual((first.new_joiner_parked, first.parked_reason), (True, Payroll.PARKED_TRANSFER))
-        waiting = self.get(f"{NEW_JOINERS}?{query('weekly', (D(2026, 2, 2), D(2026, 2, 8)))}").json()["waiting"]
-        self.assertEqual(waiting[0]["move"]["fromLabel"], "Monthly")
-        self.gen(mover, "weekly", (D(2026, 2, 9), D(2026, 2, 15)))
-        self.assertFalse(Payroll.objects.get(employee=mover, period_start=D(2026, 2, 9)).new_joiner_parked)
-        # regenerating the first period keeps it parked (it is still their first period after the move)
-        self.gen(mover, "weekly", (D(2026, 2, 2), D(2026, 2, 8)), regenerate=True)
-        first.refresh_from_db()
-        self.assertTrue(first.new_joiner_parked)
+        self.assertIsNone(row["movedIn"])
+        body = self.gen(mover, "weekly", week)
+        self.assertEqual((body["movedInDetails"], body["parked"]), ([], 0))
+        first = Payroll.objects.get(employee=mover, period_start=week[0])
+        self.assertEqual((first.new_joiner_parked, first.pay_category), (False, "weekly"))
+        self.assertEqual(Payroll.objects.get(employee=mover, period_start=D(2026, 1, 26)).pay_category, "monthly")
 
-    def test_moved_in_days_already_paid_are_excluded_and_reported(self):
-        mover = _worker("NJ4", cycle="weekly", join_date="2024-01-01")
-        _shifts(mover, FIRST_DAY, D(2026, 3, 9))
-        self.gen(mover, "weekly", (D(2026, 1, 5), D(2026, 1, 11)))
-        Payroll.objects.filter(employee=mover).update(payment_status=Payroll.PAYMENT_PAID)  # paid: FINAL
-        self.move(mover, "biweekly")
-        self.gen(mover, "biweekly", (D(2026, 1, 5), D(2026, 1, 18)))
-        waiting = self.get(f"{NEW_JOINERS}?{query('biweekly', (D(2026, 1, 5), D(2026, 1, 18)))}").json()["waiting"]
+    def test_a_new_joiners_days_already_paid_are_excluded_and_reported(self):
+        joiner = _worker("NJ4", cycle="biweekly", join_date="2026-01-09")
+        _shifts(joiner, FIRST_DAY, D(2026, 3, 9))
+        _row(joiner, D(2026, 1, 5), D(2026, 1, 7), cycle="biweekly", payment_status="paid")  # paid: FINAL
+        self.gen(joiner, "weekly", (D(2026, 1, 5), D(2026, 1, 11)))
+        waiting = self.get(f"{NEW_JOINERS}?{query('weekly', (D(2026, 1, 5), D(2026, 1, 11)))}").json()["waiting"]
         days = waiting[0]["days"]
-        self.assertEqual((days["periodDays"], days["eligibleDays"], days["excludedDays"]), (14, 7, 7))
+        self.assertEqual((days["periodDays"], days["eligibleDays"], days["excludedDays"]), (7, 4, 3))
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -515,13 +537,10 @@ class PeriodWorkflowTests(WorkflowTestCase):
     def test_payroll_done_locks_the_period_for_good(self):
         self.post(GEN, period_body("weekly", LAST))
         status = self.get(f"{WORKFLOW}?{query('weekly', LAST)}").json()
-        # Payroll Done needs Confirm first (2026-12-03)
-        self.assertEqual(
-            (status["state"], status["can"]["finalize"], status["can"]["confirm"]), ("generated", False, True)
-        )
-        self.assertEqual(self.confirm("weekly", LAST).status_code, 201)
-        status = self.get(f"{WORKFLOW}?{query('weekly', LAST)}").json()
-        self.assertEqual((status["state"], status["can"]["finalize"]), ("confirmed", True))
+        # no Confirm step since 2026-12-04: Generate -> Payroll Done -> Mark as Paid
+        self.assertEqual((status["state"], status["can"]["finalize"]), ("generated", True))
+        self.assertNotIn("confirm", status["can"])
+        self.assertEqual(self.confirm("weekly", LAST).status_code, 410)
         r = self.finalize("weekly", LAST)
         self.assertEqual(r.status_code, 201, r.content)
         self.assertEqual((r.json()["state"], r.json()["locked"]), ("finalized", True))
@@ -537,8 +556,8 @@ class PeriodWorkflowTests(WorkflowTestCase):
             response = call()
             self.assertEqual(response.status_code, 409, response.content)
         row.refresh_from_db()
-        # Cleared by Confirm (2026-12-03), nothing changed since
-        self.assertEqual((row.status, row.bonus), ("paid", Decimal("0")))
+        # nothing changed (no Confirm clears the rows any more)
+        self.assertEqual((row.status, row.bonus), ("pending", Decimal("0")))
 
     def test_mark_as_paid_records_the_day_and_pays_everyone_in_the_payroll(self):
         self.post(GEN, period_body("weekly", LAST))
@@ -553,8 +572,8 @@ class PeriodWorkflowTests(WorkflowTestCase):
         self.assertEqual((body["state"], body["paidOn"], body["workersPaid"]), ("paid", "2026-03-09", 2))
         rows = Payroll.objects.filter(period_start=LAST[0])
         self.assertEqual(set(rows.values_list("payment_status", flat=True)), {"paid"})
-        # Cleared stays HR's own check: Confirm (2026-12-03) marked every row of This Period Cleared before Payroll Done
-        self.assertEqual(set(rows.values_list("status", flat=True)), {"paid"})
+        # Cleared stays HR's own check (no Confirm step since 2026-12-04): Mark as Paid does not set it
+        self.assertEqual(set(rows.values_list("status", flat=True)), {"pending"})
         self.assertEqual(self.post(PAID, {**period_body("weekly", LAST), "paidOn": "2026-03-09"}).status_code, 409)
 
     def test_next_due_follows_payroll_done(self):
@@ -845,19 +864,22 @@ class DraftReplaceTests(WorkflowTestCase):
         for emp in (self.a, self.b):
             self.assert_never_paid_twice(emp, no_gap=False)
 
-    def test_a_move_replaces_the_drafts_left_on_the_old_cycle(self):
+    def test_an_old_per_cycle_draft_is_replaced_by_the_week_without_the_tick(self):
+        # (2026-12-04) an OLD BiWeekly draft (the old per-cycle generation) is replaced by the week on its own: it can
+        # never be finalized or paid any more. The worker is not parked for a move (every category is generated weekly).
         mover = _worker("DR3", cycle="biweekly")
         _shifts(mover, FIRST_DAY, D(2026, 3, 9))
-        self.gen(mover, "biweekly", (D(2026, 2, 2), D(2026, 2, 15)))  # a draft on BiWeekly
-        self.move(mover, "weekly")
+        self.gen(mover, "biweekly", (D(2026, 2, 2), D(2026, 2, 15)))  # a draft of the old BiWeekly generation
         status = self.status()
         row = next(e for e in status["employees"] if e["employeeCode"] == "DR3")
         self.assertEqual([d["cycle"] for d in row["drafts"]], ["biweekly"])
-        self.gen(mover, "weekly", THU_W, replace=True)
+        self.gen(mover, "weekly", THU_W)
         self.assertFalse(Payroll.objects.filter(employee=mover, pay_cycle="biweekly").exists())
         first = Payroll.objects.get(employee=mover, period_start=THU_W[0])
-        self.assertTrue(first.new_joiner_parked)  # their first period after the move: New Joiners
-        self.assertEqual(first.gross_salary, RATE * 7)
+        self.assertFalse(first.new_joiner_parked)
+        # the draft's days before the week (2-4 Feb) are paid here as catch-up days; 12-15 Feb wait for their week
+        self.assertEqual(parse_ranges(first.paid_ranges), [(D(2026, 2, 2), THU_W[1])])
+        self.assertEqual((first.gross_salary, first.pay_category), (RATE * 10, "biweekly"))
         self.assert_never_paid_twice(mover, no_gap=False)
 
 
@@ -925,16 +947,13 @@ class UnlockTests(WorkflowTestCase):
         self.assertEqual(self.post(UNLOCK, period_body("weekly", LAST, reason="  x ")).status_code, 400)
         r = self.post(UNLOCK, period_body("weekly", LAST, reason="Attendance corrected for two workers"))
         self.assertEqual(r.status_code, 200, r.content)
-        # back to Confirmed (2026-12-03): Undo confirm opens it for generating again
-        self.assertEqual((r.json()["state"], r.json()["locked"], r.json()["confirmed"]), ("confirmed", False, True))
+        # back to Generated (no Confirm step since 2026-12-04): open for generating again
+        self.assertEqual((r.json()["state"], r.json()["locked"]), ("generated", False))
         log = AuditLog.objects.filter(module="payroll", record_description__startswith="Unlocked").latest("id")
         self.assertIn("Attendance corrected for two workers", log.record_description)
         self.assertEqual(log.old_values["reason"], "Attendance corrected for two workers")
         self.assertTrue(log.old_values["finalizedAt"])
-        # Confirmed: not generated again until Undo confirm (with a reason); then worked out again and finalized again
-        self.assertEqual(self.post(GEN, period_body("weekly", LAST, regenerate=True)).status_code, 409)
-        self.assertEqual(self.post(UNCONFIRM, period_body("weekly", LAST)).status_code, 400)  # no reason
-        self.assertEqual(self.post(UNCONFIRM, period_body("weekly", LAST, reason="Recheck the days")).status_code, 200)
+        # worked out again and finalized again
         again = self.post(GEN, period_body("weekly", LAST, regenerate=True))
         self.assertEqual((again.status_code, again.json()["generated"]), (201, 1))
         self.assertEqual(self.finalize("weekly", LAST).status_code, 201)

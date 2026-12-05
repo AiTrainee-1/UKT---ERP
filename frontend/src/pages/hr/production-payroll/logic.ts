@@ -62,8 +62,7 @@ export function defaultPeriod(periods: CyclePeriodRow[]): CyclePeriod | null {
 /** The text of one entry of the period picker: the dates, how many are generated, and where the period stands. */
 export function periodOptionLabel(row: CyclePeriodRow, roster: number): string {
   const parts = [formatPeriod(row)];
-  if (row.state === "confirmed") parts.push("Confirmed");
-  else if (row.state === "finalized") parts.push("Payroll Done");
+  if (row.state === "finalized") parts.push("Payroll Done");
   else if (row.state === "paid") parts.push("Paid");
   if (row.generated > 0)
     parts.push(roster > 0 ? `${row.generated} of ${roster} generated` : `${row.generated} generated`);
@@ -137,16 +136,23 @@ export function skippedFromRoster(employees: readonly PeriodEmployee[] | null | 
 
 // ── page wording ──
 
+/**
+ * The line under the page's title (owner 2026-12-04: Weekly payroll is the single source of truth). Weekly: generated
+ * here for every production worker, Weekly workers paid here. BiWeekly / Monthly: paid every 2 / 4 weeks from the
+ * finalized weeks, nothing generated on their page.
+ */
 export function cycleBlurb(cycle: PayCycle): string {
-  const info = PAY_CYCLE_INFO[cycle];
-  return `${info.calculation}: a ${info.days}-day pay period. Only the production employees assigned to the ${info.label} cycle are paid here.`;
+  if (cycle === "weekly")
+    return "Every production worker's week is generated and finalized here, whatever their pay category. Mark as Paid here pays the Weekly workers; BiWeekly and Monthly workers are paid on their own page.";
+  const weeks = cycle === "biweekly" ? 2 : 4;
+  return `${PAY_CYCLE_INFO[cycle].label} workers are paid every ${weeks} weeks from their finalized weeks of Weekly payroll. Nothing is generated on this page.`;
 }
 
-/** "5 production employees are not assigned to a pay cycle..." (null when everyone is). */
+/** "5 production employees have no pay category..." (null when everyone has one). */
 export function unassignedNotice(unassigned: number): string | null {
   if (unassigned <= 0) return null;
-  const who = unassigned === 1 ? "1 production employee is" : `${unassigned} production employees are`;
-  return `${who} not assigned to a pay cycle yet, so no payroll includes them.`;
+  const who = unassigned === 1 ? "1 production employee has" : `${unassigned} production employees have`;
+  return `${who} no pay category yet. Their week is still generated on Weekly payroll, but no page pays them and a week with them in it cannot be finalized.`;
 }
 
 // ── the state of the page, in its address ──────────────────────────────────────

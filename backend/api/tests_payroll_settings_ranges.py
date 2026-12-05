@@ -33,6 +33,8 @@ RATES = {
     "bonusFyStartMonth": 4,
     "defaultSalaryPerShift": 300,
 }
+# The bonus keys moved to Settings -> Bonus on 2026-12-04 (/api/bonus-settings/<category>, tests_bonus_split.py): this
+# endpoint refuses them now (bonus_settings_moved).
 BONUS = {"bonusPercent": 8.33, "bonusWageCeiling": 7000, "bonusEligibilityCeiling": 21000}
 OT = {"otDetectionEnabled": True, "otThresholdMinutes": 60, "otCompensationType": "pay"}
 # The retired PF / ESI keys an older page (or a script) may still send: ignored, never an error, never stored.
@@ -88,11 +90,13 @@ class RangeBase(TestCase):
 
 class AcceptedValuesTests(RangeBase):
     def test_every_save_button_of_both_tabs_still_saves(self):
-        for body in (RATES, BONUS, OT, PERIOD, LATE):
+        for body in (RATES, OT, PERIOD, LATE):
             r = self.put(body)
             self.assertEqual(r.status_code, 200, (body, r.content))
         ps = self.row()
         self.assertEqual((ps.pay_day, ps.bonus_fy_start_month), (5, 4))
+        r = self.put(BONUS)  # the old Bonus sub-tab's Save: its rules have their own settings now
+        self.assertEqual((r.status_code, r.json()["error"]), (400, "bonus_settings_moved"))
 
     def test_the_retired_pf_esi_keys_are_ignored_and_no_longer_returned(self):
         before = self.row()
@@ -123,8 +127,6 @@ class AcceptedValuesTests(RangeBase):
         for key, attr, values in (
             ("basicPercent", "basic_percent", (0, 100, 12.34, "7.5")),
             ("hraPercent", "hra_percent", (0, 100, 3.25)),
-            ("bonusPercent", "bonus_percent", (0, 8.33, 20, 100)),
-            ("bonusWageCeiling", "bonus_wage_ceiling", (0, 99999999.99)),
             ("defaultSalaryPerShift", "default_salary_per_shift", (0, 999999.99)),
             ("payDay", "pay_day", (1, 28, "15")),
             ("bonusFyStartMonth", "bonus_fy_start_month", (1, 12)),
@@ -161,9 +163,6 @@ class RefusedValuesTests(RangeBase):
             ({"basicPercent": -1}, "Basic % must be between 0 and 100"),
             ({"basicPercent": 12.345}, "with at most 2 decimals"),
             ({"hraPercent": 150}, "HRA % must be between 0 and 100"),
-            ({"bonusPercent": 120}, "Bonus rate must be between 0 and 100"),
-            ({"bonusWageCeiling": -1}, "Bonus wage ceiling"),
-            ({"bonusEligibilityCeiling": 123456789}, "Bonus eligibility limit"),
             ({"defaultSalaryPerShift": 1000000}, "Default salary per shift must be between 0 and 999999.99"),
             ({"payDay": 0}, "Salary pay day must be a whole number from 1 to 28."),
             ({"payDay": 29}, "Salary pay day must be a whole number from 1 to 28."),
@@ -185,8 +184,6 @@ class RefusedValuesTests(RangeBase):
         # DECIMAL(5,2) holds at most 999.99, DECIMAL(10,2) at most 99,999,999.99, INTEGER about 2.1 billion.
         for body in (
             {"basicPercent": 1000},
-            {"bonusPercent": "1e3"},
-            {"bonusWageCeiling": 1e11},
             {"payDay": 10**12},
             {"otThresholdMinutes": 2**40},
         ):
@@ -242,16 +239,13 @@ class StoredValuesTests(RangeBase):
         PayrollSettings.objects.filter(pk=1).update(
             pay_day=31,
             basic_percent=Decimal("150"),
-            bonus_percent=Decimal("5.555"),
             ot_threshold_minutes=0,
             ot_compensation_type="weird",
             prod_period_style="weekday_anchored",
             prod_period_frequency="monthly",
         )
-        stored = self.row()
         for body in (
             {"basicPercent": 150, "payDay": 31},
-            {"bonusPercent": float(stored.bonus_percent), "bonusWageCeiling": 7000},
             {"otDetectionEnabled": False, "otThresholdMinutes": 0, "otCompensationType": "weird"},
             {
                 "prodPeriodStyle": "weekday_anchored",

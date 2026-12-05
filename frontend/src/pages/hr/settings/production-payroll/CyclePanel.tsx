@@ -127,7 +127,9 @@ function ServerPreviewLines({ cycle, preview }: { cycle: PayCycle; preview: Sche
 }
 
 /**
- * Settings -> Production Payroll -> Weekly / BiWeekly / Monthly: one pay cycle at a glance (the week it runs, the period
+ * Settings -> Production Payroll -> Weekly (since 2026-12-04 the only cycle that generates payroll: every production
+ * worker's weeks are generated here whatever their pay category; BiWeekly / Monthly have ConsolidatedCyclePanel, a first
+ * week their 2 / 4-week windows of these weeks are counted from). One pay cycle at a glance (the week it runs, the period
  * length, the first period start, the PF / ESI factor, the current and the next period and a strip of the periods after
  * it), then its period rule (which weekday its weeks start on, which date its periods are counted from), saved with one
  * button that sends only this cycle's period keys, and its schedule (history, Reset, Remove generated payroll). What a late
@@ -236,9 +238,11 @@ export function CyclePanel({
       <SettingsSection
         icon={CalendarRange}
         title={CYCLE_SECTIONS[cycle].period}
-        purpose={`Which dates one ${info.label} payslip covers: ${info.days} days, paid ${info.every}. Only employees assigned to the ${info.label} cycle are paid on it, once a period has ended. The card shows the values on screen; change them below.`}
+        purpose={`Which dates one ${info.label} payslip covers: ${info.days} days. The ${info.label} page generates these weeks for every production worker, whatever their pay category; only workers in the ${info.label} category are paid on it, ${info.every}. BiWeekly and Monthly workers are paid the same weeks in 2- and 4-week windows on their own pages. The card shows the values on screen; change them below.`}
         usedBy={[
           { label: `Production Payroll - ${info.label}`, to: info.path },
+          { label: "Production Payroll - BiWeekly", to: CYCLE_INFO.biweekly.path },
+          { label: "Production Payroll - Monthly", to: CYCLE_INFO.monthly.path },
           { label: "Production Employees", to: "/hr/employees/productionEmployee" },
           { label: "Production Shift Register", to: "/hr/reports" },
         ]}
@@ -278,6 +282,11 @@ export function CyclePanel({
             {
               ...pageLink,
               what: `every ${info.label} period is ${info.days} days starting on this weekday.`,
+            },
+            {
+              where: "Production Payroll - BiWeekly and Monthly",
+              what: "their windows are 2 and 4 of these weeks, so they move with them after the last finalized window.",
+              to: CYCLE_INFO.biweekly.path,
             },
           ]}
           note="Finalized and paid periods never move: a new start weekday applies from the day after the last finalized day, with one longer period first. Draft payslips of the old weeks are replaced when the new periods are generated."
@@ -409,11 +418,11 @@ export function CyclePanel({
       />
 
       <p className="px-1 text-[12px] leading-snug text-slate-500" data-testid={`${cycle}-late-pointer`}>
-        What a late day costs a {info.label} worker (free late days and deduction slabs) is on{" "}
+        What a late day costs a production worker (free late days and deduction slabs) is on{" "}
         <TextLink to={`/hr/settings?tab=late_detection#${cycle}-late-allowance`}>
           Late Detection - Production - {info.label}
         </TextLink>
-        .
+        : the {info.label} late rules apply to every production worker, whatever their pay category.
       </p>
 
       <StickySave

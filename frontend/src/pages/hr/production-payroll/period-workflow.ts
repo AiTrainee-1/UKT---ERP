@@ -1,10 +1,10 @@
 /**
  * The Production Payroll period workflow as the cycle pages show it (owner 2026-11-16, backend
- * production_period_workflow.py): the status of a pay period (Not generated / Generated / Confirmed / Payroll Done /
- * Paid), the owner's questions, the paid day, the New Joiners rows (workers who joined during the period or moved here
- * from another cycle) and the Moved out rows, in plain words. The workflow card itself (Confirm -> Finalize -> Mark as
- * Paid, 2026-12-03) is This Period's: this-period/logic.ts. Pure functions only: the components draw what these say, and
- * logic tests cover them.
+ * production_period_workflow.py): the status of a pay period (Not generated / Generated / Payroll Done / Paid; the
+ * Confirm step is gone since 2026-12-04), the owner's questions, the paid day, the New Joiners rows (workers who joined
+ * during the period or moved here from another cycle) and the Moved out rows, in plain words. The workflow card itself
+ * (Generate -> Finalize -> Mark as Paid) is This Period's: this-period/logic.ts. Pure functions only: the components
+ * draw what these say, and logic tests cover them.
  */
 
 import { dateShort, inr, plural } from "@/components/payroll/kit/format";
@@ -22,12 +22,13 @@ export const PERIOD_STATE_META: Record<PeriodState, { label: string; tone: Tone;
   generated: {
     label: "Generated",
     tone: "info",
-    hint: "Generated and still open: it can be generated again, adjusted and cleared until Payroll Done.",
+    hint: "Generated and still open: it can be generated again, held and adjusted until Finalize (Payroll Done).",
   },
+  // no period is in this state since 2026-12-04 (the Confirm step is gone); kept so an old answer still reads
   confirmed: {
-    label: "Confirmed",
-    tone: "accent",
-    hint: "Checked by HR: every payroll of This Period is Cleared and the period is frozen until Undo confirm.",
+    label: "Generated",
+    tone: "info",
+    hint: "Generated and still open: it can be generated again, held and adjusted until Finalize (Payroll Done).",
   },
   finalized: {
     label: "Payroll Done",
@@ -37,15 +38,20 @@ export const PERIOD_STATE_META: Record<PeriodState, { label: string; tone: Tone;
   paid: { label: "Paid", tone: "success", hint: "Finalized and marked as paid." },
 };
 
+/** The state of a period as the pages show it ("confirmed", gone since 2026-12-04, reads as Generated). */
 export const periodStateOf = (state: string | null | undefined): PeriodState =>
-  state === "generated" || state === "confirmed" || state === "finalized" || state === "paid" ? state : "not_generated";
+  state === "confirmed"
+    ? "generated"
+    : state === "generated" || state === "finalized" || state === "paid"
+      ? state
+      : "not_generated";
 
 /** The owner's question for Finalize (Payroll Done), for a pay period. */
 export const FINALIZE_QUESTION =
-  "Are you sure you want to finalize this pay period's payroll? Once confirmed, payroll generation and recomputation will be permanently locked for this period.";
+  "Are you sure you want to finalize this pay period's payroll? Once finalized, payroll generation and recomputation will be locked for this period.";
 
 export const MARK_PAID_QUESTION =
-  "Confirm that this pay period's wages have been paid. Every worker in the period's payroll will be marked Paid with the date you enter below. No message is sent to the workers.";
+  "Confirm that the wages have been paid. The workers counted below will be marked Paid with the date you enter, and one numbered payment batch is made for them. No message is sent to the workers.";
 
 export const WHOLE_COMPANY_ONLY =
   "Only a whole-company login can do this: a pay period is one schedule for every unit. A unit login sees the status but cannot change it.";

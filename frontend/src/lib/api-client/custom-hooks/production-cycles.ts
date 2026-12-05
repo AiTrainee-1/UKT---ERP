@@ -59,12 +59,19 @@ export type CycleSettings = {
   lateSlabs: { fromLates: number; deductionShifts: number }[];
   /** True when the cycle has its own late rules; false when it uses the shared production ones. */
   ownLateRules: boolean;
+  /** BiWeekly / Monthly only (2026-12-04): the weekly period their windows are counted from (saved or derived). */
+  firstWeek?: string | null;
+  firstWeekSaved?: boolean;
+  firstWeekProblem?: string | null;
+  windowWeeks?: number | null;
 };
 
 export type ProdCyclesSettings = Record<PayCycle, CycleSettings>;
 
 /** What a save may carry for one cycle. A null late value hands the cycle back to the shared late rules. */
 export type CycleSettingsPatch = {
+  /** BiWeekly / Monthly only (2026-12-04): a weekly period start after the last finalized window; null = derived. */
+  firstWeek?: string | null;
   weekStart?: CycleSettings["weekStart"];
   anchorDate?: string | null;
   lateFreeAllowance?: number | null;
@@ -90,6 +97,16 @@ export type CycleSummary = {
   days: number;
   /** Active employees assigned to the cycle. */
   assigned: number;
+  /** (2026-12-04) Only Weekly generates (for every production worker); BiWeekly / Monthly consolidate the weeks. */
+  generates?: boolean;
+  consolidated?: boolean;
+  /** Weekly only: every active production worker (the Weekly roster). */
+  roster?: number;
+  /** BiWeekly / Monthly only: the first week their windows are counted from (./production-consolidation.ts). */
+  firstWeek?: string | null;
+  firstWeekSaved?: boolean;
+  firstWeekProblem?: string | null;
+  windowWeeks?: number | null;
   /** False when the cycle's period rule is incomplete (BiWeekly / Monthly need a first period start). */
   configured: boolean;
   configError: string | null;
@@ -326,6 +343,11 @@ export type PeriodEmployee = {
   joinedOn?: string | null;
   /** Draft payslips of other periods sharing this period's days: never a block, replaced on request. */
   drafts?: DraftPayslip[];
+  /** (2026-12-04, the Weekly roster) The worker's pay category now: the page that pays them ("unassigned": none). */
+  category?: PayCycle | "unassigned";
+  categoryLabel?: string;
+  /** (2026-12-04) The category their row of the week is stamped with (null: no row yet). */
+  stampedCategory?: PayCycle | "unassigned" | null;
 };
 
 export type ProductionPeriodStatus = CyclePeriod & {
@@ -346,6 +368,8 @@ export type ProductionPeriodStatus = CyclePeriod & {
     /** Workers with draft payslips of other periods in the way, and how many such drafts in all. */
     drafts?: number;
     draftRows?: number;
+    /** (2026-12-04, the Weekly roster = every production worker) The roster by pay category now. */
+    categories?: Partial<Record<PayCycle | "unassigned", number>>;
   };
   employees: PeriodEmployee[];
 };
@@ -477,6 +501,8 @@ export type ProductionPayrollItem = PayrollRunItem & {
   payCycle?: PayCycle | null;
   /** The cycle the employee is assigned to now. */
   employeePayCycle?: PayCycle | null;
+  /** (2026-12-04) The pay category the row is stamped with: the page that pays it ("unassigned": nobody yet). */
+  payCategory?: PayCycle | "unassigned" | null;
   /** Why the row waits in New Joiners: joined during the period, or moved here from another cycle. */
   parkedReason?: "new_joiner" | "transfer" | null;
 };
@@ -491,6 +517,8 @@ export type ListProductionPayrollParams = {
   limit?: number;
   /** Also the rows parked in New Joiners (left out of the records, totals and bank file otherwise). */
   includeParked?: boolean;
+  /** (2026-12-04, cycle weekly) Only the rows stamped with this pay category. */
+  category?: PayCycle | "unassigned";
 };
 
 export const getListProductionPayrollQueryKey = (params?: ListProductionPayrollParams) =>
@@ -510,6 +538,7 @@ export const useListProductionPayroll = <TData = ProductionPayrollItem[]>(
   }
   if (params?.limit) qs.set("limit", String(params.limit));
   if (params?.includeParked) qs.set("includeParked", "1");
+  if (params?.category) qs.set("category", params.category);
   const q = qs.toString();
   return useQuery<ProductionPayrollItem[], unknown, TData>({
     queryKey: getListProductionPayrollQueryKey(params),

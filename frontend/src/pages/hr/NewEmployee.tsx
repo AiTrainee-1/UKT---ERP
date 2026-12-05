@@ -27,6 +27,8 @@ import { categoryForEmploymentType, departmentOptions, designationOptions } from
 import { OrgNativeOptions } from "@/lib/org-select";
 import { EMPTY_SPLIT, defaultSplit, splitPayload, type SplitKey, type SplitValues } from "@/lib/salary-split";
 import { addSplitIssue, splitErrorMessage, splitSchema } from "@/lib/salary-split-form";
+import { checkProductionSplit, defaultProductionSplit } from "@/lib/production-split";
+import ProductionSplitFields from "@/pages/hr/increment/requests/ProductionSplitFields";
 
 const schema = z.object({
   employeeCode: z.string().min(1, "Employee code is required"),
@@ -145,7 +147,20 @@ export default function NewEmployee() {
     }
   }, [employmentType, payrollSettings, form]);
 
+  // Production (owner 2026-12-04): the rate per shift may be split into Basic and other components that add up to it
+  // exactly. Optional and descriptive (pay is still shifts × rate); without it the whole rate is Basic. The salary set
+  // here is the fixed one: later it changes only through Promotion & Increment.
+  const salaryPerShift = form.watch("salaryPerShift");
+  const [rateSplit, setRateSplit] = useState<SplitValues | null>(null);
+
   const onSubmit = (data: FormData) => {
+    if (data.employmentType === "production" && rateSplit) {
+      const check = checkProductionSplit(data.salaryPerShift, rateSplit);
+      if (!check.ok) {
+        toast({ title: "Fix the split of the rate", description: check.message ?? undefined, variant: "destructive" });
+        return;
+      }
+    }
     mutation.mutate(
       {
         data: {
@@ -164,6 +179,7 @@ export default function NewEmployee() {
           salaryAmount: data.employmentType === "production" ? undefined : Number(data.salaryAmount),
           salaryBreakup: data.employmentType === "production" ? undefined : splitPayload(data.split),
           salaryPerShift: data.employmentType === "production" ? Number(data.salaryPerShift) : undefined,
+          productionSplit: data.employmentType === "production" && rateSplit ? splitPayload(rateSplit) : undefined,
           joinDate: data.joinDate || undefined,
           bankName: data.bankName || undefined,
           bankAccount: data.bankAccount || undefined,
@@ -370,6 +386,24 @@ export default function NewEmployee() {
                         Production pay = Total Shifts Worked × Salary Per Shift. No monthly amount needed.
                       </p>
                       <FormMessage />
+                      <label className="mt-2 flex items-center gap-2 text-sm">
+                        <input
+                          type="checkbox"
+                          checked={rateSplit !== null}
+                          onChange={(e) => setRateSplit(e.target.checked ? (defaultProductionSplit(salaryPerShift) ?? EMPTY_SPLIT) : null)}
+                          data-testid="new-rate-split-toggle"
+                        />
+                        Split the rate into Basic and other components (optional)
+                      </label>
+                      {rateSplit && (
+                        <ProductionSplitFields
+                          rate={salaryPerShift ?? ""}
+                          values={rateSplit}
+                          onChange={(key, value) => setRateSplit((v) => ({ ...(v ?? EMPTY_SPLIT), [key]: value }))}
+                          onReset={() => setRateSplit(defaultProductionSplit(salaryPerShift) ?? EMPTY_SPLIT)}
+                          testId="new-rate-split"
+                        />
+                      )}
                     </FormItem>
                   )} />
                 ) : (

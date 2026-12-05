@@ -34,35 +34,17 @@ const BLOCKS: PayrollSettingMeta[] = [
     section: S.calendar,
     title: "Financial year start month",
     purpose:
-      "The month your financial year begins. One company-wide value that applies to staff and production alike: it decides which payslips make up a year for statutory bonus (staff and production), and the financial-year periods of payroll reports.",
-    keywords: ["fy", "april", "bonus year", "financial year", "company wide", "everyone", "production"],
+      "The month your financial year begins. One company-wide value that applies to staff and production alike: the financial-year periods of payroll reports and the MD portal. The statutory bonus has a financial year of its own for each category (Settings, Bonus).",
+    keywords: ["fy", "april", "financial year", "company wide", "everyone", "production"],
   },
   {
     id: "bonus-percent",
     subTab: "bonus",
     section: S.bonus,
-    title: "Staff bonus rate",
+    title: "Staff bonus settings moved",
     purpose:
-      "The percentage of each eligible staff member's bonus wage for the financial year that is paid as statutory bonus. Production workers have their own rate on Production Payroll. The Payment of Bonus Act sets 8.33% as the minimum and 20% as the maximum.",
-    keywords: ["bonus percent", "8.33", "payment of bonus act", "statutory", "staff"],
-  },
-  {
-    id: "bonus-wage-ceiling",
-    subTab: "bonus",
-    section: S.bonus,
-    title: "Staff bonus wage ceiling",
-    purpose:
-      "The most Basic pay per payslip that counts towards a staff member's bonus. A payslip's Basic above it counts as this amount. Production workers have their own ceiling on Production Payroll.",
-    keywords: ["7000", "wage ceiling", "bonus", "cap", "staff"],
-  },
-  {
-    id: "bonus-eligibility-ceiling",
-    subTab: "bonus",
-    section: S.bonus,
-    title: "Staff bonus eligibility limit",
-    purpose:
-      "Who gets a bonus at all: staff whose latest payslip Basic in the year is above this amount get none. Basic, not salary, is compared. Production workers have their own limit on Production Payroll.",
-    keywords: ["eligibility ceiling", "21000", "bonus", "eligible", "staff"],
+      "The staff statutory bonus has its own settings now, apart from production: Settings, Bonus, Staff bonus settings (rate, wage ceiling, eligibility limit, minimum days, wage base, leavers, financial year and rounding).",
+    keywords: ["bonus", "staff bonus", "moved", "where"],
   },
   {
     id: "compensation-features",

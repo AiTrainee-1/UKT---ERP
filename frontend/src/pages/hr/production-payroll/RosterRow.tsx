@@ -16,6 +16,7 @@ import { cn } from "@/lib/utils";
 import { VIEW_SAFE_ATTR } from "@/lib/view-only-lock";
 import { coverageLines } from "./coverage";
 import { ROSTER_STATE_LABEL, rosterState, type RosterState } from "./logic";
+import { PayCategoryChip } from "./PayCategoryChip";
 import { moveRoute } from "./period-workflow";
 
 const STATE_TONE: Record<RosterState, Tone> = {
@@ -150,6 +151,7 @@ function RosterRowImpl({
             <span data-testid={`pcp-roster-state-${code}`}>
               <Chip tone={STATE_TONE[state]}>{ROSTER_STATE_LABEL[state]}</Chip>
             </span>
+            <PayCategoryChip category={e.category} testId={`pcp-roster-category-${code}`} />
             {p?.newJoinerParked && (
               <span data-testid={`pcp-roster-parked-${code}`}>
                 <Chip tone="warning" title="Calculated, but kept out of the payroll until HR adds them (New Joiners)">

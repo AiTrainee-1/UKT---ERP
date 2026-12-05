@@ -9,9 +9,9 @@ export type IncrementHistoryResult = {
 };
 
 /**
- * Every salary increment in the HR user's branch, newest first, with each employee's department, designation, branch
- * and type. Read-only. After applying an increment the page invalidates this key by hand (useAddIncrement only knows
- * about the per-employee summary).
+ * Every salary change that took effect in the HR user's branch, newest first, with each employee's department,
+ * designation, branch and type (and, since Promotion & Increment, the pay basis and who approved it). Read-only: the
+ * request pages (./requests) invalidate this key after each write.
  */
 export const INCREMENT_HISTORY_KEY = ["/api/increments/history"] as const;
 

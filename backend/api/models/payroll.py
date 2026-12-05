@@ -397,6 +397,13 @@ class Payroll(models.Model):
     # NULL for staff rows and for production rows generated before the cycles existed; those are shown with the
     # cycle their employee is assigned to now.
     pay_cycle = models.TextField(choices=CYCLE_CHOICES, null=True, blank=True, db_column="pay_cycle")
+    # Production, weekly source of truth (owner 2026-12-04, production_consolidation.py): payroll is generated on the WEEKLY
+    # grid only (pay_cycle "weekly") for every production worker; this is the worker's PAY CATEGORY when the row was
+    # generated (Employee.production_pay_cycle): "weekly" / "biweekly" / "monthly", or "unassigned" (no category: not paid
+    # or exported until assigned). It decides which page pays the row (Weekly Mark as Paid, or the BiWeekly / Monthly
+    # consolidated window). Re-stamped when a draft is generated again; fixed once its week is finalized. NULL: a row from
+    # before 2026-12-04 (its category is its pay_cycle) and every staff row.
+    pay_category = models.TextField(null=True, blank=True, db_column="pay_category")
     # The days a production period row actually pays (production_coverage.py), as a sorted, non-overlapping list of
     # {"from": "YYYY-MM-DD", "to": "YYYY-MM-DD"}. NULL = the whole period_start..period_end (every row generated before
     # 2026-11-06 and every ordinary run). Set only when an employee moved between pay cycles: days another payroll already
@@ -631,6 +638,10 @@ class PayrollSettings(models.Model):
     )
 
     # ── Statutory Bonus (Payment of Bonus Act, 1965) ─────────────────────
+    # RETIRED 2026-12-04: the bonus rules are per category now (models/bonus.py BonusSettings, Settings -> Bonus).
+    # Migration 0216 copied bonus_* into the staff row and prod_bonus_* into the production one; nothing reads the six
+    # rate / ceiling columns any more and the payroll settings API refuses their keys. The columns stay (additive only).
+    # bonus_fy_start_month is still the COMPANY financial year of the payroll reports and the MD portal.
     bonus_percent = models.DecimalField(
         max_digits=5, decimal_places=2, default=Decimal("8.33"),
         db_column="bonus_percent",
@@ -1327,6 +1338,11 @@ class SalaryIncrement(models.Model):
     effective_date = models.DateField(db_column="effective_date")
     notes = models.TextField(null=True, blank=True)
     added_by = models.TextField(null=True, blank=True, db_column="added_by")
+    # Promotion & Increment (2026-12-04): what the two salaries are - a monthly salary, or a production rate per shift.
+    # db_default: an older release still inserting during a rolling deploy writes monthly rows, as it always did.
+    PAY_BASIS_MONTHLY = "monthly"
+    PAY_BASIS_PER_SHIFT = "per_shift"
+    pay_basis = models.TextField(default=PAY_BASIS_MONTHLY, db_default=PAY_BASIS_MONTHLY, db_column="pay_basis")
     created_at = models.DateTimeField(auto_now_add=True, db_column="created_at")
 
     class Meta:
@@ -1336,9 +1352,10 @@ class SalaryIncrement(models.Model):
 
 class Bonus(models.Model):
     """One employee's statutory bonus (Payment of Bonus Act, 1965) for one
-    financial year -see growth_views.py::_calculate_bonus_for_employee for
-    how calculation_base/bonus_amount are derived from that employee's
-    SalarySlip history for the year.
+    financial year -see api/bonus/engine.py::calculate for how
+    calculation_base/bonus_amount are derived from that employee's
+    SalarySlip history for the year, with the rules of its category
+    (models/bonus.py BonusSettings, 2026-12-04).
     """
     STATUS_CALCULATED = "calculated"
     STATUS_APPROVED = "approved"
@@ -1353,6 +1370,12 @@ class Bonus(models.Model):
         Employee, on_delete=models.CASCADE, db_column="employee_id", related_name="bonuses"
     )
     financial_year = models.TextField(db_column="financial_year")  # e.g. "2025-26"
+    # Staff Bonus or Production Bonus (2026-12-04): the page the row belongs to, fixed when it is generated (migration 0216
+    # set every older row from its employee's type). db_default: an older backend still inserting during a rolling deploy.
+    category = models.TextField(default="staff", db_default="staff", db_column="category")
+    # Days worked in the year (present + paid leave days on its payslips; shifts for production) when it was generated.
+    # NULL on a row generated before 2026-12-04.
+    days_worked = models.DecimalField(max_digits=7, decimal_places=1, null=True, blank=True, db_column="days_worked")
     # Number of SalarySlip rows found in the FY window and used to build
     # calculation_base -shown in the UI so HR can see how complete the
     # underlying payroll data was for this employee this year.

@@ -54,6 +54,7 @@ APP_EMPLOYEE_KEYS = {
     "motherName", "biometricDeviceId", "hasPassword", "passwordUpdatedAt", "locationTrackingEnabled", "coEmpEnabled",
     "tdsEnabled", "tdsPercent", "nationality", "workstation", "zone", "staffTier", "reportingManagerId",
     "reportingManager", "isConfirmed", "confirmationDate", "createdAt",
+    "productionSplit",  # additive (Promotion & Increment, 2026-12-04): the production rate split, null for staff
 }  # fmt: skip
 
 
@@ -276,14 +277,23 @@ class SectionEditTests(Base):
         self.emp.refresh_from_db()
         self.assertEqual((self.emp.first_name, self.emp.salary_amount), ("Asha", Decimal("43000.00")))
 
+    def test_the_salary_is_locked_once_set(self):
+        # Promotion & Increment (owner 2026-12-04): a salary already set changes only through an approved request
+        res = self.patch(self.url("salary"), {"salaryAmount": 50000})
+        self.assertEqual((res.status_code, res.json()["code"]), (409, "salary_locked"))
+        self.emp.refresh_from_db()
+        self.assertEqual(self.emp.salary_amount, Decimal("43000.00"))
+
     def test_the_salary_split_rule_still_holds(self):
+        # on an employee with no salary yet (the first salary may still be entered here)
+        Employee.objects.filter(pk=self.emp.pk).update(salary_amount=None)
         bad = {"basic": "1", "da": "1", "retainingAllowance": "1", "otherAllowance": "1", "petrolAllowance": "1",
                "hra": "1", "specialAllowance": "1", "ca": "1"}  # fmt: skip
         res = self.patch(self.url("salary"), {"salaryAmount": 50000, "salaryBreakup": bad})
         self.assertEqual(res.status_code, 400)
         self.assertIn("50%", res.json()["error"])
         self.emp.refresh_from_db()
-        self.assertEqual(self.emp.salary_amount, Decimal("43000.00"))
+        self.assertIsNone(self.emp.salary_amount)
         res = self.patch(self.url("salary"), {"salaryAmount": 50000})
         self.assertEqual(res.status_code, 200, res.content)
         self.emp.refresh_from_db()

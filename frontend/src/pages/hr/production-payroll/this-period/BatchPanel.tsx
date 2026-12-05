@@ -23,7 +23,6 @@ import {
   useProductionBatch,
   type ProductionBatchDetail,
   type ProductionPaymentBatch,
-  type ProductionPeriodPagesStatus,
 } from "@/lib/api-client/custom-hooks";
 import { Gate, useLevel } from "@/lib/tab-access";
 import { cn } from "@/lib/utils";
@@ -32,10 +31,12 @@ import { batchLabel, leftOutByReason, pickBatch } from "./logic";
 
 const errorText = (err: unknown) => (err instanceof Error ? err.message.replace(/^HTTP \d+[^:]*:\s*/, "") : undefined);
 
-/** Every query a bank-file download changes: the batch (its history), the batch lists and the period's status. */
+/** Every query a bank-file download changes: the batch (its history), the batch lists and the period's / window's status. */
 const refreshesAfterDownload = (key: readonly unknown[]): boolean =>
   typeof key[0] === "string" &&
-  (key[0].startsWith("/api/payroll/production/batch") || key[0] === "/api/payroll/production/period-workflow");
+  (key[0].startsWith("/api/payroll/production/batch") ||
+    key[0] === "/api/payroll/production/period-workflow" ||
+    key[0] === "/api/payroll/production/consolidated/window");
 
 /** The bank file's download history of a batch (newest first), folded away until opened. */
 function DownloadHistory({ detail }: { detail: ProductionBatchDetail }) {
@@ -227,7 +228,9 @@ function BatchCard({ batch, label }: { batch: ProductionPaymentBatch; label: str
     file(
       "statement-pdf",
       "Salary statement (PDF)",
-      `The printed Production Salary Statement of the ${plural(batch.employeeCount, "worker")} this batch paid`,
+      batch.cycle === "weekly"
+        ? `The printed Production Salary Statement of the ${plural(batch.employeeCount, "worker")} this batch paid`
+        : "The printed Production Salary Statement of this batch: one line per worker with their weeks added up",
       FileText,
       () =>
         downloadProductionBatchFile(batch.id, { kind: "statement", fmt: "pdf" }, `${batch.code}-Salary-Statement.pdf`),
@@ -291,7 +294,12 @@ function BatchCard({ batch, label }: { batch: ProductionPaymentBatch; label: str
         </CardField>
         <CardField label="Workers">
           <span className="tabular-nums" data-testid="pcp-batch-count">
-            {batch.employeeCount}
+            {detail?.workers ? detail.workers.length : batch.cycle === "weekly" ? batch.employeeCount : "…"}
+            {batch.cycle !== "weekly" && (
+              <span className="block text-[11px] font-normal text-muted-foreground">
+                {plural(batch.employeeCount, "weekly row")}
+              </span>
+            )}
           </span>
         </CardField>
         <CardField label="Total net">
@@ -320,27 +328,37 @@ function BatchCard({ batch, label }: { batch: ProductionPaymentBatch; label: str
 }
 
 /**
- * The period's payment batches on This Period once it is paid (owner 2026-12-03): every Mark as Paid made one numbered
- * batch ("PPB-W-2026-11-001"). A select picks the batch (never another row of tabs); its card has its code, when and by
- * whom it was made, the paid day, how many and the total, its exports (Salary statement PDF / Excel, payroll statement,
- * bank file after a check) and the bank file's download history. The batch is in the address (?batch=).
+ * The payment batches of a week (This Period) or of a BiWeekly / Monthly window once it is paid (owner 2026-12-03): every
+ * Mark as Paid made one numbered batch ("PPB-W-2026-11-001", "PPB-B-2026-12-001"). A select picks the batch (never another
+ * row of tabs); its card has its code, when and by whom it was made, the paid day, how many and the total, its exports
+ * (Salary statement PDF / Excel, payroll statement, bank file after a check) and the bank file's download history. The
+ * batch is in the address (?batch=). A window's bank file pays each worker ONE line: the sum of their weekly nets.
  */
 export function BatchPanel({
-  status,
+  batches: given,
+  allowed,
+  paid,
   label,
+  explanation = "Each Mark as Paid is one numbered batch. The bank file is made per batch, and every download is logged.",
   url,
   setUrl,
 }: {
-  status: ProductionPeriodPagesStatus;
+  /** The period's / window's batches, newest first. */
+  batches: readonly ProductionPaymentBatch[] | undefined;
+  /** The server lets this login see the batches (status.can.batches). */
+  allowed: boolean;
+  /** The period / window is marked paid. */
+  paid: boolean;
   /** "Weekly 2 Feb - 8 Feb 2026" */
   label: string;
+  explanation?: string;
   url: Record<string, string>;
   setUrl: (patch: Record<string, string>) => void;
 }) {
   const level = useLevel();
-  const batches = status.batches ?? [];
-  if (!status.can.batches || level("production_payroll.batches") === "hidden") return null;
-  if (status.state !== "paid" && batches.length === 0) return null;
+  const batches = given ?? [];
+  if (!allowed || level("production_payroll.batches") === "hidden") return null;
+  if (!paid && batches.length === 0) return null;
   const picked = pickBatch(batches, url.batch);
 
   return (
@@ -348,9 +366,7 @@ export function BatchPanel({
       <div className="flex flex-wrap items-end justify-between gap-2">
         <div className="min-w-0">
           <p className="text-sm font-semibold text-slate-900">Payment batches</p>
-          <p className="text-xs text-muted-foreground">
-            Each Mark as Paid is one numbered batch. The bank file is made per batch, and every download is logged.
-          </p>
+          <p className="text-xs text-muted-foreground">{explanation}</p>
         </div>
         {batches.length > 0 && (
           <select
