@@ -632,7 +632,7 @@ export function productionDetails(over: Partial<PayrollDetails> = {}): PayrollDe
           {
             key: "pf_rules",
             label: "PF",
-            value: "12% of the first 50% of the pay when the monthly equivalent is ₹0 to ₹25,000",
+            value: "12% of the Per-Day Shift Salary part of the pay when the monthly equivalent is ₹0 to ₹25,000",
             source: "settings",
             settingsPath: "/hr/settings?tab=pf_esi#production-pf-rules",
           },

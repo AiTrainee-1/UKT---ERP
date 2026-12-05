@@ -72,6 +72,12 @@ export function SalaryCell({ row }: { row: SlipCenterEmployee }) {
     <span className="whitespace-nowrap tabular-nums">
       <span className="font-semibold text-gray-900">{inr(salary.amount, Number.isInteger(salary.amount) ? 0 : 2)}</span>
       <span className="text-xs text-gray-400"> / {salary.per}</span>
+      {salary.parts && (
+        <span className="text-xs text-gray-400" title="Per-Day Shift Salary + Others" data-testid="ssc-rate-parts">
+          {" "}
+          ({salary.parts})
+        </span>
+      )}
     </span>
   );
 }

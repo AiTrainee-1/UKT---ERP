@@ -18,9 +18,10 @@ headers"):
     designations may wrap, numbers never do. Amounts carry no ₹ on every cell (the title band says "Amounts in ₹"), zeros
     are grey so the real figures stand out, and the padding, margins and header block are tight.
 
-Each unit's page(s) end with that unit's total line and its own large totals block, "HO – Head Office Total": twelve
+Each unit's page(s) end with that unit's total line and its own large totals block, "HO – Head Office Total": thirteen
 cards in two rows -- Total Employees, Basic Salary, Other Allowance, Total Salary, Earned Salary, NET (highlighted) / PF,
-ESI, TDS, Advance, Others, Total Deduction -- every one worked out from that unit's lines only (owner 2026-11-05). With
+ESI, TDS, Advance, Emergency Term Loan (2026-12-05), Others, Total Deduction -- every one worked out from that unit's lines
+only (owner 2026-11-05). With
 several units a last page follows: the "All units" recap (every unit's total line and the grand TOTAL) with the same
 block for all units ("All units Total"). Then the Final Summary (owner 2026-11-05): four large cards with the company's
 totals across all units -- Total Salary, Earned Salary, Total Deduction, Net Pay. With several units every unit also ends
@@ -111,8 +112,10 @@ UNIT_BG = colors.HexColor("#E0E7FF")
 UNIT_INK = colors.HexColor("#312E81")
 ZERO_INK = colors.HexColor("#9AA3AF")
 
-# Type sizes tried, largest first; padding (points)
-SIZES = (10.0, 9.75, 9.5, 9.25, 9.0, 8.75, 8.5, 8.25, 8.0, 7.75, 7.5, 7.25, 7.0, 6.5, 6.0)
+# Type sizes tried, largest first; padding (points). 5.5 / 5.0 are only reached by a table that cannot fit at 6.0 (a
+# production statement of 14-16 day columns with the Wages group, 2026-12-05): smaller type beats numbers spilling over
+# their cells, which is what scaling a too-wide table to the page did.
+SIZES = (10.0, 9.75, 9.5, 9.25, 9.0, 8.75, 8.5, 8.25, 8.0, 7.75, 7.5, 7.25, 7.0, 6.5, 6.0, 5.5, 5.0)
 PAD_X = 2.2
 PAD_Y = 1.5
 # Text columns that may wrap, with the widest they are given before wrapping (in ems of the type size)
@@ -221,12 +224,12 @@ def unit_figures(block, rows=None) -> list[list[tuple[str, float, str]]]:
 
 
 # The totals block (owner 2026-11-05): every column of the statement that adds up, and the head count. First row the pay
-# (with NET, highlighted, at its end), second row the deductions.
+# (with NET, highlighted, at its end), second row the deductions (the Emergency Term Loan after Advance, 2026-12-05).
 FIGURE_ROWS = (
     (("Total Employees", None), ("Basic Salary", "basic"), ("Other Allowance", "otherSalary"), ("Total Salary", "total"),
      ("Earned Salary", "eSalary"), ("NET", "net")),
-    (("PF", "pf"), ("ESI", "esi"), ("TDS", "tds"), ("Advance", "advance"), ("Others", "others"),
-     ("Total Deduction", "totalDeduction")),
+    (("PF", "pf"), ("ESI", "esi"), ("TDS", "tds"), ("Advance", "advance"), ("Emergency Term Loan", "emergencyLoan"),
+     ("Others", "others"), ("Total Deduction", "totalDeduction")),
 )  # fmt: skip
 HIGHLIGHT = "NET"
 # The Final Summary under everything (owner 2026-11-05): the company's totals across all units, in four large cards.

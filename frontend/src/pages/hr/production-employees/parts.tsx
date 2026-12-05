@@ -15,6 +15,12 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
+  OTHERS_LABEL,
+  SHIFT_SALARY_LABEL,
+  productionSplitText,
+  type ProductionSplitJson,
+} from "@/lib/production-split";
+import {
   PAY_CYCLES,
   PAY_CYCLE_INFO,
   isPayCycle,
@@ -140,15 +146,25 @@ export function CycleChip({ cycle }: { cycle: PayCycle | null }) {
   );
 }
 
-/** Salary per shift in rupees, or an amber "Not set": payroll skips an employee with no rate. */
-export function RateCell({ value }: { value: number | null }) {
+/** The Overall Shift Salary in rupees, with its Per-Day Shift Salary + Others when Others is not 0 ("₹450 · 350 + 100"),
+ *  or an amber "Not set": payroll skips an employee with no rate. */
+export function RateCell({ value, split = null }: { value: number | null; split?: ProductionSplitJson | null }) {
   const text = formatRupees(value);
+  const parts = productionSplitText(split, value);
   return text ? (
-    <span className="font-semibold tabular-nums text-gray-900">{text}</span>
+    <span className="tabular-nums" data-testid="pe-rate">
+      <span className="font-semibold text-gray-900">{text}</span>
+      {parts && (
+        <span className="text-gray-500" title={`${SHIFT_SALARY_LABEL} + ${OTHERS_LABEL}`} data-testid="pe-rate-split">
+          {" "}
+          · {parts}
+        </span>
+      )}
+    </span>
   ) : (
     <span
       className="inline-flex"
-      title="No salary per shift: payroll skips this employee until it is set on their employee record"
+      title="No shift salary: payroll skips this employee until it is set on their employee record"
       data-testid="pe-rate-unset"
     >
       <Chip className={AMBER_CHIP}>
@@ -354,7 +370,7 @@ export function HowItWorks() {
             </p>
             <p>
               New production employees start Unassigned: until they are assigned, no cycle&apos;s payroll includes them.
-              An employee with no salary per shift is skipped by payroll even when assigned.
+              An employee with no shift salary is skipped by payroll even when assigned.
             </p>
           </div>
         </div>

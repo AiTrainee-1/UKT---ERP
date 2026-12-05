@@ -915,6 +915,13 @@ function DayPanel({
         </Button>
       </div>
       {day.note && <p className="mt-2 text-xs text-slate-600">{day.note}</p>}
+      {day.shiftWorking && !running && (
+        // production (2026-12-05): the engine's own sentence, so the card's first-to-last punch is never read as the pay
+        <p className="mt-2 text-xs leading-snug text-slate-700" data-testid="pd-day-working">
+          <span className="font-semibold text-slate-900">How the shifts were counted: </span>
+          {day.shiftWorking}
+        </p>
+      )}
       {facts.length > 0 && (
         <ul className="mt-2 space-y-1 text-xs text-slate-700" data-testid="pd-day-facts">
           {facts.map((f) => (

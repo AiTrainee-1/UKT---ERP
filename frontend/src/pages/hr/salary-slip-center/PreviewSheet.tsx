@@ -14,7 +14,7 @@ import {
   type SlipResult,
 } from "@/lib/api-client/custom-hooks/salary-slip-center";
 import { cn } from "@/lib/utils";
-import { calendarTitle, calendarWeeks, dayOfMonth, errorText, optionsText, sameOptions } from "./logic";
+import { calendarTitle, calendarWeeks, dayOfMonth, errorText, optionsText, sameOptions, slipRateSplit } from "./logic";
 import { OptionSwitches } from "./OptionsBar";
 import { ACCENT, CategoryChip, RowBadges, calendarMeta } from "./parts";
 
@@ -268,6 +268,9 @@ function formatValue(v: number | string | null): string {
 export function SlipView({ result }: { result: SlipResult }) {
   const { period, rate, employee } = result;
   const staff = result.kind !== "production";
+  // production (2026-12-05): Overall Shift Salary = Per-Day Shift Salary + Others (an older saved slip: all Per-Day)
+  const split = slipRateSplit(result);
+  const hasParts = !!split && (split.others ?? 0) !== 0 && split.shiftSalary !== null;
   return (
     <div className="space-y-5" data-testid="ssc-slip-view">
       <div className="rounded-xl border bg-gray-50/60 px-3 py-2.5">
@@ -292,7 +295,15 @@ export function SlipView({ result }: { result: SlipResult }) {
               {rate.companyDays !== null && <> · {rate.companyDays} company days</>}
             </>
           ) : (
-            <>{money(rate.salaryPerShift ?? 0)} a shift</>
+            <span data-testid="ssc-slip-rate">
+              {money(split?.overall ?? rate.salaryPerShift ?? 0)} a shift
+              {hasParts && split && (
+                <>
+                  {" "}
+                  · Per-Day Shift Salary {money(split.shiftSalary ?? 0)} + Others {money(split.others ?? 0)}
+                </>
+              )}
+            </span>
           )}
         </p>
       </div>

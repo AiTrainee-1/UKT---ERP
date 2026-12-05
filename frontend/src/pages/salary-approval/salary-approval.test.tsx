@@ -161,6 +161,32 @@ describe("the salary approval link", () => {
     expect(text(q("link-history"))).toContain("approved by Suresh Babu");
   });
 
+  it("production: the Per-Day Shift Salary and Others, now and new, adding up to the Overall Shift Salary", async () => {
+    const production = page({
+      request: {
+        ...page().request,
+        kind: "production",
+        previousAmount: 450,
+        newAmount: 500,
+        changeAmount: 50,
+        changePercent: 11.11,
+        amountUnit: "shift",
+        // nothing recorded before: the whole rate counted as the Per-Day Shift Salary
+        previousSplit: null,
+        newSplit: { shiftSalary: 380, others: 120, overall: 500, recorded: true },
+      },
+    });
+    h.responses.push({ status: 200, body: production });
+    await mount();
+    expect(document.body.textContent).toContain("Current Overall Shift Salary");
+    expect(document.body.textContent).toContain("Per-Day Shift Salary and Others");
+    const cells = (id: string) => [...(q(id)?.querySelectorAll("td") ?? [])].map((td) => text(td));
+    expect(cells("link-split-shiftSalary")).toEqual(["Per-Day Shift Salary", "₹450.00", "₹380.00"]);
+    expect(cells("link-split-others")).toEqual(["Others", "₹0.00", "₹120.00"]);
+    expect(cells("link-split-overall")).toEqual(["Overall Shift Salary", "₹450.00", "₹500.00"]);
+    expect(q("link-split-basic")).toBeNull();
+  });
+
   it("approves after a confirmation that says what happens", async () => {
     await mount();
     click(q("link-approve"));

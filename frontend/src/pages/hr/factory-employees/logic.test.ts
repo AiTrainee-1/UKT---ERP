@@ -129,7 +129,8 @@ const pay = (over: Partial<PayrollForm> = {}): PayrollForm => ({
   payCycle: "",
   salaryAmount: "",
   split: EMPTY_SPLIT,
-  salaryPerShift: "",
+  shiftSalary: "",
+  others: "0",
   ...over,
 });
 
@@ -287,8 +288,29 @@ describe("a row's words", () => {
     expect(payText(row(1, { employmentType: "production", salaryPerShift: 650, productionPayCycle: "weekly" }))).toBe(
       "₹650 a shift · Weekly",
     );
+    // the Overall Shift Salary with its Per-Day Shift Salary + Others, once they are entered (owner 2026-12-05)
+    expect(
+      payText(
+        row(1, {
+          employmentType: "production",
+          salaryPerShift: 450,
+          productionSplit: { shiftSalary: 350, others: 100, overall: 450, recorded: true },
+          productionPayCycle: "weekly",
+        }),
+      ),
+    ).toBe("₹450 a shift (350 + 100) · Weekly");
+    expect(
+      payText(
+        row(1, {
+          employmentType: "production",
+          salaryPerShift: 650,
+          productionSplit: { shiftSalary: 650, others: 0, overall: 650, recorded: false },
+          productionPayCycle: "weekly",
+        }),
+      ),
+    ).toBe("₹650 a shift · Weekly");
     expect(payText(row(1, { employmentType: "production", salaryPerShift: null }))).toBe(
-      "No salary per shift · No frequency",
+      "No shift salary · No frequency",
     );
     expect(frequencyText("staff", "weekly")).toBe("Monthly");
     expect(frequencyText("production", "biweekly")).toBe("BiWeekly");
@@ -301,7 +323,7 @@ describe("a row's words", () => {
     expect(
       payrollFix(row(1, { employmentType: "production", payrollIssue: "No pay cycle (in no Production Payroll yet)" })),
     ).toBe("cycle");
-    expect(payrollFix(row(1, { employmentType: "production", payrollIssue: "No salary per shift" }))).toBe("salary");
+    expect(payrollFix(row(1, { employmentType: "production", payrollIssue: "No shift salary" }))).toBe("salary");
     expect(payrollFix(row(1, { payrollIssue: "Something new" }))).toBeNull();
   });
 
@@ -455,13 +477,13 @@ describe("labels", () => {
 describe("payroll", () => {
   it("always asks for the Production Payroll frequency", () => {
     expect(
-      payrollProblems(pay({ category: "production", salaryPerShift: "650" }), {
+      payrollProblems(pay({ category: "production", shiftSalary: "650" }), {
         amountRequired: false,
         withSplit: false,
       }),
     ).toEqual({ payCycle: FREQUENCY_REQUIRED });
     expect(
-      payrollProblems(pay({ category: "production", payCycle: "weekly", salaryPerShift: "650" }), {
+      payrollProblems(pay({ category: "production", payCycle: "weekly", shiftSalary: "350", others: "100" }), {
         amountRequired: true,
         withSplit: false,
       }),
@@ -478,8 +500,23 @@ describe("payroll", () => {
     ).toBeDefined();
     expect(
       payrollProblems(pay({ category: "production", payCycle: "monthly" }), { amountRequired: true, withSplit: false })
-        .salaryPerShift,
-    ).toContain("salary per shift");
+        .shiftSalary,
+    ).toBe("Enter the Per-Day Shift Salary (more than 0)");
+    // the two parts are checked once typed, even when the amount is optional; a blank Others is 0
+    const typed = (over: Partial<PayrollForm>) =>
+      payrollProblems(pay({ category: "production", payCycle: "weekly", ...over }), {
+        amountRequired: false,
+        withSplit: false,
+      });
+    expect(typed({ shiftSalary: "", others: "0" })).toEqual({});
+    expect(typed({ shiftSalary: "450", others: "" })).toEqual({});
+    expect(typed({ shiftSalary: "0", others: "450" })).toEqual({
+      shiftSalary: "Enter the Per-Day Shift Salary (more than 0)",
+    });
+    expect(typed({ shiftSalary: "350", others: "-1" })).toEqual({ others: "Others: cannot be negative" });
+    expect(typed({ shiftSalary: "350.123" }).shiftSalary).toBe(
+      "Per-Day Shift Salary: use a number with at most 2 decimals",
+    );
     expect(
       payrollProblems(pay({ salaryAmount: "18000", split: { ...defaultSplit("18000")!, basic: "1" } }), {
         amountRequired: true,
@@ -490,10 +527,16 @@ describe("payroll", () => {
 
   it("builds the payroll body: the frequency for production, the salary and split for staff", () => {
     expect(
-      payrollBody([3, 4], pay({ category: "production", payCycle: "biweekly", salaryPerShift: "700" }), {
+      payrollBody([3, 4], pay({ category: "production", payCycle: "biweekly", shiftSalary: "600", others: "100" }), {
         withSplit: false,
       }),
-    ).toEqual({ employeeIds: [3, 4], category: "production", payCycle: "biweekly", salaryPerShift: 700 });
+    ).toEqual({
+      employeeIds: [3, 4],
+      category: "production",
+      payCycle: "biweekly",
+      salaryPerShift: 700,
+      productionSplit: { shiftSalary: "600.00", others: "100.00" },
+    });
     expect(payrollBody([3], pay({ category: "production", payCycle: "weekly" }), { withSplit: false })).toEqual({
       employeeIds: [3],
       category: "production",
@@ -514,14 +557,14 @@ describe("payroll", () => {
     const words = payrollToast(
       {
         updated: [row(3, { name: "RAJA P" })],
-        refused: [{ employeeId: 4, code: "F004", name: "SELVI R", reason: "Enter the salary per shift." }],
+        refused: [{ employeeId: 4, code: "F004", name: "SELVI R", reason: "Enter the Per-Day Shift Salary." }],
         cleared: [{ employeeId: 3, code: "F003", what: "department TRANSPORT" }],
       },
       { category: "production", payCycle: "weekly" },
     );
     expect(words.title).toBe("RAJA P now on Production Payroll (Weekly)");
     expect(words.lines).toEqual([
-      "SELVI R: Enter the salary per shift.",
+      "SELVI R: Enter the Per-Day Shift Salary.",
       "Removed because it belongs to the other payroll: F003: department TRANSPORT.",
     ]);
     expect(words.failed).toBe(true);
@@ -569,11 +612,11 @@ describe("the create form", () => {
     expect(firstProblem(empty)).toBe("Employee code is required");
     expect(createProblems(filled({ phone: "12345" }), false).phone).toContain("10 digits");
     expect(createProblems(filled({ split: { ...defaultSplit("18000")!, basic: "1" } }), false).split).toContain("50%");
-    const production = createProblems(filled({ category: "production", salaryPerShift: "650" }), false);
+    const production = createProblems(filled({ category: "production", shiftSalary: "650" }), false);
     expect(production).toEqual({ payCycle: FREQUENCY_REQUIRED });
     expect(firstProblem(production)).toBe(FREQUENCY_REQUIRED);
-    expect(createProblems(filled({ category: "production", payCycle: "weekly", salaryPerShift: "" }), false)).toEqual({
-      salaryPerShift: "Enter the salary per shift (more than 0)",
+    expect(createProblems(filled({ category: "production", payCycle: "weekly", shiftSalary: "" }), false)).toEqual({
+      shiftSalary: "Enter the Per-Day Shift Salary (more than 0)",
     });
     expect(createProblems(filled({ shiftId: "2", shiftFrom: "" }), false).shiftFrom).toBeDefined();
     expect(firstProblem({})).toBeNull();
@@ -595,15 +638,36 @@ describe("the create form", () => {
       labelId: 3,
     });
     expect(body.salaryBreakup).toMatchObject({ basic: "3000.00", ca: "1800.00" });
-    for (const k of ["salaryPerShift", "branchId", "bankName", "departmentId", "designationId", "payCycle"])
+    for (const k of [
+      "salaryPerShift",
+      "productionSplit",
+      "branchId",
+      "bankName",
+      "departmentId",
+      "designationId",
+      "payCycle",
+    ])
       expect(body).not.toHaveProperty(k);
   });
 
-  it("sends a production employee's rate, and no label as null", () => {
+  it("sends a production employee's Overall Shift Salary with its two parts, and no label as null", () => {
     const body = createBody(
-      filled({ category: "production", payCycle: "weekly", salaryPerShift: "650", labelId: "", branchId: "2" }),
+      filled({
+        category: "production",
+        payCycle: "weekly",
+        shiftSalary: "350",
+        others: "100",
+        labelId: "",
+        branchId: "2",
+      }),
     );
-    expect(body).toMatchObject({ employmentType: "production", salaryPerShift: 650, labelId: null, branchId: 2 });
+    expect(body).toMatchObject({
+      employmentType: "production",
+      salaryPerShift: 450,
+      productionSplit: { shiftSalary: "350.00", others: "100.00" },
+      labelId: null,
+      branchId: 2,
+    });
     expect(body).not.toHaveProperty("salaryAmount");
     expect(body).not.toHaveProperty("salaryBreakup");
   });
@@ -653,11 +717,26 @@ describe("the edit form", () => {
       branchId: "1",
       joinDate: "2025-04-01",
       salaryAmount: "18000",
-      salaryPerShift: "",
+      shiftSalary: "",
+      others: "0",
       status: "active",
     });
+    // nothing entered yet: the whole rate is the Per-Day Shift Salary
     const production = editFormFrom(record({ employmentType: "production", salaryPerShift: 650 }), "biweekly");
-    expect(production).toMatchObject({ category: "production", payCycle: "biweekly", salaryPerShift: "650" });
+    expect(production).toMatchObject({
+      category: "production",
+      payCycle: "biweekly",
+      shiftSalary: "650.00",
+      others: "0.00",
+    });
+    const split = editFormFrom(
+      record({
+        employmentType: "production",
+        salaryPerShift: 450,
+        productionSplit: { shiftSalary: 350, others: 100, overall: 450, recorded: true },
+      }),
+    );
+    expect(split).toMatchObject({ shiftSalary: "350.00", others: "100.00" });
     // a staff employee has no production frequency even if one is sent
     expect(editFormFrom(record(), "weekly").payCycle).toBe("");
     expect(storedSplit(record()).recorded).toBe(true);
@@ -697,11 +776,17 @@ describe("the edit form", () => {
     expect(
       editPayrollBody(
         12,
-        { ...before, category: "production", payCycle: "weekly", salaryPerShift: "700" },
+        { ...before, category: "production", payCycle: "weekly", shiftSalary: "700", others: "" },
         before,
         true,
       ),
-    ).toEqual({ employeeIds: [12], category: "production", payCycle: "weekly", salaryPerShift: 700 });
+    ).toEqual({
+      employeeIds: [12],
+      category: "production",
+      payCycle: "weekly",
+      salaryPerShift: 700,
+      productionSplit: { shiftSalary: "700.00", others: "0.00" },
+    });
     // a split not on record yet is recorded with the save
     const unrecorded = record({ salaryBreakup: null });
     const b2 = editFormFrom(unrecorded);
@@ -729,7 +814,7 @@ describe("the edit form", () => {
     expect(editProblems({ ...staff, salaryAmount: "-5" }, staff, opts).salaryAmount).toBeDefined();
     expect(
       editProblems({ ...editFormFrom(record()), category: "production" }, editFormFrom(record()), opts),
-    ).toMatchObject({ payCycle: FREQUENCY_REQUIRED, salaryPerShift: "Enter the salary per shift (more than 0)" });
+    ).toMatchObject({ payCycle: FREQUENCY_REQUIRED, shiftSalary: "Enter the Per-Day Shift Salary (more than 0)" });
     expect(editProblems({ ...staff, firstName: " ", phone: "12" }, staff, opts)).toMatchObject({
       firstName: "First name is required",
       phone: "Enter a phone number of at least 10 digits",

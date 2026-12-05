@@ -868,3 +868,13 @@ api/salary_revision/scheduler.py
 api/salary_revision/lock.py
 api/tests_salary_revision.py
 api/management/commands/salary_approval_link.py
+api/production_pay_split.py
+api/emergency_loan/__init__.py
+api/emergency_loan/rules.py
+api/emergency_loan/service.py
+api/emergency_loan/urls.py
+api/emergency_loan/views.py
+api/models/emergency_loan.py
+api/tests_emergency_loan.py
+api/production_day_notes.py
+api/tests_production_day_notes.py

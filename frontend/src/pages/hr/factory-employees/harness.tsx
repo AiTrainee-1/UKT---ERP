@@ -35,6 +35,8 @@ type Emp = {
   joinDate: string | null;
   salaryAmount: number | null;
   salaryPerShift: number | null;
+  /** The Overall Shift Salary's two parts as stored ({shiftSalary, others}), null = nothing entered. */
+  productionSplit: { shiftSalary: number; others: number } | null;
   productionPayCycle: Cycle | null;
   shiftId: number | null;
   /** The last day on the shift, once taken off. */
@@ -89,6 +91,7 @@ const emp = (over: Partial<Emp> & Pick<Emp, "id" | "code" | "firstName">): Emp =
   joinDate: "2025-04-01",
   salaryAmount: 18000,
   salaryPerShift: null,
+  productionSplit: null,
   productionPayCycle: null,
   shiftId: null,
   shiftTo: null,
@@ -129,9 +132,25 @@ export type World = {
 
 const copy = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 
+/** The API's productionSplit (production_split.api_json): the stored parts while they add up to the rate, else the whole
+ *  rate as the Per-Day Shift Salary (recorded false); null without a rate. */
+function splitJson(e: Emp) {
+  if (!e.salaryPerShift) return null;
+  const stored = e.productionSplit;
+  if (stored && Math.round((stored.shiftSalary + stored.others) * 100) === Math.round(e.salaryPerShift * 100))
+    return { ...stored, overall: e.salaryPerShift, recorded: true };
+  return { shiftSalary: e.salaryPerShift, others: 0, overall: e.salaryPerShift, recorded: false };
+}
+
+const storedSplit = (raw: unknown): Emp["productionSplit"] => {
+  if (!raw || typeof raw !== "object") return null;
+  const o = raw as { shiftSalary?: unknown; others?: unknown };
+  return { shiftSalary: Number(o.shiftSalary), others: Number(o.others ?? 0) };
+};
+
 function issue(e: Emp): string | null {
   if (e.employmentType === "production") {
-    if (!e.salaryPerShift) return "No salary per shift";
+    if (!e.salaryPerShift) return "No shift salary";
     if (!e.productionPayCycle) return "No pay cycle (in no Production Payroll yet)";
     return null;
   }
@@ -166,6 +185,7 @@ function rowOf(world: World, e: Emp): FactoryEmployee {
     joinDate: e.joinDate,
     salaryAmount: e.salaryAmount,
     salaryPerShift: e.salaryPerShift,
+    productionSplit: e.employmentType === "production" ? splitJson(e) : null,
     productionPayCycle: e.productionPayCycle,
     shift: shift
       ? {
@@ -210,6 +230,7 @@ function recordOf(e: Emp) {
         }
       : null,
     salaryPerShift: e.salaryPerShift,
+    productionSplit: splitJson(e),
     status: e.status,
     joinDate: e.joinDate,
   };
@@ -307,7 +328,7 @@ function payrollOf(world: World, body: Record<string, unknown>) {
   const ok: Emp[] = [];
   for (const e of people) {
     if (production && !(body.salaryPerShift || e.salaryPerShift))
-      refused.push({ employeeId: e.id, code: e.code, name: nameOf(e), reason: "Enter the salary per shift." });
+      refused.push({ employeeId: e.id, code: e.code, name: nameOf(e), reason: "Enter the Per-Day Shift Salary." });
     else if (!production && !(body.salaryAmount || e.salaryAmount))
       refused.push({ employeeId: e.id, code: e.code, name: nameOf(e), reason: "Enter the monthly salary." });
     else ok.push(e);
@@ -317,7 +338,10 @@ function payrollOf(world: World, body: Record<string, unknown>) {
   for (const e of ok) {
     e.employmentType = category;
     e.productionPayCycle = production ? (body.payCycle as Cycle) : null;
-    if (production && body.salaryPerShift) e.salaryPerShift = body.salaryPerShift as number;
+    if (production && body.salaryPerShift) {
+      e.salaryPerShift = body.salaryPerShift as number;
+      e.productionSplit = storedSplit(body.productionSplit);
+    }
     if (!production && body.salaryAmount) e.salaryAmount = body.salaryAmount as number;
     if (production && e.departmentId) {
       cleared.push({ employeeId: e.id, code: e.code, what: "department TRANSPORT" });
@@ -419,6 +443,7 @@ export function installWorld(fetch: Mock, patch: Partial<Pick<World, "canEdit">>
         labelId: (body.labelId as number | null) ?? null,
         salaryAmount: (body.salaryAmount as number) ?? null,
         salaryPerShift: (body.salaryPerShift as number) ?? null,
+        productionSplit: storedSplit(body.productionSplit),
         joinDate: (body.joinDate as string) ?? null,
       });
       world.employees.push(e);

@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { Link } from "wouter";
 import { ChevronRight, Workflow } from "lucide-react";
 import { TYPE_LABEL } from "./logic";
-import { LOAN_ADVANCE_BASE, LOAN_ADVANCE_TITLE, type LoanAdvancePage } from "./routes";
+import { EMERGENCY_LOAN_TITLE, LOAN_ADVANCE_BASE, LOAN_ADVANCE_TITLE, type LoanAdvancePage } from "./routes";
 
 /**
  * The title row of every Loan & Advance page (owner 2026-11-27): the breadcrumb (Loan & Advance › Salary Advance on a
@@ -22,7 +22,8 @@ export default function PageHeading({
   children: ReactNode;
   actions?: ReactNode;
 }) {
-  const title = page === "overview" ? LOAN_ADVANCE_TITLE : TYPE_LABEL[page];
+  const title =
+    page === "overview" ? LOAN_ADVANCE_TITLE : page === "emergency" ? EMERGENCY_LOAN_TITLE : TYPE_LABEL[page];
   return (
     <div className="flex flex-wrap items-start justify-between gap-3" data-testid="loan-advance-heading">
       <div className="min-w-0">

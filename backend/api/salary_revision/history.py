@@ -153,22 +153,35 @@ def production_rate_for_period(emp, start: date, end: date) -> Decimal | None:
 
 
 def production_employee_for_period(emp, start: date, end: date):
-    """The employee as the production payroll of [start, end] must see them: the same object when the rate in force is
-    the profile's, else an UNSAVED copy carrying that period's rate per shift, so pay, the late deduction and the payslip
-    follow the rate of that week. Never saved: the engine does not save the employee."""
-    rate = production_rate_for_period(emp, start, end)
+    """The employee as the production payroll of [start, end] must see them: the same object when the rate in force (and
+    its Per-Day Shift Salary / Others split) is the profile's, else an UNSAVED copy carrying that period's rate and split,
+    so pay, the late deduction, PF / ESI (on the Per-Day Shift Salary part) and the payslip follow that week. Never saved:
+    the engine does not save the employee."""
+    found = _in_force(_approved(emp.pk, R.KIND_PRODUCTION), end)
+    if found is None:
+        return emp  # no approved change: the profile's own rate and split
+    rate = found.amount
+    split = None
+    if rate is not None and rate > 0:
+        parts = production_split.from_json(found.split)
+        if parts is None or production_split.validate(rate, parts) is not None:
+            parts = production_split.default_split(rate)
+        split = production_split.to_json(parts)
     current = emp.salary_per_shift
-    if rate is None and current is None:
-        return emp
-    if rate is not None and current is not None and Decimal(str(rate)) == Decimal(str(current)):
+    same_rate = (rate is None and current is None) or (
+        rate is not None and current is not None and Decimal(str(rate)) == Decimal(str(current))
+    )
+    if same_rate and split == production_split.to_json(production_split.effective_split(emp)):
         return emp
     clone = copy.copy(emp)
     clone.salary_per_shift = rate
+    clone.production_split = split
     return clone
 
 
 def production_split_on(emp, day: date) -> dict | None:
-    """The rate split (camelCase JSON, adding up to the rate) for a period ending on `day`; None without a rate."""
+    """The Per-Day Shift Salary / Others split (camelCase JSON, adding up to the rate) for a period ending on `day`; None
+    without a rate."""
     found = _in_force(_approved(emp.pk, R.KIND_PRODUCTION), day)
     if found is None:
         return production_split.to_json(production_split.effective_split(emp))

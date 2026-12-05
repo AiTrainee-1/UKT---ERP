@@ -75,7 +75,10 @@ EMP_ID_COLS = (
     ColumnSpec("employeeCode", "Emp Code", TEXT, 0.8),
     ColumnSpec("employeeName", "Employee", TEXT, 1.7),
 )
-DEDUCTION_COLS = (
+# the Emergency Term Loan EMI(s) (staff, 2026-12-05): a deduction column of its own right after Advance, blank on a
+# production line; the production-only report leaves it out
+EMERGENCY_COL = _money("emergencyLoan", "Emergency Term Loan", 1.1)
+PRODUCTION_DEDUCTION_COLS = (
     _money("pf", "PF", 1.1),
     _money("esi", "ESI", 1.1),
     _money("tds", "TDS", 1.0),
@@ -84,10 +87,29 @@ DEDUCTION_COLS = (
     _money("totalDeduction", "Total deductions", 1.2),
     _money("net", "Net pay", 1.35),
 )
+DEDUCTION_COLS = (*PRODUCTION_DEDUCTION_COLS[:4], EMERGENCY_COL, *PRODUCTION_DEDUCTION_COLS[4:])
 PAYMENT_COL = ColumnSpec("payment", "Payment", BADGE, 1.0, align="center")
 REMARKS_COL = ColumnSpec("remarks", "Remarks", TEXT, 1.5)
 UNIT_COL = ColumnSpec("unit", "Unit", TEXT, 0.6, align="center")
-MONEY_KEYS = ("gross", "ot", "bonus", "earned", "pf", "esi", "tds", "advance", "others", "totalDeduction", "net")
+MONEY_KEYS = (
+    "gross", "ot", "bonus", "earned", "pf", "esi", "tds", "advance", "emergencyLoan", "others", "totalDeduction", "net",
+)  # fmt: skip
+# the production salary structure (2026-12-05): Overall Shift Salary = Per-Day Shift Salary + Others, and what each part
+# paid (Shift Salary + Others (wages) = Gross); from the payroll's own record (payroll_statement_views._production_values),
+# blank on a staff line
+SPLIT_RATE_COLS = (
+    _money("shiftSalaryRate", "Per-Day Shift Salary", 0.9, total=False),
+    _money("othersRate", "Others / shift", 0.8, total=False),
+)
+SPLIT_AMOUNT_COLS = (
+    _money("shiftSalaryAmount", "Shift Salary", 1.15),
+    _money("othersAmount", "Others (wages)", 1.0),
+)
+SPLIT_NOTE = (
+    "Rate / shift = the Overall Shift Salary = Per-Day Shift Salary + Others (from 5 Dec 2026); Shift Salary and Others "
+    "(wages) = what each part paid (together = Gross). A payroll from before, or a worker with no split recorded, paid "
+    "the whole rate as Per-Day Shift Salary (Others 0). PF / ESI are taken from the Per-Day Shift Salary part."
+)
 
 NET_NOTE = (
     "Net pay is the payroll's saved net (Payroll.final_salary), exactly as the Payroll pages show it: since 10 Nov 2026 "
@@ -96,12 +118,17 @@ NET_NOTE = (
 )
 DEDUCTION_NOTE = (
     "Other deductions = the late and permission deduction plus anything HR added; Total deductions = PF + ESI + TDS + "
+    "Advance + Emergency Term Loan + Other deductions (the payroll's saved total). Emergency Term Loan = the month's "
+    "Emergency Term Loan EMI(s), staff only (blank on a production line): never part of Advance or Other deductions."
+)
+PRODUCTION_DEDUCTION_NOTE = (  # the production-only report (no Emergency Term Loan column): the note as it was
+    "Other deductions = the late and permission deduction plus anything HR added; Total deductions = PF + ESI + TDS + "
     "Advance + Other deductions (the payroll's saved total)."
 )
 
 
 def _deductions(v: dict) -> dict:
-    return {k: v.get(k) for k in ("pf", "esi", "tds", "advance", "others", "totalDeduction", "net")}
+    return {k: v.get(k) for k in ("pf", "esi", "tds", "advance", "emergencyLoan", "others", "totalDeduction", "net")}
 
 
 def _remarks(v: dict, extra: list[str]) -> str | None:
@@ -194,6 +221,7 @@ STATEMENT_COLUMNS = (
     _money("lopAmount", "LOP amount", 1.3),
     ColumnSpec("shifts", "Shifts paid", NUMBER, 0.75),
     _money("gross", "Gross", 1.35),
+    *SPLIT_AMOUNT_COLS,
     _money("ot", "OT pay", 1.0),
     _money("bonus", "Bonus", 0.9),
     _money("earned", "Gross earned", 1.35),
@@ -202,7 +230,7 @@ STATEMENT_COLUMNS = (
     REMARKS_COL,
     UNIT_COL,
 )
-STATEMENT_SUM_KEYS = ("lopAmount", *MONEY_KEYS)
+STATEMENT_SUM_KEYS = ("lopAmount", *MONEY_KEYS, "shiftSalaryAmount", "othersAmount")
 
 
 def payroll_line(p: Payroll, v: dict, dept: str, overlap: bool = False) -> dict:
@@ -219,6 +247,10 @@ def payroll_line(p: Payroll, v: dict, dept: str, overlap: bool = False) -> dict:
         "cycle": C.cycle_text(p),
         "salary": C.money(p.base_salary) if staff else None,
         "rate": None if staff else v.get("rate"),
+        "shiftSalaryRate": None if staff else v.get("shiftSalaryRate"),
+        "othersRate": None if staff else v.get("othersRate"),
+        "shiftSalaryAmount": None if staff else v.get("shiftSalaryAmount"),
+        "othersAmount": None if staff else v.get("othersAmount"),
         "daysPaid": v.get("totalDays") if staff else v.get("days"),
         "daysWorked": None if staff else v.get("worked"),
         "absent": None if staff else v.get("absent"),
@@ -288,6 +320,7 @@ def _statement_run(ctx) -> ReportResult:
         "LOP days = the company days of the month not paid (absent, unpaid leave, the missing part of a half or quarter "
         "day); LOP amount = Monthly salary - Gross, the pay lost to them. It is already out of Gross, so it is NOT part "
         "of Total deductions (staff only).",
+        SPLIT_NOTE,
         DEDUCTION_NOTE,
         NET_NOTE,
         C.PAYMENT_WORDS,
@@ -327,15 +360,17 @@ PRODUCTION_COLUMNS = (
     ColumnSpec("department", "Department", TEXT, 1.4),
     ColumnSpec("designation", "Designation", TEXT, 1.3),
     _money("rate", "Rate / shift", 0.9, total=False),
+    *SPLIT_RATE_COLS,
     ColumnSpec("daysPaid", "Days paid", NUMBER, 0.8),
     ColumnSpec("daysWorked", "Days worked", NUMBER, 0.8),
     ColumnSpec("absent", "Absent", NUMBER, 0.8),
     ColumnSpec("late", "Late days", INTEGER, 0.7),
     ColumnSpec("shifts", "Shifts", NUMBER, 0.8, total="sum"),
     _money("gross", "Gross", 1.15),
+    *SPLIT_AMOUNT_COLS,
     _money("bonus", "Bonus", 0.9),
     _money("earned", "Gross earned", 1.2),
-    *DEDUCTION_COLS,
+    *PRODUCTION_DEDUCTION_COLS,
     PAYMENT_COL,
     REMARKS_COL,
     UNIT_COL,
@@ -343,6 +378,8 @@ PRODUCTION_COLUMNS = (
 PRODUCTION_SUM_KEYS = (
     "shifts",
     "gross",
+    "shiftSalaryAmount",
+    "othersAmount",
     "bonus",
     "earned",
     "pf",
@@ -458,7 +495,8 @@ def _production_run(ctx) -> ReportResult:
         "Days paid = the days this payslip pays (after a change of pay cycle only the days no other payroll paid: Remarks "
         "PART PERIOD / INCL. CATCH-UP); Shifts = the shifts earned (a day earns 0.25 to 1.5 and more); Gross = Shifts x "
         "Rate / shift; Gross earned = Gross + Bonus.",
-        DEDUCTION_NOTE,
+        SPLIT_NOTE,
+        PRODUCTION_DEDUCTION_NOTE,
         NET_NOTE,
         C.PAYMENT_WORDS,
     ]
@@ -534,6 +572,7 @@ STAFF_SUM_KEYS = (
     "esi",
     "tds",
     "advance",
+    "emergencyLoan",
     "others",
     "totalDeduction",
     "net",
@@ -635,6 +674,7 @@ DEPARTMENT_COLUMNS = (
     _money("esi", "ESI", 1.1),
     _money("tds", "TDS", 1.0),
     _money("advance", "Advance", 1.05),
+    EMERGENCY_COL,
     _money("others", "Other deductions", 1.1),
     _money("totalDeduction", "Total deductions", 1.2),
     _money("net", "Net pay", 1.35),
@@ -643,7 +683,7 @@ DEPARTMENT_COLUMNS = (
     _money("employerCost", "Employer cost", 1.25),
 )
 DEPARTMENT_SUM_KEYS = tuple(c.key for c in DEPARTMENT_COLUMNS if c.total)
-_DEPT_MONEY = ("earned", "pf", "esi", "tds", "advance", "others", "totalDeduction", "net")
+_DEPT_MONEY = ("earned", "pf", "esi", "tds", "advance", "emergencyLoan", "others", "totalDeduction", "net")
 
 
 def _department_run(ctx) -> ReportResult:
@@ -719,7 +759,8 @@ register(
         id="salary-statement",
         title="Salary Statement",
         description="One month's pay, staff and production together: days or shifts paid, gross, OT, bonus, PF, ESI, "
-        "TDS, advance, other deductions, net and payment status per employee, with department sub totals.",
+        "TDS, advance, Emergency Term Loan, other deductions, net and payment status per employee, with department sub "
+        "totals.",
         category=C.CATEGORY,
         modules=MODULES_BOTH,
         icon="FileSpreadsheet",

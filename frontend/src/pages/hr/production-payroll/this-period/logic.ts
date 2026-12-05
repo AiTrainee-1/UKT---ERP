@@ -1,5 +1,6 @@
 import type { TableColumn } from "@/components/payroll/kit/export-table";
 import { dateShort, dateTime, inr, plural } from "@/components/payroll/kit/format";
+import { rateSplitOr } from "@/components/payroll/kit/rate-split";
 import type {
   PayCategory,
   PermissionLevel,
@@ -268,6 +269,21 @@ export const PAYROLL_REPORT_COLUMNS: TableColumn<ProductionPayrollItem>[] = [
   },
   { key: "shifts", label: "Shifts", width: 10, type: "number", value: (r) => r.presentDays },
   { key: "gross", label: "Gross", width: 14, type: "money", value: (r) => r.grossSalary },
+  // the salary structure (2026-12-05): what the Per-Day Shift Salary and Others paid (a row from before: all Per-Day)
+  {
+    key: "shiftSalaryAmount",
+    label: "Per-Day Shift Salary",
+    width: 14,
+    type: "money",
+    value: (r) => rateSplitOr(r.rateSplit, null, r.grossSalary).shiftSalaryAmount,
+  },
+  {
+    key: "othersAmount",
+    label: "Others",
+    width: 12,
+    type: "money",
+    value: (r) => rateSplitOr(r.rateSplit, null, r.grossSalary).othersAmount,
+  },
   { key: "bonus", label: "Excess", width: 12, type: "money", value: (r) => r.bonus },
   { key: "deductions", label: "Deductions", width: 14, type: "money", value: (r) => r.deductions },
   { key: "net", label: "Net", width: 14, type: "money", value: (r) => r.finalSalary },

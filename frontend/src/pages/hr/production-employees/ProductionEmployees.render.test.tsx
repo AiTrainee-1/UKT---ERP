@@ -77,8 +77,8 @@ const row = (id: number, name: string, over: Partial<ProductionEmployeeRow> = {}
 });
 
 const ROWS: ProductionEmployeeRow[] = [
-  row(1, "Ravi Kumar", { salaryPerShift: null }),
-  row(2, "Mani Selvam"),
+  row(1, "Ravi Kumar", { salaryPerShift: null, productionSplit: null }),
+  row(2, "Mani Selvam", { productionSplit: { shiftSalary: 550, others: 100, overall: 650, recorded: true } }),
   row(3, "Selvi Rani", {
     payCycle: "biweekly",
     lastPayroll: { periodStart: "2026-02-02", periodEnd: "2026-02-15", status: "pending", payCycle: "biweekly" },
@@ -343,7 +343,12 @@ describe("the Production Employees page", () => {
     const mani = must("pe-row-P002");
     expect(text(mani)).toContain("₹650");
     expect(mani.querySelector('[data-testid="pe-rate-unset"]')).toBeNull();
+    // the Overall Shift Salary with its Per-Day Shift Salary + Others
+    expect(text(mani.querySelector('[data-testid="pe-rate"]'))).toBe("₹650 · 550 + 100");
     const selvi = must("pe-row-P003");
+    // no split recorded: the whole rate is the Per-Day Shift Salary, nothing more to show
+    expect(text(selvi.querySelector('[data-testid="pe-rate"]'))).toBe("₹650");
+    expect(selvi.querySelector('[data-testid="pe-rate-split"]')).toBeNull();
     expect(selvi.querySelector<HTMLElement>('[data-testid="pe-cycle-chip"]')?.dataset.cycle).toBe("biweekly");
     expect(text(selvi)).toContain("2 Feb - 15 Feb 2026");
     expect(text(selvi)).toContain("Pending");

@@ -1,6 +1,7 @@
 import type { Employee } from "@/lib/api-client";
+import { OTHERS_LABEL, OVERALL_LABEL, SHIFT_SALARY_LABEL } from "@/lib/production-split";
 import { SPLIT_FIELDS } from "@/lib/salary-split";
-import { PROBLEM_STATUSES, STATUS_HEADER } from "./config";
+import { OLD_RATE_HEADER, PROBLEM_STATUSES, STATUS_HEADER } from "./config";
 import type { BulkCounts, Category, ListStatus, MissingEmployee, RemovalAction, RowReport, RowStatus } from "./types";
 
 /** Employees of one kind and state: Active, or anything that is not active. */
@@ -72,7 +73,14 @@ export function cellValue(emp: Employee, header: string): string | number {
       return cap(e.salaryType);
     case "Salary Amount":
       return e.salaryAmount ?? "";
-    case "Salary Per Shift":
+    // production (owner 2026-12-05): Per-Day Shift Salary + Others = the Overall Shift Salary; nothing recorded = the
+    // whole rate is the Per-Day Shift Salary. A worker with no rate has all three blank (a lone 0 Others is refused).
+    case SHIFT_SALARY_LABEL:
+      return e.productionSplit?.shiftSalary ?? e.salaryPerShift ?? "";
+    case OTHERS_LABEL:
+      return e.productionSplit?.others ?? (e.salaryPerShift != null ? 0 : "");
+    case OVERALL_LABEL:
+    case OLD_RATE_HEADER:
       return e.salaryPerShift ?? "";
     case "Bank Name":
       return e.bankName ?? "";

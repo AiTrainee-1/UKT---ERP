@@ -48,6 +48,7 @@ from rest_framework.decorators import api_view
 from rest_framework.request import Request
 from rest_framework.response import Response
 
+from . import production_pay_split as pay_split
 from . import production_payment_batches as batches
 from . import production_period_lists as lists
 from . import production_period_workflow as wf
@@ -540,7 +541,9 @@ def production_batch_download_bank_file(request: Request):
 
 
 def _new_joiner_row(payroll: Payroll, slip, moves: dict) -> dict:
-    row = list_row(payroll)
+    # (2026-12-05) with what its Per-Day Shift Salary and Others parts paid (the slip's rateSplit)
+    bd = getattr(slip, "breakdown_details", None)
+    row = list_row(payroll, pay_split.split_of(bd, gross=payroll.gross_salary) if bd else None)
     emp = payroll.employee
     joined = wf.joined_in(emp, payroll.period_start, payroll.period_end)
     found = moves.get(payroll.employee_id)

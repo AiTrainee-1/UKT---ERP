@@ -1,5 +1,12 @@
 import { Link } from "wouter";
 import { ArrowRight, Lock } from "lucide-react";
+import {
+  OTHERS_LABEL,
+  OVERALL_LABEL,
+  SHIFT_SALARY_LABEL,
+  productionSplitOrDefault,
+  type ProductionSplitJson,
+} from "@/lib/production-split";
 import { SPLIT_FIELDS, type SalaryBreakup } from "@/lib/salary-split";
 import { cn } from "@/lib/utils";
 import type { RevisionKind } from "./requests/api";
@@ -22,6 +29,7 @@ export default function LockedSalary({
   amount,
   label,
   split,
+  productionSplit,
   className,
   testId = "locked-salary",
 }: {
@@ -31,11 +39,17 @@ export default function LockedSalary({
   label?: string;
   /** The split to show under the amount (read-only), when there is one. */
   split?: Partial<SalaryBreakup> | null;
+  /** Production: the Overall Shift Salary's two parts as the API sends them (null = nothing entered: whole rate). Shown
+   *  only when given. */
+  productionSplit?: ProductionSplitJson | null;
   className?: string;
   testId?: string;
 }) {
   const production = kind === "production";
-  const parts = split ? SPLIT_FIELDS.filter((f) => Number(split[f.key] ?? 0) !== 0) : [];
+  const parts = split && !production ? SPLIT_FIELDS.filter((f) => Number(split[f.key] ?? 0) !== 0) : [];
+  const shiftParts =
+    production && productionSplit !== undefined ? productionSplitOrDefault(productionSplit, amount ?? null) : null;
+  const notEntered = !!shiftParts && productionSplit?.recorded !== true;
   return (
     <div
       className={cn("space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3", className)}
@@ -43,7 +57,7 @@ export default function LockedSalary({
     >
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
-          <p className="text-[11px] text-muted-foreground">{label ?? (production ? "Salary per shift" : "Salary")}</p>
+          <p className="text-[11px] text-muted-foreground">{label ?? (production ? OVERALL_LABEL : "Salary")}</p>
           <p className="text-lg font-bold tabular-nums text-slate-900" data-testid={`${testId}-amount`}>
             {rupees(Number(amount))}
             {production && <span className="text-xs font-normal text-muted-foreground">/shift</span>}
@@ -65,6 +79,23 @@ export default function LockedSalary({
               <dd className="tabular-nums text-slate-800">{rupees(Number(split?.[f.key] ?? 0))}</dd>
             </div>
           ))}
+        </dl>
+      )}
+      {shiftParts && (
+        <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs sm:grid-cols-4" data-testid={`${testId}-split`}>
+          <div className="min-w-0">
+            <dt className="truncate text-muted-foreground">{SHIFT_SALARY_LABEL}</dt>
+            <dd className="tabular-nums text-slate-800">{rupees(Number(shiftParts.shiftSalary))}</dd>
+          </div>
+          <div className="min-w-0">
+            <dt className="truncate text-muted-foreground">{OTHERS_LABEL}</dt>
+            <dd className="tabular-nums text-slate-800">{rupees(Number(shiftParts.others))}</dd>
+          </div>
+          {notEntered && (
+            <p className="col-span-2 self-end text-[11px] text-muted-foreground" data-testid={`${testId}-not-entered`}>
+              Not entered: the whole rate is counted as the {SHIFT_SALARY_LABEL}.
+            </p>
+          )}
         </dl>
       )}
       <p className="flex items-center gap-1.5 text-[11px] text-muted-foreground">

@@ -3,6 +3,7 @@ import { AlertTriangle, ArrowRight, ArrowUpRight, CalendarClock, CheckCircle2, P
 import { Link } from "wouter";
 import { dateShort, inr, plural } from "@/components/payroll/kit/format";
 import { SEVERITY_META } from "@/components/payroll/kit/issue-meta";
+import { hasOthers, profileSplit, rateSplitOf, rateWithParts } from "@/components/payroll/kit/rate-split";
 import { Avatar, Chip } from "@/components/payroll/kit/parts";
 import type { PayrollIssueSummary } from "@/components/payroll/panels/filters";
 import { classifySkipReason } from "@/components/payroll/panels/skipped";
@@ -117,6 +118,10 @@ function RosterRowImpl({
   const p = e.payroll;
   const code = e.employeeCode;
   const hasRate = e.salaryPerShift != null && e.salaryPerShift > 0;
+  // the salary structure (2026-12-05): Overall Shift Salary = Per-Day Shift Salary + Others (the profile's now), and what
+  // each part of this period's payslip paid
+  const rate = profileSplit(e.productionSplit, e.salaryPerShift);
+  const paidSplit = rateSplitOf(p?.rateSplit);
   const fix = state === "blocked" ? classifySkipReason(e.blockedReason ?? "", e.employeeId) : null;
   // after a pay-cycle change: which days this payslip pays (a blocked row already says why in its reason)
   const coverage = state === "blocked" ? null : coverageLines(e.coverage);
@@ -189,7 +194,13 @@ function RosterRowImpl({
             {e.departmentName && <> · {e.departmentName}</>}
             {" · "}Rate{" "}
             {hasRate ? (
-              <span className="font-semibold text-gray-700">{inr(e.salaryPerShift)} / shift</span>
+              <span
+                className="font-semibold text-gray-700"
+                title="Overall Shift Salary (Per-Day Shift Salary + Others)"
+                data-testid={`pcp-roster-rate-${code}`}
+              >
+                {rateWithParts(rate.overall, rate.shiftSalary, rate.others, " / shift")}
+              </span>
             ) : (
               <span className="font-semibold text-amber-700">Not set</span>
             )}
@@ -259,7 +270,18 @@ function RosterRowImpl({
             </div>
             <div>
               <dt className="text-[11px] text-muted-foreground">Gross</dt>
-              <dd className="text-xs font-bold tabular-nums text-gray-800">{inr(p.grossSalary)}</dd>
+              <dd className="text-xs font-bold tabular-nums text-gray-800">
+                {inr(p.grossSalary)}
+                {paidSplit && hasOthers(paidSplit) && (
+                  <span
+                    className="block text-[10px] font-medium text-muted-foreground"
+                    title="Per-Day Shift Salary + Others"
+                    data-testid={`pcp-roster-gross-split-${code}`}
+                  >
+                    {inr(paidSplit.shiftSalaryAmount)} + {inr(paidSplit.othersAmount)}
+                  </span>
+                )}
+              </dd>
             </div>
             <div>
               <dt className="text-[11px] text-muted-foreground">Net</dt>

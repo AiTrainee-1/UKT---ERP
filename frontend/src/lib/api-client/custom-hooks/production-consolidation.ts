@@ -22,6 +22,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { downloadBlob } from "@/lib/exportUtils";
 import { filenameFromDisposition } from "@/lib/report-download";
 import { customFetch, getApiOrigin } from "../custom-fetch";
+import type { ProductionSplitNow } from "./payroll";
 import type { SalaryStatement, StatementRow } from "./payroll-insights";
 import type { CyclePeriod, PayCycle } from "./production-cycles";
 import type { ProductionPaymentBatch, ProductionPeriodPagesStatus } from "./production-payroll-pages";
@@ -232,6 +233,9 @@ export type WindowTotals = {
   days: number;
   shifts: number;
   gross: number;
+  /** (2026-12-05) What the Per-Day Shift Salary and Others paid, the weeks added up (absent from an older server). */
+  shiftSalaryAmount?: number;
+  othersAmount?: number;
   bonus: number;
   pf: number;
   esi: number;
@@ -371,6 +375,11 @@ export type WindowWorkerWeek = CyclePeriod & {
   deductions?: number;
   net?: number;
   rate?: number;
+  /** (2026-12-05) The week's Per-Day Shift Salary and Others (rates) and what each paid; absent from an older server. */
+  shiftSalaryRate?: number | null;
+  othersRate?: number | null;
+  shiftSalaryAmount?: number;
+  othersAmount?: number;
   paymentStatus?: string;
   paidAt?: string | null;
   onHold?: boolean;
@@ -394,6 +403,8 @@ export type WindowWorker = {
   /** Their category now (may differ from the window's after a move). */
   category: PayCycle | null;
   salaryPerShift: number | null;
+  /** (2026-12-05) The profile's Per-Day Shift Salary + Others now (null without a rate; absent from an older server). */
+  productionSplit?: ProductionSplitNow | null;
   bankIssue: string | null;
   weeks: WindowWorkerWeek[];
   /** The sums of their weeks in the window's payroll (in payroll + paid). */

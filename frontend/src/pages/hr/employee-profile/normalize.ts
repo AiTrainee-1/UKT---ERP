@@ -190,7 +190,7 @@ export function sectionsFromEmployee(e: Obj): ProfileSections {
     },
     bank: pick(e, ["bankName", "bankAccount", "bankIfsc"]),
     governmentIds: pick(e, ["idProof"]),
-    salary: pick(e, ["salaryType", "salaryAmount", "salaryPerShift", "salaryBreakup"]),
+    salary: pick(e, ["salaryType", "salaryAmount", "salaryPerShift", "salaryBreakup", "productionSplit"]),
     statutory: pick(e, ["pfNumber", "esiNumber", "uanNumber", "coEmpEnabled", "tdsEnabled", "tdsPercent"]),
     other: null,
     education: null,

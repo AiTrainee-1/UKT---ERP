@@ -84,10 +84,14 @@ export const BASIS_LABEL: Record<string, string> = {
   total: "Full monthly salary",
 };
 
-/** A Production worker has no monthly salary: the rules are tested on the monthly equivalent of the period's pay. */
+/**
+ * A Production worker has no monthly salary: the rules are tested on the monthly equivalent of the period's pay. Since
+ * 2026-12-05 PF / ESI are on the Per-Day Shift Salary part of it (Overall Shift Salary = Per-Day Shift Salary + Others),
+ * so both "part" bases read the same (the backend twin is payroll_insights.PRODUCTION_BASIS_WORDS).
+ */
 export const PRODUCTION_BASIS_LABEL: Record<string, string> = {
-  basic: "Basic part of the monthly equivalent pay",
-  first_portion: "First 50% of the monthly equivalent pay",
+  basic: "Per-Day Shift Salary part of the monthly equivalent pay",
+  first_portion: "Per-Day Shift Salary part of the monthly equivalent pay",
   total: "Monthly equivalent pay",
 };
 
@@ -144,8 +148,14 @@ function ruleNotes(rule: StatutoryRuleMatch, what: string, production: boolean):
 function noRuleNotes(what: string, statutory: PayrollStatutory, production: boolean): string[] {
   const e = statutory.eligibility;
   if (!e) return [`No ${what} rule in Settings covers this employee's salary, so none is deducted.`];
+  // production: "Per-Day Shift Salary" is a name, so it keeps its capitals; the two part bases read the same, so an
+  // equal second amount is not repeated
+  const parts =
+    e.firstPortion === e.basic
+      ? `${PRODUCTION_BASIS_LABEL.basic} ${inr2(e.basic)}`
+      : `${PRODUCTION_BASIS_LABEL.basic} ${inr2(e.basic)}, ${PRODUCTION_BASIS_LABEL.first_portion} ${inr2(e.firstPortion)}`;
   const seen = production
-    ? `${PRODUCTION_BASIS_LABEL.basic.toLowerCase()} ${inr2(e.basic)}, ${PRODUCTION_BASIS_LABEL.first_portion.toLowerCase()} ${inr2(e.firstPortion)} or ${PRODUCTION_BASIS_LABEL.total.toLowerCase()} ${inr2(e.total)}`
+    ? `${parts} or ${PRODUCTION_BASIS_LABEL.total.toLowerCase()} ${inr2(e.total)}`
     : `Basic salary ${inr2(e.basic)}, Basic + DA + Retaining Allowance ${inr2(e.firstPortion)} or full salary ${inr2(e.total)}`;
   return [`No ${what} rule covers this employee's ${seen}.`];
 }
@@ -172,7 +182,10 @@ export function explainStatutory(
         { label: basisLabel("basic", production), amount: e.basic },
         { label: basisLabel("first_portion", production), amount: e.firstPortion },
         { label: basisLabel("total", production), amount: e.total },
-      ]
+      ].filter(
+        // production's two part bases share one label: an equal pair is shown once
+        (item, i, all) => all.findIndex((x) => x.label === item.label && x.amount === item.amount) === i,
+      )
     : [];
 
   if (statutory.category === "co_emp") {

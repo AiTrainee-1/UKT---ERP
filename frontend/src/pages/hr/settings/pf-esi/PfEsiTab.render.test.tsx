@@ -337,8 +337,11 @@ describe("Settings -> PF & ESI: what it shows", () => {
     expect(text(`[data-testid="${example}-pf"]`)).toContain(
       'rule 1 "Production PF" fits - Full monthly salary ₹30,000.00',
     );
-    expect(text(`[data-testid="${example}-pf"]`)).toContain("12% of ₹3,750.00 = ₹450.00");
+    // PF is on the Per-Day Shift Salary part of the pay (owner 2026-12-05): all of it until a part is typed
+    expect(text(`[data-testid="${example}-pf"]`)).toContain("12% of ₹7,500.00 = ₹900.00");
     expect(text(`[data-testid="${example}-esi"]`)).toContain("there are no ESI rules");
+    await page!.type("#prod-example-shift", "3750");
+    expect(text(`[data-testid="${example}-pf"]`)).toContain("12% of ₹3,750.00 = ₹450.00");
     await choose("#prod-example-cycle", "monthly");
     expect(text(`[data-testid="${example}"]`)).toContain("monthly estimate of ₹7,500.00");
     expect(text(`[data-testid="${example}-pf"]`)).toContain("12% of ₹3,750.00 = ₹450.00");

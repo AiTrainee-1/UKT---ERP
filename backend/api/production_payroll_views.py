@@ -46,6 +46,7 @@ from rest_framework.decorators import api_view
 from rest_framework.request import Request
 from rest_framework.response import Response
 
+from . import production_pay_split as pay_split
 from . import production_period_workflow as workflow
 from .auth import require_hr
 from .branch_scope import get_branch_scope, scope_to_branch
@@ -89,6 +90,7 @@ from .production_period import (
     recent_cycle_periods,
     resolve_cycle_period,
 )
+from .salary_revision import production_split
 from .user_settings import settings_for
 
 NO_RATE = "No Salary Per Shift set on this employee's profile"
@@ -559,6 +561,8 @@ def production_period_status(request: Request) -> Response:
     existing = {
         p.employee_id: p for p in Payroll.objects.filter(employee_id__in=ids, period_start=start, period_end=end)
     }
+    # (2026-12-05) what the Per-Day Shift Salary and Others parts paid on each payslip (its slip's rateSplit)
+    splits = pay_split.for_payrolls(existing.values())
     # which days of the period each employee's payroll pays (or would pay): days other payroll already paid are left
     # out, catch-up days after a cycle change are added (production_coverage.py)
     plans = plans_for_employees(ids, start, end, cycle)
@@ -619,12 +623,18 @@ def production_period_status(request: Request) -> Response:
                 "name": _name(emp),
                 "departmentName": emp.department.name if emp.department_id else None,
                 "salaryPerShift": float(emp.salary_per_shift) if emp.salary_per_shift is not None else None,
+                # (2026-12-05) the profile's Overall Shift Salary as Per-Day Shift Salary + Others (null without a rate)
+                "productionSplit": production_split.api_json(emp),
                 # (2026-12-04) the worker's pay category now, and the one their row of the period is stamped with (the page
                 # that pays it); "unassigned" = no category: generated, never paid or exported until assigned
                 "category": category_of(emp),
                 "categoryLabel": CATEGORY_LABELS[category_of(emp)],
                 "stampedCategory": (payroll.pay_category or payroll.pay_cycle) if payroll is not None else None,
-                "payroll": _payroll_json(payroll, _name(emp)) if payroll is not None else None,
+                "payroll": (
+                    {**_payroll_json(payroll, _name(emp)), "rateSplit": splits.get(payroll.id)}
+                    if payroll is not None
+                    else None
+                ),
                 "blockedReason": blocked,
                 # the days the payslip pays (or would pay), the days of the period another payroll already paid, and any
                 # catch-up days after a pay-cycle change; `partial` false = the whole period, as usual
@@ -1088,17 +1098,20 @@ def production_payroll_list(request: Request) -> Response:
         return _error("employeeId and limit must be numbers and periodStart / periodEnd must be dates (YYYY-MM-DD)")
 
     window = list(qs.defer("employee__photo_url")[: limit + 1])
-    response = Response([list_row(p) for p in window[:limit]])
+    splits = pay_split.for_payrolls(window[:limit])
+    response = Response([list_row(p, splits.get(p.id)) for p in window[:limit]])
     if len(window) > limit:
         response["X-Truncated"] = "true"
     return response
 
 
-def list_row(p: Payroll) -> dict:
+def list_row(p: Payroll, rate_split: dict | None = None) -> dict:
     """One production payroll as the cycle pages list it: the payroll with the worker's code, department and bank
-    details (the bank file is built from these rows)."""
+    details (the bank file is built from these rows), and (2026-12-05) what its Per-Day Shift Salary and Others parts
+    paid (`rate_split`, production_pay_split.for_payrolls; null when its slip has no breakdown)."""
     emp = p.employee
     row = _payroll_json(p, _name(emp))
+    row["rateSplit"] = rate_split
     row["employeeCode"] = emp.employee_code
     row["bankAccount"] = emp.bank_account or ""
     row["bankIfsc"] = emp.bank_ifsc or ""

@@ -32,7 +32,7 @@ from .models import Payroll
 from .pf_esi import d2
 from .payroll_calendar import calendar_extras
 from .payroll_day_marks import attach_marks
-from .payroll_details_extras import casual_leave_block, loans_block, overtime_block
+from .payroll_details_extras import casual_leave_block, emergency_loan_card, loans_block, overtime_block
 from .payroll_insights import (
     KIND_LEGACY,
     KIND_PRODUCTION,
@@ -591,6 +591,18 @@ def _details_response(request: Request, pk: int, wanted: str) -> Response:
             calendar_start = min(calendar_start, date.fromisoformat(str(part["from"])[:10]))
         except (KeyError, TypeError, ValueError):
             continue
+    # production (owner 2026-12-05, payroll 31307): how the engine counted each day's punches, and a "missing punch" issue
+    # for a day judged on an odd number of punches. Only here (one payroll), never on the lists (a query per row there).
+    workings: dict[str, dict] = {}
+    if kind == KIND_PRODUCTION and bd is not None:
+        from .payroll_insights import _Emitter
+        from .production_day_notes import day_workings, unpaired_punch_issues
+
+        workings = day_workings(emp, calendar_start, date.fromisoformat(period["end"]))
+        em = _Emitter(payroll, kind)
+        unpaired_punch_issues(em, workings, {str(d.get("date"))[:10] for d in (bd.get("days") or [])})
+        if em.items:
+            issues = sort_issues([*issues, *em.items])
     calendar_days, off_days, sync = (
         calendar_extras(
             emp,
@@ -602,6 +614,10 @@ def _details_response(request: Request, pk: int, wanted: str) -> Response:
         if kind != KIND_LEGACY and bd is not None
         else ([], [], {"live": False, "syncedAt": None, "changedDays": 0})
     )
+    for day in calendar_days:
+        working = workings.get(str(day.get("date"))[:10])
+        if working:
+            day["shiftWorking"] = working["note"]
     # a day of the period another payroll already paid (pay-cycle change) says so on the calendar
     paid_elsewhere = {}
     for part in (coverage or {}).get("alreadyPaid") or []:
@@ -655,6 +671,8 @@ def _details_response(request: Request, pk: int, wanted: str) -> Response:
             # staff (owner 2026-12-02, read-only): Casual Leave of the month, and the Salary Advance / Term Loan cards
             "casualLeave": casual_leave_block(emp, payroll.year, payroll.month) if staff else None,
             "loans": loans_block(emp, payroll.year, payroll.month, bd) if staff else None,
+            # additive (2026-12-05): the Emergency Term Loan card (same shape as a loans card), staff only; null when none
+            "emergencyLoan": emergency_loan_card(emp, payroll.year, payroll.month, bd) if staff else None,
             # staff (2026-12-02): the month's overtime and its claims, for the Overtime card of Pay & deductions
             "overtime": overtime_block(emp, payroll.year, payroll.month, payroll.ot_amount) if staff else None,
             "notes": "\n".join(notes) or None,

@@ -69,9 +69,10 @@ SLIP_MODULES = ("salary_slip", "payroll", "production_payroll")
 SLIP_FULL = ("payroll", "salary_slip")
 
 SLIP_NOTES = [
-    "Total earnings = gross pay + overtime. Late / other deductions = total deductions less PF, ESI, TDS and advance: for "
-    "staff it is the late-detection deduction (printed on the slip as 'Other Deductions'). TDS is deducted only from "
-    "employees added to TDS (Employees > Co Emp > TDS); it is 0 for everyone else.",
+    "Total earnings = gross pay + overtime. Late / other deductions = total deductions less PF, ESI, TDS, advance and "
+    "the Emergency Term Loan: for staff it is the late-detection deduction (printed on the slip as 'Other Deductions'). "
+    "TDS is deducted only from employees added to TDS (Employees > Co Emp > TDS); it is 0 for everyone else. Emergency "
+    "Term Loan is the month's Emergency Term Loan EMI(s) (staff only; blank for production).",
     "Staff paid days count a half-shift day as 0.5; for production, paid days are the shifts worked. Absent days include "
     "days of approved (unpaid) leave. Production employees have one slip per pay period - the Pay period column tells "
     "them apart.",
@@ -110,6 +111,7 @@ def _slip_run(ctx) -> ReportResult:
                 "esiDeduction": d["esi"],
                 "tdsDeduction": d["tds"],
                 "advanceDeduction": d["advance"],
+                "emergencyLoanDeduction": None if d["production"] else d["emergency_loan"],
                 "otherDeductions": d["residual"],
                 "totalDeductions": d["total_deductions"],
                 "netPay": d["net"],
@@ -286,6 +288,7 @@ register(
             _cur("esiDeduction", "ESI"),
             _cur("tdsDeduction", "TDS"),
             _cur("advanceDeduction", "Advance"),
+            _cur("emergencyLoanDeduction", "Emergency Term Loan"),
             _cur("otherDeductions", "Late / other deductions"),
             _cur("totalDeductions", "Total deductions"),
             _cur("netPay", "Net pay"),
@@ -313,6 +316,7 @@ REGISTER_SUM = (
     "esiDeduction",
     "tdsDeduction",
     "advanceDeduction",
+    "emergencyLoanDeduction",
     "lateDeduction",
     "totalDeductions",
     "netPay",
@@ -354,6 +358,7 @@ def _register_run(ctx) -> ReportResult:
                 "esiDeduction": d["esi"],
                 "tdsDeduction": d["tds"],
                 "advanceDeduction": d["advance"],
+                "emergencyLoanDeduction": None if d["production"] else d["emergency_loan"],
                 "lateDeduction": d["late"],
                 "totalDeductions": d["total_deductions"],
                 "netPay": d["net"],
@@ -381,6 +386,7 @@ def _register_run(ctx) -> ReportResult:
         },
         {"label": "TDS (employee)", "value": col("tdsDeduction"), "format": "currency"},
         {"label": "Advance recovered", "value": col("advanceDeduction"), "format": "currency"},
+        {"label": "Emergency Term Loan", "value": col("emergencyLoanDeduction"), "format": "currency"},
         {"label": "Late deductions", "value": col("lateDeduction"), "format": "currency"},
         {"label": "Total net pay", "value": col("netPay"), "format": "currency"},
     ]
@@ -392,7 +398,8 @@ def _register_run(ctx) -> ReportResult:
         "production are shifts worked. Total earnings = gross pay + overtime (overtime is outside PF and ESI wages).",
         "PF and ESI are deducted only from Co Emp employees. TDS is deducted only from employees added to TDS (a "
         "percentage of their earned gross, overtime included): the TDS column is 0 for everyone else, so PF + ESI + TDS + "
-        "Advance + Late deduction add up to Total deductions.",
+        "Advance + Emergency Term Loan + Late deduction add up to Total deductions. Emergency Term Loan is the month's "
+        "Emergency Term Loan EMI(s) (staff only; blank for production).",
         "Late deduction comes from the slip's late-detection snapshot and is blank for production slips generated with "
         "Production Late Detection switched off. Loss of pay is not a deduction line: it is already reduced from the "
         "pro-rated gross (see the Salary & Wages Statement).",
@@ -447,6 +454,7 @@ register(
             _cur("esiDeduction", "ESI"),
             _cur("tdsDeduction", "TDS"),
             _cur("advanceDeduction", "Advance"),
+            _cur("emergencyLoanDeduction", "Emergency Term Loan"),
             _cur("lateDeduction", "Late deduction"),
             _cur("totalDeductions", "Total deductions"),
             _cur("netPay", "Net pay", 1.5),
@@ -745,7 +753,8 @@ def _production_run(ctx) -> ReportResult:
         "analogue of overtime and is ALREADY inside total shifts and gross wages - it is not paid separately.",
         "PF / ESI / TDS: only Co Emp employees have PF and ESI. The engine scales the period's gross to a month (weekly "
         "x4, bi-weekly x2, monthly x1), picks the first PF and ESI rule of Settings > PF & ESI whose range holds it and "
-        "takes the rule's percentage from the first-portion share (half) of the period's gross; the PF / ESI rule column "
+        "takes the rule's percentage from the Per-Day Shift Salary part of the period's gross (the whole gross when no "
+        "split is recorded; slips before 2026-12-05 took the first half); the PF / ESI rule column "
         "shows what was applied (slips before 2026-10-24 name the salary-range rule or flat rates then in force). TDS "
         "employees have their TDS percentage of the period's gross instead and no PF / ESI. Advance recoveries belong to "
         "the month the period ends in.",

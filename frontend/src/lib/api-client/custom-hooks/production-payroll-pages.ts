@@ -24,6 +24,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { downloadBlob } from "@/lib/exportUtils";
 import { filenameFromDisposition } from "@/lib/report-download";
 import { customFetch, getApiOrigin } from "../custom-fetch";
+import type { ProductionSplitNow, RateSplit } from "./payroll";
 import type { SalaryStatement } from "./payroll-insights";
 import type {
   AlreadyPaidPart,
@@ -167,6 +168,8 @@ export type ProductionPagePayroll = CyclePeriod & {
   /** "missed_payroll": replaced by a Done on the Missed Payroll page (paid there). */
   source: string | null;
   computedAt: string | null;
+  /** (2026-12-05) What the Per-Day Shift Salary and Others paid (null: no slip breakdown; absent: an older server). */
+  rateSplit?: RateSplit | null;
 };
 
 /** The worker's production Missed Payroll entry of the period's month. */
@@ -201,6 +204,8 @@ export type ProductionPageRow = {
   unit: string;
   joinDate: string | null;
   salaryPerShift: number | null;
+  /** (2026-12-05) The profile's Per-Day Shift Salary + Others now (null without a rate; absent from an older server). */
+  productionSplit?: ProductionSplitNow | null;
   /** "No bank account number" / "No IFSC code" / null. */
   bankIssue: string | null;
   payroll: ProductionPagePayroll | null;

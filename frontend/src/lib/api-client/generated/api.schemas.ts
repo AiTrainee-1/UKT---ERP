@@ -158,6 +158,11 @@ export interface Employee {
   salaryBreakup?: SalaryBreakup | null;
   /** @nullable */
   salaryPerShift?: number | null;
+  /**
+   * Production only: the Overall Shift Salary (salaryPerShift) in two parts, Per-Day Shift Salary + Others; null without a rate.
+   * @nullable
+   */
+  productionSplit?: ProductionSplit | null;
   status: EmployeeStatus;
   /** @nullable */
   bankName?: string | null;
@@ -190,6 +195,21 @@ export interface Employee {
   createdAt: string;
 }
 
+/** A production worker's salary structure (owner 2026-12-05): shiftSalary + others = overall. recorded false = nothing
+ * entered yet (the whole rate counts as the Per-Day Shift Salary). */
+export interface ProductionSplit {
+  shiftSalary: number;
+  others: number;
+  overall?: number;
+  recorded?: boolean;
+}
+
+/** The two parts as exact decimal text (Others blank = 0). */
+export interface ProductionSplitInput {
+  shiftSalary: string;
+  others?: string;
+}
+
 export type EmployeeInputSalaryType = typeof EmployeeInputSalaryType[keyof typeof EmployeeInputSalaryType];
 
 
@@ -214,6 +234,7 @@ export interface EmployeeInput {
   /** The salary split as exact decimal text; worked out automatically when omitted. */
   salaryBreakup?: SalaryBreakupInput;
   salaryPerShift?: number;
+  productionSplit?: ProductionSplitInput;
   bankName?: string;
   bankAccount?: string;
   bankIfsc?: string;
@@ -248,6 +269,7 @@ export interface EmployeeUpdate {
   /** The salary split as exact decimal text; re-scaled automatically when the salary changes and this is omitted. */
   salaryBreakup?: SalaryBreakupInput;
   salaryPerShift?: number;
+  productionSplit?: ProductionSplitInput;
   bankName?: string;
   bankAccount?: string;
   bankIfsc?: string;

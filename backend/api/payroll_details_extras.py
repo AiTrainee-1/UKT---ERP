@@ -6,6 +6,7 @@ with the dates.
 
 `loans_block`: the employee's Salary Advance and Term Loan that matter to the payroll's month, one card each: what was
 taken, what falls due in the month and whether THIS payroll deducted it (the repayments its stored breakdown recorded).
+`emergency_loan_card`: the same card for the employee's Emergency Term Loan(s) (2026-12-05), its own deduction line.
 
 `overtime_block`: the month's overtime days, their values, claims and approvals, and the overtime the payroll paid.
 
@@ -20,6 +21,8 @@ from decimal import Decimal
 
 from . import cl_balance
 from .clock import ist_today
+from django.db.models import Q as models_q
+
 from .models import Advance, AdvanceRepayment
 
 TYPE_LABELS = {Advance.ADVANCE_TYPE_GENERAL: "Salary Advance", Advance.ADVANCE_TYPE_TERM: "Term Loan"}
@@ -255,6 +258,93 @@ def loans_block(emp, year: int, month: int, bd: dict | None) -> dict:
         due_salary = card.pop("_due_salary")
         card["state"] = _state(due_salary, Decimal(str(card["deducted"])), Decimal(str(card["paidOtherwise"])))
     return {"salaryAdvance": cards.get("salaryAdvance"), "termLoan": cards.get("termLoan")}
+
+
+# ── Emergency Term Loan (owner 2026-12-05, api/emergency_loan/) ─────────────────────────────────────────────────────────
+
+
+def emergency_loan_card(emp, year: int, month: int, bd: dict | None) -> dict | None:
+    """The payroll month's Emergency Term Loan card, in the shape of a loans_block card (type "emergency"; each item also
+    has loanNumber / tenureMonths / repaidEmis / remainingEmis), or None when no Emergency Term Loan matters to the month:
+    one this payroll deducted, one with an EMI or a payment in the month, or one still being repaid that was issued by the
+    month's last day."""
+    from .emergency_loan import service as emergency
+    from .models import EmergencyLoan, EmergencyLoanRepayment
+
+    last = date(year, month, calendar.monthrange(year, month)[1])
+    _, lines = emergency.breakdown_lines(bd)
+    deducted: dict[int, Decimal] = {}
+    for line in lines:
+        try:
+            deducted[int(line["repaymentId"])] = Decimal(str(line.get("amount") or 0))
+        except (KeyError, TypeError, ValueError, ArithmeticError):
+            continue
+    loans = list(
+        EmergencyLoan.objects.filter(employee=emp)
+        .filter(
+            models_q(repayments__id__in=list(deducted))
+            | models_q(repayments__month=month, repayments__year=year)
+            | models_q(status=EmergencyLoan.STATUS_APPROVED, issued_on__lte=last)
+        )
+        .exclude(status__in=(EmergencyLoan.STATUS_PENDING, EmergencyLoan.STATUS_REJECTED))
+        .distinct()
+        .prefetch_related("repayments")
+        .order_by("id")
+    )
+    if not loans:
+        return None
+    card = {
+        "type": "emergency",
+        "label": "Emergency Term Loan",
+        "amount": 0.0,
+        "monthDue": 0.0,
+        "deducted": 0.0,
+        "paidOtherwise": 0.0,
+        "outstanding": 0.0,
+        "advances": [],
+    }
+    due_total = Decimal("0")
+    for loan in loans:
+        rows = list(loan.repayments.all())
+        reps = [r for r in rows if r.month == month and r.year == year]
+        mine = {r.id: deducted[r.id] for r in rows if r.id in deducted}
+        payroll = EmergencyLoanRepayment.METHOD_PAYROLL
+        due_salary = sum((r.amount for r in reps if r.payment_method == payroll or r.id in mine), Decimal("0"))
+        paid_otherwise = sum((r.amount for r in reps if r.payment_method != payroll and r.id not in mine), Decimal("0"))
+        taken_off = sum(mine.values(), Decimal("0"))
+        due_salary = max(due_salary, taken_off)
+        other = [r for r in reps if r.payment_method != payroll and r.id not in mine]
+        upcoming = sorted(
+            (r.year, r.month) for r in rows if not r.is_processed and (r.year, r.month) > (year, month)
+        )
+        fig = emergency.figures(loan, rows)
+        item = {
+            "id": loan.id,
+            "loanNumber": loan.loan_number,
+            "amount": _money(loan.amount),
+            "takenOn": loan.issued_on.isoformat() if loan.issued_on else None,
+            "status": loan.status,
+            "emi": _money(loan.emi_amount),
+            "months": loan.tenure_months,
+            "tenureMonths": loan.tenure_months,
+            "repaidEmis": fig.repaid_emis,
+            "remainingEmis": fig.remaining_emis,
+            "startsIn": _month_text(loan.repayment_start_month, loan.repayment_start_year),
+            "totalRepaid": _money(loan.total_repaid),
+            "outstanding": _money(loan.outstanding),
+            "monthDue": _money(due_salary + paid_otherwise),
+            "deducted": _money(taken_off),
+            "paidOtherwise": _money(paid_otherwise),
+            "otherMethod": dict(EmergencyLoanRepayment.METHODS).get(other[0].payment_method) if other else None,
+            "nextDue": _month_text(upcoming[0][1], upcoming[0][0]) if upcoming else None,
+            "state": _state(due_salary, taken_off, paid_otherwise),
+        }
+        card["advances"].append(item)
+        due_total += due_salary
+        for field in ("amount", "monthDue", "deducted", "paidOtherwise", "outstanding"):
+            card[field] = round(card[field] + item[field], 2)
+    card["state"] = _state(due_total, Decimal(str(card["deducted"])), Decimal(str(card["paidOtherwise"])))
+    return card
 
 
 # ── Overtime of the month (owner 2026-12-02: the Pay & deductions section's Overtime card) ───────────────────────────

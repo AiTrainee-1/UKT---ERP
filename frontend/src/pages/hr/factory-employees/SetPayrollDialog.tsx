@@ -25,7 +25,7 @@ function startForm(rows: FactoryEmployee[]): PayrollForm {
   const category = kinds.length === 1 ? kinds[0] : "staff";
   const cycles = new Set(rows.map((r) => r.productionPayCycle));
   const cycle = category === "production" && cycles.size === 1 ? ([...cycles][0] ?? "") : "";
-  return { category, payCycle: cycle, salaryAmount: "", split: EMPTY_SPLIT, salaryPerShift: "" };
+  return { category, payCycle: cycle, salaryAmount: "", split: EMPTY_SPLIT, shiftSalary: "", others: "0" };
 }
 
 /**

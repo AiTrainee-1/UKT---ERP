@@ -187,8 +187,15 @@ class LockedSalaryTests(Base):
     def test_production_rate_and_its_split_are_locked(self):
         r = self.call("patch", f"/api/employees/{self.mani.pk}", {"salaryPerShift": 700})
         self.assertEqual((r.status_code, r.json()["field"]), (409, "salaryPerShift"))
-        r = self.call("patch", f"/api/employees/{self.mani.pk}", {"productionSplit": {"basic": 500, "da": 100}})
+        r = self.call(
+            "patch", f"/api/employees/{self.mani.pk}", {"productionSplit": {"shiftSalary": 500, "others": 100}}
+        )
         self.assertEqual((r.status_code, r.json()["field"]), (409, "productionSplit"))
+        # the split shown today may come back unchanged (the forms send the whole employee)
+        same = self.call(
+            "patch", f"/api/employees/{self.mani.pk}", {"productionSplit": {"shiftSalary": 600, "others": 0}}
+        )
+        self.assertEqual(same.status_code, 200, same.content)
 
     def test_an_empty_salary_may_be_filled_once(self):
         empty = self._emp("INC002", "Empty")
@@ -208,6 +215,15 @@ class LockedSalaryTests(Base):
         self.assertIn("Promotion & Increment", error)
         changed, _w, error = _apply_row_updates(self.mani, {"Salary Per Shift": 650}, None)
         self.assertIn("Salary Per Shift cannot be changed", error)
+        _c, _w, error = _apply_row_updates(self.mani, {"Per-Day Shift Salary": 500, "Others": 150}, None)
+        self.assertIn("Overall Shift Salary cannot be changed", error)
+        # the same overall in a different split is a change of the split: locked as well
+        _c, _w, error = _apply_row_updates(self.mani, {"Per-Day Shift Salary": 500, "Others": 100}, None)
+        self.assertIn("Per-Day Shift Salary / Others split cannot be changed", error)
+        # the figures shown today come back unchanged: not a change
+        changed, _w, error = _apply_row_updates(self.mani, {"Per-Day Shift Salary": 600, "Others": 0}, None)
+        self.assertIsNone(error)
+        self.assertEqual(changed, [])
         split = {"Basic": 8000, "DA": 4000, "Retaining Allowance": 3000}
         _c, _w, error = _apply_row_updates(self.asha, {"Salary Amount": 30000, **split}, None)
         self.assertIsNotNone(error)
@@ -248,13 +264,33 @@ class LockedSalaryTests(Base):
                 "departmentId": self.prod_dept.pk,
                 "designationId": self.tailor.pk,
                 "salaryPerShift": 700,
-                "productionSplit": {"basic": 600, "da": 100},
+                "productionSplit": {"shiftSalary": 600, "others": 100},
             },
         )
         self.assertEqual(r.status_code, 201, r.content)
         emp = Employee.objects.get(employee_code="INC150")
         self.assertEqual(emp.salary_per_shift, Decimal("700.00"))
-        self.assertEqual(emp.production_split["basic"], 600)
+        self.assertEqual(emp.production_split, {"shiftSalary": 600.0, "others": 100.0})
+        self.assertEqual(
+            r.json()["productionSplit"], {"shiftSalary": 600.0, "others": 100.0, "overall": 700.0, "recorded": True}
+        )
+        # only the two parts sent: the Overall Shift Salary is their total
+        parts_only = self.call(
+            "post",
+            "/api/employees",
+            {
+                "employeeCode": "INC152",
+                "phone": "9000000152",
+                "firstName": "Parts",
+                "lastName": "Only",
+                "employmentType": "production",
+                "branchId": self.branch.pk,
+                "departmentId": self.prod_dept.pk,
+                "productionSplit": {"shiftSalary": "350", "others": "100"},
+            },
+        )
+        self.assertEqual(parts_only.status_code, 201, parts_only.content)
+        self.assertEqual(Employee.objects.get(employee_code="INC152").salary_per_shift, Decimal("450.00"))
         bad = self.call(
             "post",
             "/api/employees",
@@ -267,7 +303,7 @@ class LockedSalaryTests(Base):
                 "branchId": self.branch.pk,
                 "departmentId": self.prod_dept.pk,
                 "salaryPerShift": 700,
-                "productionSplit": {"basic": 600, "da": 200},
+                "productionSplit": {"shiftSalary": 600, "others": 200},
             },
         )
         self.assertEqual(bad.status_code, 400, bad.content)
@@ -302,27 +338,93 @@ class LockedSalaryTests(Base):
 
 
 class ProductionSplitTests(TestCase):
+    """The production salary structure (owner 2026-12-05): Overall Shift Salary = Per-Day Shift Salary + Others."""
+
+    S, O = production_split.SHIFT, production_split.OTHERS_KEY
+
     def test_validate_and_resolve(self):
-        D = Decimal
+        D, S, O = Decimal, self.S, self.O
+        self.assertEqual(production_split.default_split(D("600")), {S: D("600.00"), O: D("0.00")})
         self.assertIsNone(production_split.validate(D("600"), production_split.default_split(D("600"))))
-        parts, error = production_split.parse({"basic": 500, "da": 100})
+        parts, error = production_split.parse({"shiftSalary": 350, "others": 100})
         self.assertIsNone(error)
-        self.assertIsNone(production_split.validate(D("600"), parts))
-        self.assertIsNotNone(production_split.validate(D("650"), parts))  # does not add up
-        _p, error = production_split.parse({"da": 100})
-        self.assertIsNotNone(error)  # Basic is required
-        bad, _e = production_split.parse({"basic": 700, "da": -100})
-        self.assertTrue(bad is None or production_split.validate(D("600"), bad) is not None)
-        # a new rate keeps the stored other parts, Basic takes the rest
-        resolved, error = production_split.resolve(D("650"), None, parts)
+        self.assertIsNone(production_split.validate(D("450"), parts))
+        self.assertIsNotNone(production_split.validate(D("460"), parts))  # does not add up
+        self.assertEqual(production_split.parse({"shiftSalary": 450})[0], {S: D("450.00"), O: D("0.00")})  # Others 0
+        self.assertIsNotNone(production_split.parse({"others": 100})[1])  # the shift salary is required
+        self.assertIsNotNone(production_split.parse({"shiftSalary": 500, "others": -50})[1])
+        self.assertIsNotNone(production_split.parse({"shiftSalary": "350.005"})[1])  # two decimals at most
+        self.assertIsNotNone(production_split.validate(D("100"), {S: D("0"), O: D("100")}))  # shift salary > 0
+        # a new rate keeps the stored Others, the shift salary takes the rest
+        resolved, error = production_split.resolve(D("500"), None, parts)
         self.assertIsNone(error)
-        self.assertEqual((resolved["basic"], resolved["da"]), (D("550.00"), D("100.00")))
-        # no stored split: everything is Basic
-        resolved, _e = production_split.resolve(D("650"), None, None)
-        self.assertEqual(resolved["basic"], D("650"))
-        # others larger than the new rate: refused
-        _r, error = production_split.resolve(D("90"), None, parts)
-        self.assertIsNotNone(error)
+        self.assertEqual(resolved, {S: D("400.00"), O: D("100.00")})
+        # no stored split: everything is the shift salary
+        self.assertEqual(production_split.resolve(D("650"), None, None)[0], {S: D("650.00"), O: D("0.00")})
+        # Others as large as the new rate: refused
+        self.assertIsNotNone(production_split.resolve(D("90"), None, parts)[1])
+
+    def test_an_older_eight_part_record_is_read_as_shift_salary_and_others(self):
+        D, S, O = Decimal, self.S, self.O
+        parts = production_split.from_json({"basic": 600, "da": 30, "hra": 20, "ca": 0})
+        self.assertEqual(parts, {S: D("600.00"), O: D("50.00")})
+        self.assertEqual(production_split.to_json(parts), {"shiftSalary": 600.0, "others": 50.0})
+
+    def test_the_cells_of_a_form_or_sheet(self):
+        D, S, O = Decimal, self.S, self.O
+        cells = production_split.from_cells
+        self.assertEqual(cells(None, "", None), (None, None, None))
+        self.assertEqual(cells(350, 100, None), (D("450.00"), {S: D("350.00"), O: D("100.00")}, None))
+        self.assertEqual(cells(350, None, 350)[0], D("350.00"))  # Others blank = 0
+        self.assertEqual(cells(None, None, 500), (D("500.00"), {S: D("500.00"), O: D("0.00")}, None))  # old sheet
+        self.assertEqual(cells(None, 100, 500)[1], {S: D("400.00"), O: D("100.00")})
+        self.assertIn("is not Per-Day Shift Salary", cells(350, 100, 500)[2])
+        self.assertIsNotNone(cells(None, 100, None)[2])  # Others alone is not a salary
+        self.assertIsNotNone(cells("abc", 0, None)[2])
+
+    def test_pay_stays_shifts_times_the_overall_rate_and_the_parts_add_up(self):
+        D, S, O = Decimal, self.S, self.O
+        parts = {S: D("350.00"), O: D("100.00")}
+        for shifts, overall in (
+            ("0.25", "112.50"),
+            ("0.50", "225.00"),
+            ("0.75", "337.50"),
+            ("1", "450"),
+            ("3", "1350"),
+        ):
+            paid = production_split.amounts_for(D(shifts), parts)
+            self.assertEqual(paid["overall"], D(overall))
+            self.assertEqual(paid[S] + paid[O], paid["overall"])
+        odd = production_split.amounts_for(D("0.25"), {S: D("333.33"), O: D("66.67")})
+        self.assertEqual((odd[S], odd[O], odd["overall"]), (D("83.33"), D("16.67"), D("100.00")))
+        block = production_split.breakdown_json(D("2"), parts)
+        self.assertEqual(
+            block,
+            {
+                "shiftSalary": 350.0,
+                "others": 100.0,
+                "overall": 450.0,
+                "shiftSalaryAmount": 700.0,
+                "othersAmount": 200.0,
+            },
+        )
+        # a row worked out before the structure existed: the whole rate and gross were shift salary
+        old = {"earnings": {"salaryPerShift": 500.0, "grossSalary": 1750.0}}
+        self.assertEqual(
+            production_split.of_breakdown(old),
+            {"shiftSalary": 500.0, "others": 0.0, "overall": 500.0, "shiftSalaryAmount": 1750.0, "othersAmount": 0.0},
+        )
+        self.assertEqual(production_split.of_breakdown({"rateSplit": block}), block)
+
+    def test_the_pf_share_is_the_shift_salary_part(self):
+        emp = Employee(salary_per_shift=Decimal("450.00"), production_split={"shiftSalary": 350, "others": 100})
+        self.assertEqual(production_split.shift_share(emp), Decimal("350.00") / Decimal("450.00"))
+        self.assertTrue(production_split.recorded(emp))
+        plain = Employee(salary_per_shift=Decimal("450.00"))
+        self.assertEqual(production_split.shift_share(plain), Decimal(1))  # nothing recorded: the whole rate
+        self.assertFalse(production_split.recorded(plain))
+        stale = Employee(salary_per_shift=Decimal("500.00"), production_split={"shiftSalary": 350, "others": 100})
+        self.assertEqual(production_split.effective_split(stale)[self.S], Decimal("500.00"))  # no longer adds up
 
 
 # ─────────────────────────────── the request and its link ───────────────────────────────
@@ -454,7 +556,7 @@ class ApprovalFlowTests(Base):
         self.assertEqual(self.decide(self.last_token()).status_code, 200)
         self.mani.refresh_from_db()
         self.assertEqual(self.mani.salary_per_shift, Decimal("650.00"))
-        self.assertEqual(self.mani.production_split["basic"], 650.0)
+        self.assertEqual(self.mani.production_split, {"shiftSalary": 650.0, "others": 0.0})
         self.assertEqual(SalaryIncrement.objects.get(employee=self.mani).pay_basis, "per_shift")
 
         other = self._emp("INC102", "Ravi", rate="500.00", kind="production", dept=self.prod_dept)
@@ -647,9 +749,13 @@ class PayrollInForceTests(Base):
             history.production_rate_for_period(self.mani, date(2026, 8, 10), date(2026, 8, 16)), Decimal("650")
         )
         split = history.production_split_on(self.mani, date(2026, 8, 16))
-        self.assertEqual((split["basic"], split["da"]), (600.0, 50.0))
+        self.assertEqual(split, {"shiftSalary": 600.0, "others": 50.0})  # an older eight-part record, read
         before = history.production_split_on(self.mani, date(2026, 8, 9))
-        self.assertEqual(before["basic"], 600.0)
+        self.assertEqual(before, {"shiftSalary": 600.0, "others": 0.0})
+        # the engine sees the week's rate AND its split (PF / ESI follow the shift salary part of that week)
+        week = history.production_employee_for_period(self.mani, date(2026, 8, 10), date(2026, 8, 16))
+        self.assertEqual((week.salary_per_shift, week.production_split), (Decimal("650"), split))
+        self.assertIs(history.production_employee_for_period(self.fm, date(2026, 8, 10), date(2026, 8, 16)), self.fm)
         # no change at all: the profile's rate
         self.assertEqual(history.production_rate_on(self.fm, date(2026, 8, 16)), self.fm.salary_per_shift)
 

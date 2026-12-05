@@ -26,6 +26,9 @@ Rules this module encodes (see the payroll survey brief):
   falling back to total deductions less PF, ESI, TDS and advance when the slip carries no breakdown snapshot. TDS
   (``SalarySlip.tds_deduction``, only TDS-category employees have any) is always taken out of that residual, so it can
   never be mistaken for a late or an "other" deduction.
+* Emergency Term Loan (staff, 2026-12-05): ``SalarySlip.emergency_loan_deduction`` (else the snapshot's
+  ``deductions.emergencyTermLoan``) is its own figure (``emergency_loan``) and is taken out of the residual too, like TDS,
+  so the EMIs are never counted as a late or an "other" deduction. 0 on production slips and slips from before.
 * PF / ESI wages: slips stored from 2026-10-24 on carry ``breakdown.deductions.statutory`` (the PF / ESI rule that was
   applied and the wages it was taken from); older slips do not, and are read the way they always were.
 """
@@ -341,7 +344,8 @@ def _parts(s) -> tuple[dict, dict, dict, object]:
     return {}, {}, {}, None
 
 
-# SQL twin of the late-deduction rule in derive(): snapshot value, else total deductions less PF/ESI/TDS/advance.
+# SQL twin of the late-deduction rule in derive(): snapshot value, else total deductions less PF/ESI/TDS/advance (and the
+# Emergency Term Loan EMIs, 0 on every slip from before them).
 _DEC = DecimalField(max_digits=14, decimal_places=2)
 LATE_SQL = Coalesce(
     ExpressionWrapper(
@@ -355,7 +359,12 @@ LATE_SQL = Coalesce(
         output_field=_DEC,
     ),
     ExpressionWrapper(
-        F("total_deductions") - F("pf_deduction") - F("esi_deduction") - F("tds_deduction") - F("advance_deduction"),
+        F("total_deductions")
+        - F("pf_deduction")
+        - F("esi_deduction")
+        - F("tds_deduction")
+        - F("advance_deduction")
+        - F("emergency_loan_deduction"),
         output_field=_DEC,
     ),
     output_field=_DEC,
@@ -391,7 +400,11 @@ def derive(s, today: date, payroll_row: dict | None = None) -> dict:
     other_allowances = s.allowances + s.incentives + s.bonuses
     total_earnings = s.gross_salary + s.ot_amount
     tds = s.tds_deduction or ZERO
-    residual = s.total_deductions - s.pf_deduction - s.esi_deduction - tds - s.advance_deduction
+    # the Emergency Term Loan EMIs (2026-12-05): the slip's own column, else the snapshot's figure (never the residual's)
+    emergency = getattr(s, "emergency_loan_deduction", None) or ZERO
+    if not emergency and _isnum(ded.get("emergencyTermLoan")):
+        emergency = _d2(ded["emergencyTermLoan"])
+    residual = s.total_deductions - s.pf_deduction - s.esi_deduction - tds - s.advance_deduction - emergency
 
     raw_late = ded.get("lateShiftPenalty")
     if _isnum(raw_late):
@@ -443,6 +456,7 @@ def derive(s, today: date, payroll_row: dict | None = None) -> dict:
         "tds": r2(tds),
         "tds_percent": float(s.tds_percent) if s.tds_percent is not None else None,
         "advance": r2(s.advance_deduction),
+        "emergency_loan": r2(emergency),
         "late": r2(late) if late is not None else None,
         "other": r2(other),
         "residual": r2(residual),

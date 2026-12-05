@@ -18,16 +18,18 @@ import {
 // old Settlement addresses (?tab=advance / ?tab=loan) and an encoded "&" going to the new ones, and the router matching
 // the literal "&" in the path the way App.tsx declares it.
 
-describe("the three addresses", () => {
+describe("the addresses", () => {
   it("are the owner's, with the literal &", () => {
     expect(LOAN_ADVANCE_PAGES.map((p) => [p.label, p.path])).toEqual([
       ["Overview", "/hr/Loan&Advance"],
       ["Salary Advance", "/hr/Loan&Advance/salary-advance"],
       ["Term Loan", "/hr/Loan&Advance/term-loan"],
+      ["Emergency Term Loan", "/hr/Loan&Advance/emergency-termloan"],
     ]);
     expect(loanAdvancePath("overview")).toBe("/hr/Loan&Advance");
     expect(loanAdvancePath("general")).toBe("/hr/Loan&Advance/salary-advance");
     expect(loanAdvancePath("term")).toBe("/hr/Loan&Advance/term-loan");
+    expect(loanAdvancePath("emergency")).toBe("/hr/Loan&Advance/emergency-termloan");
   });
 
   it("reads the page from an address, whatever its case, a / at the end, an encoded & or a query", () => {
@@ -36,6 +38,9 @@ describe("the three addresses", () => {
     expect(loanAdvancePageOf("/hr/loan&advance/salary-advance")).toBe("general");
     expect(loanAdvancePageOf("/hr/Loan%26Advance/term-loan")).toBe("term");
     expect(loanAdvancePageOf("/hr/Loan&Advance/term-loan?month=10")).toBe("term");
+    expect(loanAdvancePageOf("/hr/Loan&Advance/emergency-termloan")).toBe("emergency");
+    expect(loanAdvancePageOf("/hr/Loan%26Advance/Emergency-TermLoan/")).toBe("emergency");
+    expect(loanAdvancePageOf("/hr/Loan&Advance/emergency-term-loan")).toBeNull();
     expect(loanAdvancePageOf("/hr/Loan&Advance/nonsense")).toBeNull();
     expect(loanAdvancePageOf("/hr/Loan&Advances")).toBeNull();
     expect(loanAdvancePageOf("/hr/settlement")).toBeNull();
@@ -133,13 +138,15 @@ function open(address: string) {
 }
 
 describe("the router", () => {
-  it("matches the literal & of the three pages", () => {
+  it("matches the literal & of the pages", () => {
     expect(open("/hr/Loan&Advance")).toBe("page overview");
     act(() => root!.unmount());
     expect(open("/hr/Loan&Advance/salary-advance")).toBe("page general");
     act(() => root!.unmount());
     expect(open("/hr/Loan&Advance/term-loan?month=10&year=2026")).toBe("page term");
     expect(window.location.pathname).toBe("/hr/Loan&Advance/term-loan");
+    act(() => root!.unmount());
+    expect(open("/hr/Loan&Advance/emergency-termloan?month=12&year=2026")).toBe("page emergency");
   });
 
   it("sends /hr/settlement?tab=advance to Salary Advance with the rest of its query", () => {

@@ -86,8 +86,9 @@ export function StatutoryCard({ view, accent }: { view: StatutoryView; accent: A
             What the rules were tested on (a full month, not prorated)
           </h4>
           <dl className="grid gap-2 sm:grid-cols-3">
-            {view.eligibility.map((e) => (
-              <div key={e.label} className="rounded-lg border border-slate-100 px-3 py-2">
+            {view.eligibility.map((e, i) => (
+              // production's two part bases share one label (Per-Day Shift Salary part, 2026-12-05): the key adds the place
+              <div key={`${i}-${e.label}`} className="rounded-lg border border-slate-100 px-3 py-2">
                 <dt className="text-[11px] text-muted-foreground">{e.label}</dt>
                 <dd className="text-sm font-black tabular-nums text-slate-800">{inr2(e.amount)}</dd>
               </div>

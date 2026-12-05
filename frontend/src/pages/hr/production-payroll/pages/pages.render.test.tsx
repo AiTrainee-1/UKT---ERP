@@ -352,6 +352,7 @@ describe("Skipped", () => {
       skippedRow(3, "Esha Worker", "PC-N1"),
       skippedRow(4, "Hari Worker", "PC-W4", {
         salaryPerShift: 500,
+        productionSplit: { shiftSalary: 400, others: 100, overall: 500, recorded: true },
         reasonCode: "drafts",
         reason: "Draft payslips of another period share these days.",
         fix: "Generate with Replace the overlapping draft payslips.",
@@ -362,6 +363,8 @@ describe("Skipped", () => {
     expect(text(must("pcp-skipped-reason-3"))).toContain("No salary per shift");
     expect(text(must("pcp-skipped-reason-3-fix"))).toContain("Set the salary per shift on the profile");
     expect(text(must("pcp-skipped-reason-4"))).toContain("Draft payslips in the way");
+    // the rate with its Per-Day Shift Salary + Others under it
+    expect(text(must("pcp-skipped-row-4"))).toContain("₹500 / shift400 + 100");
     choose(must("pcp-skipped-reason") as HTMLSelectElement, "drafts");
     expect(params().skreason).toBe("drafts");
     await waitFor(() => !q("pcp-skipped-row-3"), "the filter");

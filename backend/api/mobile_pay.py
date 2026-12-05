@@ -18,6 +18,15 @@ A figure payroll does not store is null, with a sentence saying why (`notes`), n
   * a production slip made while late detection was off stores no late deduction (null);
   * a slip from before the engine stored a breakdown has no split of its "Other deductions" into late / permission.
 
+Production salary structure (2026-12-05): the Overall Shift Salary = Per-Day Shift Salary + Others. A production slip shows
+the two parts (counts.shiftSalaryRate / othersRate, figures shiftSalaryPay / othersPay; null for staff) from the slip's own
+record (production_pay_split); a slip from before paid the whole rate as Per-Day Shift Salary, Others 0. When Others paid
+something the waterfall starts with the two parts ("shift_salary" start + "others_pay" plus) and "earned" is their subtotal
+(ops the app already knows); otherwise it is the single "earned" line, as before.
+
+Emergency Term Loan (staff, 2026-12-05): the slip's EMI(s) are their own figure (`emergencyLoan`, 0 when none) and their
+own "minus" step ("emergency_loan", after the advance), never inside the advance or "Other deductions".
+
 Endpoints (mobile_pay_views.py): GET /api/my/salary-insights?year=YYYY and GET /api/my/salary-slips/<id>/breakdown.
 """
 
@@ -25,6 +34,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 
+from . import production_pay_split as pay_split
 from .models import Payroll, SalarySlip
 from .payroll_month_workflow import employee_sees_paid
 from .payroll_insights import (
@@ -33,6 +43,7 @@ from .payroll_insights import (
     _statutory_lines,
     breakdown_of,
     dec,
+    emergency_loan_of,
     inr,
     money,
     period_label,
@@ -179,6 +190,9 @@ def _counts(kind: str, slip: SalarySlip, bd: dict | None) -> dict:
         "daysWorked": None,
         "totalShifts": None,
         "ratePerShift": None,
+        # production only (2026-12-05): the Per-Day Shift Salary and the Others part of ratePerShift
+        "shiftSalaryRate": None,
+        "othersRate": None,
         "otShifts": None,
     }
     if kind == KIND_STAFF:
@@ -222,6 +236,8 @@ def _counts(kind: str, slip: SalarySlip, bd: dict | None) -> dict:
             ratePerShift=_opt((bd or {}).get("salaryPerShift")),
             lateInDays=slip.late_days,
         )
+        split = pay_split.split_of(bd, gross=slip.gross_salary, rate=out["ratePerShift"])
+        out.update(shiftSalaryRate=_opt(split.get("shiftSalary")), othersRate=_opt(split.get("others")))
         if late:
             out.update(
                 lateMarks=_int(late.get("totalLateCount")),
@@ -297,10 +313,21 @@ def _figures(kind: str, slip: SalarySlip, payroll: Payroll | None, bd: dict | No
         "tdsPercent": _opt(slip.tds_percent),
         "statutory": money(pf + esi + tds),
         "advance": money(slip.advance_deduction),
+        # (2026-12-05) the Emergency Term Loan EMI(s): their own figure, 0 on a production slip or one from before
+        "emergencyLoan": money(emergency_loan_of(slip, bd)),
         "otherDeductions": money(other),
         "totalDeductions": money(slip.total_deductions),
         "netPayable": money(slip.net_salary),
+        # production only (2026-12-05): what the Per-Day Shift Salary and the Others part paid (= earnedGross)
+        "shiftSalaryPay": None,
+        "othersPay": None,
     }
+    if kind != KIND_STAFF:
+        split = pay_split.split_of(bd, gross=gross)
+        figures["shiftSalaryPay"], figures["othersPay"] = (
+            money(split["shiftSalaryAmount"]),
+            money(split["othersAmount"]),
+        )
     return figures, notes
 
 
@@ -436,15 +463,41 @@ def _steps(kind: str, slip: SalarySlip, bd: dict | None, figures: dict, notes: d
         steps.append(_step("earned", "Salary earned", figures["earnedGross"], "start", notes.get("allocated")))
     else:
         shifts, rate = counts.get("totalShifts"), counts.get("ratePerShift")
+        part_rates = counts.get("shiftSalaryRate"), counts.get("othersRate")
+        parts = (
+            f" ({pay_split.SHIFT_LABEL} {inr(part_rates[0])} + {pay_split.OTHERS_LABEL} {inr(part_rates[1])})"
+            if figures["othersPay"] and None not in part_rates
+            else ""
+        )
         note = (
-            f"{plain(shifts)} shifts x {inr(rate)} a shift."
+            f"{plain(shifts)} shifts x {inr(rate)} a shift{parts}."
             if shifts is not None and rate
             else "Pay for the shifts worked."
         )
         absent = counts.get("absentDays")
         if absent:
             note += f" {plural(absent, 'absent day')} earned no shifts."
-        steps.append(_step("earned", "Pay for shifts worked", figures["earnedGross"], "start", note))
+        if figures["othersPay"]:
+            # the salary structure: the two parts of the rate, then their total (the pay itself is unchanged)
+            for key, label, amount, rate_key, op in (
+                ("shift_salary", pay_split.SHIFT_LABEL, figures["shiftSalaryPay"], "shiftSalaryRate", "start"),
+                ("others_pay", pay_split.OTHERS_LABEL, figures["othersPay"], "othersRate", "plus"),
+            ):
+                part_rate = counts.get(rate_key)
+                steps.append(
+                    _step(
+                        key,
+                        label,
+                        amount,
+                        op,
+                        f"{plain(shifts)} shifts x {inr(part_rate)} a shift."
+                        if shifts is not None and part_rate is not None
+                        else None,
+                    )
+                )
+            steps.append(_step("earned", "Pay for shifts worked", figures["earnedGross"], "subtotal", note))
+        else:
+            steps.append(_step("earned", "Pay for shifts worked", figures["earnedGross"], "start", note))
 
     if figures["otPay"]:
         ot_shifts = counts.get("otShifts")
@@ -495,6 +548,22 @@ def _steps(kind: str, slip: SalarySlip, bd: dict | None, figures: dict, notes: d
         if repayments:
             note = f"{plural(len(repayments), 'repayment')} of your salary advance / loan due this period."
         steps.append(_step("advance", "Advance / loan recovery", figures["advance"], "minus", note))
+    if figures["emergencyLoan"]:
+        emis = d.get("emergencyLoanDetails") if isinstance(d.get("emergencyLoanDetails"), list) else []
+        note = "; ".join(
+            f"{x.get('loanNumber') or 'Loan'}: EMI {x.get('instalment') or '-'} of {x.get('of') or '-'}"
+            for x in emis
+            if isinstance(x, dict)
+        )
+        steps.append(
+            _step(
+                "emergency_loan",
+                "Emergency Term Loan",
+                figures["emergencyLoan"],
+                "minus",
+                f"Your Emergency Term Loan EMI due this month ({note})." if note else "Your Emergency Term Loan EMI.",
+            )
+        )
     if figures["otherDeductions"]:
         steps.append(
             _step(
@@ -565,11 +634,20 @@ _SUM_KEYS = (
     "tds",
     "statutory",
     "advance",
+    "emergencyLoan",
     "otherDeductions",
     "totalDeductions",
     "netPayable",
 )
-_OPTIONAL_SUM_KEYS = ("allocated", "absentLoss", "lateDeduction", "permissionDeduction", "attendanceLoss")
+_OPTIONAL_SUM_KEYS = (
+    "allocated",
+    "absentLoss",
+    "lateDeduction",
+    "permissionDeduction",
+    "attendanceLoss",
+    "shiftSalaryPay",
+    "othersPay",
+)
 
 
 def year_summary(periods: list[dict]) -> dict:

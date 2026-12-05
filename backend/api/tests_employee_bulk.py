@@ -13,6 +13,7 @@ from . import salary_split
 from .employee_bulk_views import (
     EMPLOYEE_UPLOAD_HEADERS,
     PRODUCTION_UPLOAD_HEADERS,
+    PRODUCTION_V1_HEADERS,
     SPLIT_HEADERS,
     STAFF_UPLOAD_HEADERS,
     STATUS_HEADER,
@@ -46,7 +47,12 @@ class LayoutTests(SimpleTestCase):
         for header in ("Salary Type", "Salary Amount", *SPLIT_HEADERS):
             self.assertIn(header, STAFF_UPLOAD_HEADERS)
             self.assertNotIn(header, PRODUCTION_UPLOAD_HEADERS)
-        self.assertIn("Salary Per Shift", PRODUCTION_UPLOAD_HEADERS)
+        # the production salary structure (owner 2026-12-05): Per-Day Shift Salary + Others = Overall Shift Salary
+        for header in ("Per-Day Shift Salary", "Others", "Overall Shift Salary"):
+            self.assertIn(header, PRODUCTION_UPLOAD_HEADERS)
+            self.assertNotIn(header, STAFF_UPLOAD_HEADERS)
+        self.assertNotIn("Salary Per Shift", PRODUCTION_UPLOAD_HEADERS)
+        self.assertIn("Salary Per Shift", PRODUCTION_V1_HEADERS)  # a sheet downloaded before still uploads
         self.assertNotIn("Salary Per Shift", STAFF_UPLOAD_HEADERS)
 
     def test_neither_layout_has_an_employment_type_column_the_section_decides_it(self):
@@ -107,7 +113,8 @@ class Base(TestCase):
             "First Name": "Ravi",
             "Last Name": code,
             "Branch": "Head Office",
-            "Salary Per Shift": 450,
+            "Per-Day Shift Salary": 350,
+            "Others": 100,
         }
         return _row(PRODUCTION_UPLOAD_HEADERS, **{**base, **cells})
 
@@ -130,7 +137,31 @@ class CreateTests(Base):
         self.assertEqual(r.status_code, 201, r.content)
         emp = Employee.objects.get(employee_code="P1")
         self.assertEqual(emp.employment_type, "production")
-        self.assertEqual(str(emp.salary_per_shift), "450.00")
+        self.assertEqual(str(emp.salary_per_shift), "450.00")  # Per-Day Shift Salary 350 + Others 100
+        self.assertEqual(emp.production_split, {"shiftSalary": 350.0, "others": 100.0})
+
+    def test_the_overall_shift_salary_must_be_the_two_parts_added_up(self):
+        rows = [
+            self.production_row("PO1", **{"Overall Shift Salary": 450}),  # typed and right
+            self.production_row("PO2", **{"Overall Shift Salary": 500}),  # typed and wrong: the row fails
+            self.production_row("PO3", **{"Per-Day Shift Salary": 400, "Others": None}),  # Others blank = 0
+        ]
+        body = self.upload(PRODUCTION_UPLOAD_HEADERS, rows, category="production").json()
+        by = self.by_row(body)
+        self.assertEqual((by[2]["status"], by[3]["status"], by[4]["status"]), ("created", "invalid", "created"))
+        self.assertIn("is not Per-Day Shift Salary", by[3]["messages"][0])
+        self.assertEqual(
+            Employee.objects.get(employee_code="PO3").production_split, {"shiftSalary": 400.0, "others": 0.0}
+        )
+
+    def test_an_older_production_sheet_with_salary_per_shift_still_uploads(self):
+        row = _row(PRODUCTION_V1_HEADERS, **{"Employee Code": "PV1", "First Name": "Old", "Last Name": "Sheet",
+                                             "Branch": "Head Office", "Salary Per Shift": 480})  # fmt: skip
+        r = self.upload(PRODUCTION_V1_HEADERS, [row], category="production")
+        self.assertEqual(r.status_code, 201, r.content)
+        emp = Employee.objects.get(employee_code="PV1")
+        # all of it is the Per-Day Shift Salary; nothing recorded until HR enters the parts
+        self.assertEqual((emp.salary_per_shift, emp.production_split), (Decimal("480.00"), None))
 
     def test_a_production_sheet_in_the_staff_section_is_refused_with_a_clear_message(self):
         r = self.upload(PRODUCTION_UPLOAD_HEADERS, [self.production_row("P2")], category="staff")
@@ -197,11 +228,13 @@ class CreateTests(Base):
 
     def test_missing_pay_is_a_warning_not_an_error(self):
         body = self.upload(
-            PRODUCTION_UPLOAD_HEADERS, [self.production_row("P3", **{"Salary Per Shift": None})], category="production"
+            PRODUCTION_UPLOAD_HEADERS,
+            [self.production_row("P3", **{"Per-Day Shift Salary": None, "Others": None})],
+            category="production",
         ).json()
         row = self.by_row(body)[2]
         self.assertEqual(row["status"], "created")
-        self.assertIn("Salary Per Shift is blank", row["warnings"][0])
+        self.assertIn("Per-Day Shift Salary is blank", row["warnings"][0])
 
 
 class NumbersInTheSheetTests(Base):

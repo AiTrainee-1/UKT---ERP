@@ -514,6 +514,9 @@ SUM_KEYS = (
     "days",
     "shifts",
     "gross",
+    # (2026-12-05) what the Per-Day Shift Salary and Others parts of the rate paid (they add up to gross)
+    "shiftSalaryAmount",
+    "othersAmount",
     "bonus",
     "tiffin",
     "pf",
@@ -536,6 +539,10 @@ def _week_figures(p, values: dict, bd: dict | None) -> dict:
         "days": _num(values.get("days")),
         "shifts": _num(values.get("shifts")),
         "gross": _num(p.gross_salary),
+        "shiftSalaryAmount": _num(values.get("shiftSalaryAmount", p.gross_salary)),
+        "othersAmount": _num(values.get("othersAmount")),
+        "shiftSalaryRate": values.get("shiftSalaryRate"),
+        "othersRate": values.get("othersRate"),
         "bonus": _num(p.bonus),
         "tiffin": _num(getattr(p, "tiffin_allowance", 0)),  # production_tiffin.py, inside eSalary and net
         "eSalary": _num(values.get("eSalary")),
@@ -584,6 +591,7 @@ def build(request, category: str, window: Range, wins: Windows, *, include_roste
     from .payroll_insights import KIND_PRODUCTION, breakdown_of, production_period, slip_key, slips_for
     from .payroll_statement_views import statement_rows
     from .production_coverage import spans_for_employees, subtract
+    from .salary_revision import production_split
     from .unit_labels import unit_label
 
     weeks = wins.weeks_in(window)
@@ -702,6 +710,8 @@ def build(request, category: str, window: Range, wins: Windows, *, include_roste
                 "status": (emp.status or "active").lower(),
                 "category": emp.production_pay_cycle,
                 "salaryPerShift": _num(emp.salary_per_shift) if emp.salary_per_shift else None,
+                # (2026-12-05) the profile's Per-Day Shift Salary + Others now (each week's own split is on the week)
+                "productionSplit": production_split.api_json(emp),
                 "bankIssue": _bank_issue(emp),
                 "weeks": week_rows,
                 "totals": total,
@@ -1103,6 +1113,8 @@ STATEMENT_SUM_KEYS = (
     "late",
     "shifts",
     "wages",
+    "shiftSalaryAmount",
+    "othersAmount",
     "bonus",
     "tiffin",
     "eSalary",
@@ -1114,6 +1126,9 @@ STATEMENT_SUM_KEYS = (
     "totalDeduction",
     "net",
 )
+# (2026-12-05) the Per-Day Shift Salary / Others rates of a combined line: shown when every week had the same, else None
+# (a rate changed inside the window; the amounts above are still each week's own, added up)
+STATEMENT_SAME_KEYS = ("shiftSalaryRate", "othersRate")
 
 
 def combine_values(payrolls: list, values: dict[int, dict]) -> tuple[list, dict[int, dict], dict[int, list[dict]]]:
@@ -1134,6 +1149,9 @@ def combine_values(payrolls: list, values: dict[int, dict]) -> tuple[list, dict[
                 continue
             total = sum((Decimal(str(v)) for v in parts if v is not None), Decimal("0"))
             base[key] = float(total) if key not in ("late",) else int(total)
+        for key in STATEMENT_SAME_KEYS:
+            seen = {values[p.pk].get(key) for p in own}
+            base[key] = seen.pop() if len(seen) == 1 else None
         remarks = [r for r in dict.fromkeys(values[p.pk].get("remarks") or "" for p in own) if r]
         span = f"{len(own)} WEEK{'S' if len(own) != 1 else ''}"
         base["remarks"] = ", ".join([span, *remarks])

@@ -35,6 +35,7 @@ import {
   normalizeDetails,
   parsePayrollId,
   parseSectionParam,
+  payStatement,
   pickActiveSection,
   sectionDomId,
   severityCounts,
@@ -202,6 +203,11 @@ describe("the days", () => {
     expect(kind({ shifts: 0.75 })).toBe("three_quarter");
     expect(kind({ shifts: 0.75, flags: ["late_in"] })).toBe("three_quarter");
     expect(kind({ shifts: 0.25 })).toBe("quarter");
+    // payroll flags EVERY part day half_day and production stores "half_shift": a 0.25 / 0.75 day still keeps its own
+    // kind (2026-12-05: payroll 31307's 0.25 Wednesday showed the "½" badge)
+    expect(kind({ status: "half_shift", shifts: 0.25, flags: ["half_day"] })).toBe("quarter");
+    expect(kind({ status: "half_shift", shifts: 0.75, flags: ["half_day"] })).toBe("three_quarter");
+    expect(kind({ status: "half_shift", shifts: 0.5, flags: ["half_day"] })).toBe("half");
     expect(kind({ shifts: 1, isLate: true })).toBe("late");
     expect(kind({ status: "absent", shifts: 0.5 })).toBe("absent");
     expect(kind({ status: "holiday" })).toBe("holiday");
@@ -764,5 +770,40 @@ describe("the dashboard row: 5, 6 or 7 tiles (owner 2026-12-02)", () => {
     expect(seven.days).toBe("xl:col-span-2 2xl:col-span-1");
     // production (no monthly salary tile) keeps the plain grid
     expect(stripLayout(4, false).grid).toBe("grid-cols-2 sm:grid-cols-3 xl:grid-cols-4");
+  });
+});
+
+describe("payStatement: the Emergency Term Loan (2026-12-05)", () => {
+  const base = staffDetails();
+  const withEtl = staffDetails({
+    money: { ...base.money, deductions: base.money.deductions + 3334, net: base.money.net - 3334 },
+    deductions: [
+      ...(base.deductions ?? []),
+      {
+        key: "emergency_term_loan",
+        label: "Emergency Term Loan",
+        note: "ETL/2026/0001: EMI 2 of 3",
+        amount: 3334,
+        kind: "deduction",
+      },
+    ],
+  });
+
+  it("is a deduction line of its own, never inside the advance", () => {
+    const st = payStatement(withEtl);
+    const line = st.deductions.find((d) => d.key === "emergency_term_loan");
+    expect(line).toMatchObject({
+      label: "Emergency Term Loan",
+      amount: 3334,
+      sign: "-",
+      note: "ETL/2026/0001: EMI 2 of 3",
+    });
+    expect(st.deductions.find((d) => d.key === "advance")?.amount ?? 0).toBe(
+      payStatement(base).deductions.find((d) => d.key === "advance")?.amount ?? 0,
+    );
+  });
+
+  it("is not listed for a payroll without one", () => {
+    expect(payStatement(base).deductions.some((d) => d.key === "emergency_term_loan")).toBe(false);
   });
 });

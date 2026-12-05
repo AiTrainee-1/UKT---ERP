@@ -14,6 +14,14 @@ def _float_or_none(value) -> float | None:
     return float(value)
 
 
+def _production_split(emp) -> dict | None:
+    if not hasattr(emp, "production_split"):
+        return None
+    from .salary_revision.production_split import api_json
+
+    return api_json(emp)
+
+
 def _dt(value):
     if value is None:
         return None
@@ -98,9 +106,10 @@ def employee_json(emp, department_name: str | None = None) -> dict:
         # The mandatory 50% + 50% split of salaryAmount (salary_split.py), or null when none is recorded.
         "salaryBreakup": salary_split.json_of(emp),
         "salaryPerShift": _float_or_none(emp.salary_per_shift),
-        # Production employees only: the rate split (Basic + optional others = the rate; Promotion & Increment), or null
-        # when none is recorded (then the whole rate is Basic).
-        "productionSplit": getattr(emp, "production_split", None),
+        # Production employees only: the Overall Shift Salary (salaryPerShift) in two parts, as in force now:
+        # {shiftSalary, others, overall, recorded} (salary_revision/production_split.api_json; nothing recorded = the whole
+        # rate is the Per-Day Shift Salary, recorded false); null without a rate.
+        "productionSplit": _production_split(emp),
         # Production employees only: weekly | biweekly | monthly (production_cycles.py), null = not assigned yet.
         "productionPayCycle": emp.production_pay_cycle,
         "status": emp.status,

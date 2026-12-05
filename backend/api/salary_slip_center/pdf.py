@@ -14,6 +14,7 @@ from decimal import Decimal
 
 from reportlab.platypus import FrameBreak, PageBreak, Spacer
 
+from .. import production_pay_split as pay_split
 from ..models import CompanyDocumentSettings, Employee, PayrollSettings, StandaloneSalarySlip
 from ..salary_slip_figures import SlipFigures, leave_lines_for
 
@@ -59,6 +60,16 @@ def slip_view(slip: StandaloneSalarySlip) -> SlipView:
     )
 
 
+def production_rate_split(f: dict) -> dict:
+    """A saved production slip's Per-Day Shift Salary / Others and what each paid: its `rateSplit` (engine.py, from
+    2026-12-05), else - a slip saved before - the whole rate and gross as Per-Day Shift Salary, 0 Others."""
+    block = f.get("rateSplit")
+    if isinstance(block, dict) and "shiftSalary" in block:
+        return block
+    rate = (f.get("rate") or {}).get("salaryPerShift")
+    return pay_split.split_of(None, gross=f.get("grossTotal") or 0, rate=rate)
+
+
 FIRST_PORTION_KEYS = ("basic", "da", "retaining_allowance")
 
 
@@ -84,14 +95,23 @@ def figures_of(slip: StandaloneSalarySlip, compact: bool = False) -> SlipFigures
     f = slip.figures or {}
     days = {row["key"]: row["value"] for row in f.get("days") or []}
     st = f.get("statement") or {}
+    lines = f.get("earnings") or []
     if f.get("kind") == "production":
-        rate = (f.get("rate") or {}).get("salaryPerShift")
+        split = production_rate_split(f)
         day_rows = [
             ("Days Worked", _days_text(days.get("daysWorked"))),
             ("Shifts Earned", _days_text(days.get("totalShifts"))),
             ("Days Absent", _days_text(days.get("daysAbsent"))),
-            ("Salary per Shift", f"{_dec(rate):,.2f}"),
+            (pay_split.OVERALL_LABEL, pay_split.rate_text(split)),
         ]
+        if any(x.get("key") == "wages" for x in lines):
+            # a slip saved before the salary structure (one "Shift wages" line): the same amount as its two parts, the
+            # whole rate as Per-Day Shift Salary (exactly what it paid); the saved figures themselves are not changed
+            parts = [
+                {"key": key, "label": label, "amount": float(amount)}
+                for key, label, amount in pay_split.earning_lines(days.get("totalShifts") or 0, split)
+            ]
+            lines = [y for x in lines for y in (parts if x.get("key") == "wages" else [x])]
     else:
         # as the Salary Statement counts them: Present + CL + Paid Holidays = Paid Days; LOP = Company Days - Paid Days
         day_rows = [
@@ -105,7 +125,6 @@ def figures_of(slip: StandaloneSalarySlip, compact: bool = False) -> SlipFigures
     counted = (f.get("period") or {}).get("countedTo")
     if (f.get("period") or {}).get("inProgress") and counted:
         day_rows.append(("Counted Up To", counted))
-    lines = f.get("earnings") or []
     return SlipFigures(
         earnings=_compact_earnings(lines) if compact else [(x["label"], _dec(x["amount"])) for x in lines],
         earnings_total=_dec(f.get("grossTotal")),

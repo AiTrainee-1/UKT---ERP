@@ -5,7 +5,7 @@
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { UseQueryOptions } from "@tanstack/react-query";
 import { customFetch } from "../custom-fetch";
-import type { PayrollRunItem, PayrollSkipCheckResult } from "./payroll";
+import type { PayrollRunItem, PayrollSkipCheckResult, ProductionSplitNow, RateSplit } from "./payroll";
 
 // ── The three cycles ──────────────────────────────────────────────────────────
 
@@ -331,8 +331,10 @@ export type PeriodEmployee = {
   name: string;
   departmentName: string | null;
   salaryPerShift: number | null;
-  /** The payslip the employee already has for the period, if any. */
-  payroll: PayrollRunItem | null;
+  /** (2026-12-05) The profile's Per-Day Shift Salary + Others now (null without a rate; absent from an older server). */
+  productionSplit?: ProductionSplitNow | null;
+  /** The payslip the employee already has for the period, if any (with what each part of the rate paid). */
+  payroll: (PayrollRunItem & { rateSplit?: RateSplit | null }) | null;
   /** Why a payslip cannot be generated for them (no rate, every day already paid elsewhere, a finalized period). */
   blockedReason: string | null;
   /** Which days their payslip pays (or would pay); absent from an older server. */
@@ -505,6 +507,8 @@ export type ProductionPayrollItem = PayrollRunItem & {
   payCategory?: PayCycle | "unassigned" | null;
   /** Why the row waits in New Joiners: joined during the period, or moved here from another cycle. */
   parkedReason?: "new_joiner" | "transfer" | null;
+  /** (2026-12-05) What the Per-Day Shift Salary and Others paid (null: no slip breakdown; absent: an older server). */
+  rateSplit?: RateSplit | null;
 };
 
 export type ListProductionPayrollParams = {
@@ -560,7 +564,10 @@ export type ProductionEmployeeRow = {
   branchId: number | null;
   branchName: string | null;
   joinDate: string | null;
+  /** The Overall Shift Salary (what one shift pays). */
   salaryPerShift: number | null;
+  /** Its two parts, Per-Day Shift Salary + Others (owner 2026-12-05); null without a rate. */
+  productionSplit?: ProductionSplitNow | null;
   payCycle: PayCycle | null;
   lastPayroll:
     (CyclePeriod & { status: string; payCycle: PayCycle | null; paymentStatus?: "paid" | "not_paid" }) | null;

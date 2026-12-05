@@ -56,7 +56,19 @@ export function resolveConsolidatedView(raw: string | undefined): ConsolidatedVi
  * payment batch shown and the old period open on History.
  */
 export const CONSOLIDATED_URL_DEFAULTS: Record<
-  "view" | "window" | "cq" | "cdept" | "cshow" | "hq" | "batch" | "hist" | "layout" | "tq" | "tdept" | "tunit" | "tstate",
+  | "view"
+  | "window"
+  | "cq"
+  | "cdept"
+  | "cshow"
+  | "hq"
+  | "batch"
+  | "hist"
+  | "layout"
+  | "tq"
+  | "tdept"
+  | "tunit"
+  | "tstate",
   string
 > = {
   // the Tiffin Allowance sub-tab's filters (../tiffin/logic.ts)
@@ -386,6 +398,16 @@ export function windowColumns(): TableColumn<WindowWorker>[] {
     { key: "days", label: "Days", width: 8, type: "number", value: (w) => w.totals.days },
     { key: "shifts", label: "Shifts", width: 8, type: "number", value: (w) => w.totals.shifts },
     { key: "gross", label: "Gross", width: 12, type: "money", value: (w) => w.totals.gross },
+    // the salary structure (2026-12-05): what the Per-Day Shift Salary and Others paid, the weeks added up (an older
+    // server sends neither: the whole gross is Per-Day Shift Salary)
+    {
+      key: "shiftSalaryAmount",
+      label: "Per-Day Shift Salary",
+      width: 14,
+      type: "money",
+      value: (w) => w.totals.shiftSalaryAmount ?? w.totals.gross,
+    },
+    { key: "othersAmount", label: "Others", width: 10, type: "money", value: (w) => w.totals.othersAmount ?? 0 },
     { key: "pf", label: "PF", width: 10, type: "money", value: (w) => w.totals.pf },
     { key: "esi", label: "ESI", width: 10, type: "money", value: (w) => w.totals.esi },
     { key: "advance", label: "Advance", width: 10, type: "money", value: (w) => w.totals.advance },

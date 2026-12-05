@@ -38,7 +38,7 @@ import {
 const meta = (id: string) => metaOf(SETTLEMENT_SETTINGS, id);
 
 /** One whole-number rule: its label, the box, what it is counted in, its range and the problem under it. */
-function NumberRule({
+export function NumberRule({
   id,
   label,
   value,
@@ -99,7 +99,7 @@ function NumberRule({
 }
 
 /** One on/off rule. */
-function ToggleRule({
+export function ToggleRule({
   id,
   label,
   help,

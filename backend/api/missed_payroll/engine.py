@@ -8,6 +8,10 @@ and nothing is saved: not the payroll, not the slip, not the advance repayments,
 
 `figures` keeps the Payroll and SalarySlip values the engine produced; Done (write()) writes exactly those values into the
 month's rows, marks the advance repayments they deducted as processed (once) and stamps the row source "missed_payroll".
+Staff Emergency Term Loan EMIs (2026-12-05): the engine already deducts them (SalarySlip.emergency_loan_deduction, the
+breakdown's emergencyTermLoan / emergencyLoanDetails; rolled back with everything else), so they ride in the figures like
+the advance; Done counts them repaid (emergency_loan.service.mark_processed, once: an EMI the regular payroll already
+counted is skipped).
 """
 
 from __future__ import annotations
@@ -20,6 +24,7 @@ from django.db import models, transaction
 from django.utils import timezone
 
 from .. import production_coverage as coverage
+from .. import production_pay_split as pay_split
 from ..clock import ist_today
 from ..models import Employee, MissedPayroll, Payroll, SalarySlip
 
@@ -83,6 +88,7 @@ SLIP_FIELDS = (
     "tds_deduction",
     "tds_percent",
     "advance_deduction",
+    "emergency_loan_deduction",
     "other_deductions",
     "total_deductions",
     "net_salary",
@@ -502,6 +508,7 @@ _SLIP_SUMS = (
     "esi_deduction",
     "tds_deduction",
     "advance_deduction",
+    "emergency_loan_deduction",
     "other_deductions",
     "total_deductions",
     "net_salary",
@@ -551,6 +558,17 @@ def _merge_breakdowns(bds: list[dict]) -> dict:
     for k in ("totalShifts", "grossSalary"):
         vals = [((bd or {}).get("earnings") or {}).get(k) or 0 for bd in bds]
         earnings[k] = sum(vals)
+    # the salary structure (2026-12-05): what the Per-Day Shift Salary and Others parts paid, added up over the parts (a
+    # part from before it paid its whole gross as Per-Day Shift Salary); a rate is kept only when every part had it
+    split = pay_split.merge(pay_split.split_of(bd) for bd in bds if bd)
+    if split is not None:
+        out["rateSplit"] = split
+        earnings.update(
+            shiftSalaryRate=split["shiftSalary"],
+            othersRate=split["others"],
+            shiftSalaryAmount=split["shiftSalaryAmount"],
+            othersAmount=split["othersAmount"],
+        )
     out["earnings"] = earnings
     deductions = dict(first.get("deductions") or {})
     for k in ("pf", "esi", "tds", "advances", "total"):
@@ -732,10 +750,21 @@ def _write_part(entry: MissedPayroll, figures: dict, actor: str, replaces_id: in
     slip = _slip_for(emp, entry.kind, s_values)
     for name, value in s_values.items():
         setattr(slip, name, value)
+    emergency_total, emergency_details = Decimal("0"), []
+    if entry.kind == KIND_STAFF:
+        from ..emergency_loan import service as emergency_loans
+
+        # the Emergency Term Loan EMIs the figures deducted (staff only): figures worked out before the slip carried
+        # the column still have them in the breakdown, so the column is taken from there
+        emergency_total, emergency_details = emergency_loans.breakdown_lines(s_values.get("breakdown_details"))
+        if "emergency_loan_deduction" not in s_values:
+            slip.emergency_loan_deduction = emergency_total
     slip.payroll_run = None
     slip.save()
 
     details = figures.get("advanceDetails") or []
     if details:
         _mark_repayments_processed(details)
+    if emergency_details:
+        emergency_loans.mark_processed(emergency_details, actor or "payroll")
     return row

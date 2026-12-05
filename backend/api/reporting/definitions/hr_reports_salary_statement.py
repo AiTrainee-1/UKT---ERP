@@ -16,6 +16,9 @@ PF + ESI + TDS + Advance + Others and NET = Earned Salary - Total Deduction alwa
 PTRL, Others Allow and Lop& PSAmt are gone. ``report_values`` maps a statement row to these columns (no figure changes),
 except that ESI and NET are rounded UP to the next whole rupee (owner 2026-11-05: 89.11 -> 90, 13,489.76 -> 13,490) and
 Total Deduction adds up the rounded ESI (PF + ESI + TDS + Advance + Others as printed). Active employees only.
+Emergency Term Loan (2026-12-05): the month's Emergency Term Loan EMI(s) are a column of their own right after Advance
+(always printed, 0.00 when nobody repays one), so Total Deduction = PF + ESI + TDS + Advance + Emergency Term Loan + Others;
+they are never inside Advance or Others.
 every employee's, so every sub total, unit total and the TOTAL (sums of whole rupees) are whole too. Nothing else is
 rounded, and the payroll's own figures are untouched (the files print what payroll saved, ESI and NET rounded up).
 
@@ -94,6 +97,7 @@ SUM_KEYS = (
     "esi",
     "tds",
     "advance",
+    "emergencyLoan",
     "others",
     "totalDeduction",
     "net",
@@ -120,7 +124,8 @@ def _money_col(key: str, label: str, width: float = 1.3) -> ColumnSpec:
     return ColumnSpec(key, label, CURRENCY, width, total="sum" if key in SUM_KEYS else None)
 
 
-# The owner's columns and order (2026-11-05): the deductions are PF, ESI, TDS, Advance, Others, Total Deduction.
+# The owner's columns and order (2026-11-05): the deductions are PF, ESI, TDS, Advance, Others, Total Deduction; the
+# Emergency Term Loan (2026-12-05) sits right after Advance.
 COLUMNS = (
     ColumnSpec("sno", "SNO", INTEGER, 0.6, align="center"),
     ColumnSpec("code", "ID NO", TEXT, 1.1),
@@ -140,6 +145,7 @@ COLUMNS = (
     _money_col("esi", "ESI", 1.25),
     _money_col("tds", "TDS", 1.25),
     _money_col("advance", "Advance", 1.1),
+    _money_col("emergencyLoan", "Emergency Term Loan", 1.1),
     _money_col("others", "Others", 1.1),
     _money_col("totalDeduction", "Total Deduction"),
     _money_col("net", "NET"),
@@ -168,8 +174,8 @@ def report_values(v: dict, slip, company_days) -> dict:
       Days = Present + CL + HD = the days paid; LOP = Company Days - Total Days, i.e. the absent and on-leave days plus
       the missing part of every half day; Company Days = the days of the month the payroll paid by (`company_days`, the
       payroll's total_working_days: every day but Sundays, company holidays included, so 26 or 27).
-    - Earned Salary, PF, ESI, TDS, Advance, Others (the late + permission deduction), Total Deduction and NET are the
-      statement's own figures; ESI and NET rounded up to the next whole rupee (round_up)."""
+    - Earned Salary, PF, ESI, TDS, Advance, Emergency Term Loan, Others (the late + permission deduction), Total
+      Deduction and NET are the statement's own figures; ESI and NET rounded up to the next whole rupee (round_up)."""
     total = _dec(v.get("total"))
     basic = (total * _HALF).quantize(_CENT, rounding=ROUND_HALF_UP)
     summary = ((slip.breakdown_details or {}).get("summary") or {}) if slip is not None else {}
@@ -184,6 +190,8 @@ def report_values(v: dict, slip, company_days) -> dict:
     keep = (
         "code", "name", "designation", "cl", "lop", "totalDays", "eSalary", "pf", "tds", "advance", "others", "remarks",
     )  # fmt: skip
+    # the Emergency Term Loan EMI(s) (2026-12-05); 0 from a statement builder that does not have them
+    emergency = v.get("emergencyLoan") or 0.0
     return {
         **{k: v.get(k) for k in keep},
         "basic": float(basic),
@@ -192,6 +200,7 @@ def report_values(v: dict, slip, company_days) -> dict:
         "present": float(present),
         "hd": float(hd),
         "companyDays": int(company_days or 0),
+        "emergencyLoan": emergency,
         # owner 2026-11-05: ESI and NET always rounded UP to the next whole rupee (nothing else is) ...
         "esi": esi,
         "net": round_up(v.get("net")),
@@ -347,7 +356,7 @@ STATUTORY_SUM_KEYS = ("pf", "esi", "tds", "total")
 _COVER = {"co_emp": "Co Emp", "tds": "TDS list"}
 # What PF is taken from, in the "How it was worked out" column: staff and production (pf_esi.production_statutory)
 STAFF_PF_BASIS = "Basic + DA + Retaining Allowance (prorated)"
-PRODUCTION_PF_BASIS = "the first-portion share of the period pay"
+PRODUCTION_PF_BASIS = "the Per-Day Shift Salary part of the period pay"
 
 
 def _num(value) -> Decimal | None:
@@ -454,15 +463,15 @@ def statutory_section(
     payrolls: list, values: list[dict], slips: dict | None = None, *, production: bool = False
 ) -> ReportSection:
     """The PF, ESI & TDS details of a statement (staff, or `production` for the Production Salary Statement: PF from the
-    first-portion share of the period pay, "this period" instead of "this month")."""
+    Per-Day Shift Salary part of the period pay, "this period" instead of "this month")."""
     rows = statutory_rows(payrolls, values, slips, PRODUCTION_PF_BASIS if production else STAFF_PF_BASIS)
     co_emp = sum(1 for r in rows if r["category"] == "Co Emp")
     tds_list = sum(1 for r in rows if r["category"] == "TDS list")
     totals = {k: round(sum(r[k] for r in rows), 2) for k in STATUTORY_SUM_KEYS}
     period = "period" if production else "month"
     taken_from = (
-        "the first-portion share of the period pay (the first 50% unless the worker's salary split says otherwise), "
-        "judged on the period pay scaled to a month"
+        "the Per-Day Shift Salary part of the period pay (the whole pay when no Per-Day Shift Salary / Others split is "
+        "recorded; a payroll generated before 5 Dec 2026 used its first half), judged on the period pay scaled to a month"
         if production
         else "Basic + DA + Retaining Allowance (the first portion of the salary, prorated for the days paid)"
     )
@@ -659,10 +668,13 @@ def column_notes() -> list[str]:
         "them of the pay earned (it is 0 for everybody else).",
         "Advance is the advance recovered from this month's pay (an advance balance still owed is not part of this "
         "month's pay).",
-        "Others is the Late Detection and Permission deduction; Total Deduction = PF + ESI + TDS + Advance + Others; "
-        "NET = Earned Salary - Total Deduction, the pay for the month.",
+        "Emergency Term Loan is the month's Emergency Term Loan EMI(s) deducted from the pay (0.00 for everybody without "
+        "one): a deduction of its own, never part of Advance or Others.",
+        "Others is the Late Detection and Permission deduction; Total Deduction = PF + ESI + TDS + Advance + Emergency "
+        "Term Loan + Others; NET = Earned Salary - Total Deduction, the pay for the month.",
         "ESI and NET are rounded up to the next whole rupee (89.11 -> 90), and Total Deduction adds up the rounded ESI "
-        "(PF + ESI + TDS + Advance + Others as printed); every other column keeps the payroll's exact figure.",
+        "(PF + ESI + TDS + Advance + Emergency Term Loan + Others as printed); every other column keeps the payroll's "
+        "exact figure.",
     ]
 
 

@@ -273,6 +273,10 @@ class SalarySlip(models.Model):
     )
     tds_percent = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True, db_column="tds_percent")
     advance_deduction = models.DecimalField(max_digits=10, decimal_places=2, default=0, db_column="advance_deduction")
+    # The month's Emergency Term Loan EMI(s) (owner 2026-12-05, api/emergency_loan/): a deduction line of its own, never
+    # inside advance_deduction (Salary Advance + Term Loan) or other_deductions; total_deductions includes it. 0 on every
+    # slip before it, and on slips an older server writes (db_default).
+    emergency_loan_deduction = models.DecimalField(max_digits=12, decimal_places=2, default=0, db_default=0)
     other_deductions = models.DecimalField(max_digits=10, decimal_places=2, default=0, db_column="other_deductions")
     total_deductions = models.DecimalField(max_digits=10, decimal_places=2, default=0, db_column="total_deductions")
     net_salary = models.DecimalField(max_digits=10, decimal_places=2, default=0, db_column="net_salary")

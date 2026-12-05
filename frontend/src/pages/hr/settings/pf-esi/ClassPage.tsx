@@ -99,13 +99,25 @@ export function ClassPage({
   const [salary, setSalary] = useState("30000");
   const [days, setDays] = useState(String(EXAMPLE_WORKING_DAYS));
   const [periodPay, setPeriodPay] = useState("7500");
+  // the Per-Day Shift Salary part of that pay (blank = all of it: a worker with no Others)
+  const [shiftPart, setShiftPart] = useState("");
   const [cycle, setCycle] = useState<ProductionPeriod>("weekly");
   const salaryRead = sample(salary, RANGES.amount, 30000);
   const daysRead = sample(days, DAYS_RULE, EXAMPLE_WORKING_DAYS);
   const payRead = sample(periodPay, RANGES.amount, 7500);
+  const shiftRead = shiftPart.trim() === "" ? { value: null, error: undefined } : sample(shiftPart, RANGES.amount, 0);
+  const shiftError =
+    shiftRead.error ??
+    (shiftRead.value !== null && shiftRead.value > payRead.value ? "Cannot be more than the pay" : undefined);
 
   const staffResult = staffExample({ salary: salaryRead.value, daysPaid: daysRead.value, pfRules, esiRules });
-  const prodResult = productionExample({ periodPay: payRead.value, cycle, pfRules, esiRules });
+  const prodResult = productionExample({
+    periodPay: payRead.value,
+    shiftPart: shiftError ? null : shiftRead.value,
+    cycle,
+    pfRules,
+    esiRules,
+  });
   const result: Example = staff ? staffResult : prodResult;
   const skipped = pfRows.length - pfRules.length + (esiRows.length - esiRules.length);
 
@@ -113,7 +125,7 @@ export function ClassPage({
   const esi = deductionLines("ESI", result.esi, esiRules.length, result.base);
   const basePhrase = staff
     ? `${formatPaise(result.base)} (the first portion, ${daysRead.value} of ${EXAMPLE_WORKING_DAYS} days paid)`
-    : `${formatPaise(result.base)} (half of the period's pay)`;
+    : `${formatPaise(result.base)} (the Per-Day Shift Salary part of the period's pay)`;
 
   const who = staff ? "staff" : "production workers";
   const section = PF_ESI_SECTIONS[cls];
@@ -164,7 +176,7 @@ export function ClassPage({
             scenario={
               staff
                 ? `A staff member on ${formatPaise(staffResult.amounts.total)} a month with the automatic 50% split, switched ON in Co Emp. Their recorded split can differ.`
-                : `A production worker who earned ${formatPaise(prodResult.periodPaise)} in a ${cycle} pay period, switched ON in Co Emp: a monthly estimate of ${formatPaise(prodResult.monthlyEquivalent)}, with the automatic 50% split.`
+                : `A production worker who earned ${formatPaise(prodResult.periodPaise)} in a ${cycle} pay period (${formatPaise(prodResult.base)} of it Per-Day Shift Salary), switched ON in Co Emp: a monthly estimate of ${formatPaise(prodResult.monthlyEquivalent)}.`
             }
             testId={`pf-esi-example-${cls}`}
           >
@@ -201,10 +213,18 @@ export function ClassPage({
               </Link>{" "}
               are subject to these rules. Everyone else has no PF and no ESI.
             </li>
-            <li>
-              The amount is the rule's percentage of <strong>Basic + DA + Retaining Allowance</strong>, the first 50%
-              portion of the {staff ? "salary, prorated by the days paid" : "pay earned in the period"}.
-            </li>
+            {staff ? (
+              <li>
+                The amount is the rule's percentage of <strong>Basic + DA + Retaining Allowance</strong>, the first 50%
+                portion of the salary, prorated by the days paid.
+              </li>
+            ) : (
+              <li>
+                The amount is the rule's percentage of the <strong>Per-Day Shift Salary</strong> part of the pay earned
+                in the period (Overall Shift Salary = Per-Day Shift Salary + Others; Others is never counted). A worker
+                with no split entered has all of the rate as Per-Day Shift Salary.
+              </li>
+            )}
             <li>
               Who is eligible is decided by the rule's <strong>range</strong>, measured on the basis you choose (Basic
               salary is the usual one) against the employee's full monthly amount, so a short month never changes who is
@@ -253,6 +273,19 @@ export function ClassPage({
               />
             </div>
             <div className="space-y-1">
+              <label htmlFor="prod-example-shift" className="text-xs font-semibold text-gray-700">
+                Of which Per-Day Shift Salary
+              </label>
+              <NumberInput
+                id="prod-example-shift"
+                value={shiftPart}
+                onChange={setShiftPart}
+                prefix="₹"
+                placeholder="All of it"
+                error={shiftError}
+              />
+            </div>
+            <div className="space-y-1">
               <label htmlFor="prod-example-cycle" className="text-xs font-semibold text-gray-700">
                 Pay cycle
               </label>
@@ -285,7 +318,7 @@ export function ClassPage({
             where: staff ? "Staff Payroll" : "Production Payroll",
             what: staff
               ? "PF on each staff payslip generated from now on is the matching rule's percentage of Basic + DA + Retaining Allowance, prorated by the days paid."
-              : "PF on each production payslip generated from now on is the matching rule's percentage of the first half of the period's pay.",
+              : "PF on each production payslip generated from now on is the matching rule's percentage of the Per-Day Shift Salary part of the period's pay.",
             to: staff ? "/hr/payroll" : "/hr/production-payroll",
           },
           {
@@ -320,7 +353,7 @@ export function ClassPage({
             where: staff ? "Staff Payroll" : "Production Payroll",
             what: staff
               ? "ESI on each staff payslip generated from now on is the matching rule's percentage of Basic + DA + Retaining Allowance, prorated by the days paid."
-              : "ESI on each production payslip generated from now on is the matching rule's percentage of the first half of the period's pay.",
+              : "ESI on each production payslip generated from now on is the matching rule's percentage of the Per-Day Shift Salary part of the period's pay.",
             to: staff ? "/hr/payroll" : "/hr/production-payroll",
           },
           {

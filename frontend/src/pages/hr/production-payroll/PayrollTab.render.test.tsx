@@ -470,6 +470,8 @@ describe("the Export menu", () => {
       "category",
       "shifts",
       "gross",
+      "shiftSalaryAmount",
+      "othersAmount",
       "bonus",
       "deductions",
       "net",

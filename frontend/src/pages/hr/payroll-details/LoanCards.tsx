@@ -1,4 +1,4 @@
-import { HandCoins, Landmark } from "lucide-react";
+import { HandCoins, Landmark, LifeBuoy } from "lucide-react";
 import { Chip } from "@/components/payroll/kit/parts";
 import { inr } from "@/components/payroll/kit/format";
 import type { PayrollDetails, PayrollLoanCard, PayrollLoanState } from "@/lib/api-client/custom-hooks";
@@ -17,11 +17,16 @@ const STATUS: Record<PayrollLoanState, { label: string; tone: Tone }> = {
 const LOOK = {
   general: { icon: HandCoins, theme: "amber", testId: "pd-loan-salary-advance" },
   term: { icon: Landmark, theme: "indigo", testId: "pd-loan-term-loan" },
+  // the Emergency Term Loan (2026-12-05): its own card and its own deduction line, never folded into the Term Loan
+  emergency: { icon: LifeBuoy, theme: "red", testId: "pd-loan-emergency" },
 } as const;
 
-/** The employee's Salary Advance and Term Loan cards that concern the payroll's month, in that order (none: empty). */
-export function loanCardsOf(details: Pick<PayrollDetails, "loans">): PayrollLoanCard[] {
-  return [details.loans?.salaryAdvance, details.loans?.termLoan].filter((c): c is PayrollLoanCard => !!c);
+/** The employee's Salary Advance, Term Loan and Emergency Term Loan cards that concern the payroll's month, in that order
+ *  (none: empty). */
+export function loanCardsOf(details: Pick<PayrollDetails, "loans" | "emergencyLoan">): PayrollLoanCard[] {
+  return [details.loans?.salaryAdvance, details.loans?.termLoan, details.emergencyLoan].filter(
+    (c): c is PayrollLoanCard => !!c,
+  );
 }
 
 /**

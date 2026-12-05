@@ -8,6 +8,7 @@ import {
   WEEK2,
   WINDOW,
   openWeekOf,
+  totalsOf,
   weekOf,
   windowItemOf,
   windowStatusOf,
@@ -27,6 +28,7 @@ import {
   windowOptionLabel,
   windowParam,
   windowSteps,
+  windowColumns,
   windowSummary,
   workerPayment,
   workerWeeksText,
@@ -192,5 +194,25 @@ describe("History", () => {
     expect(pickHistory([OLD_PERIOD, older], "2025-10-27_2025-11-09")).toBe(older);
     expect(pickHistory([OLD_PERIOD, older], "")).toBe(OLD_PERIOD);
     expect(pickHistory([], "")).toBeNull();
+  });
+});
+
+describe("the window's export", () => {
+  it("splits each worker's gross into Per-Day Shift Salary and Others (the weeks added up)", () => {
+    const cols = windowColumns();
+    const cell = (key: string, w: ReturnType<typeof ASHA_W>) => cols.find((c) => c.key === key)!.value!(w);
+    const keys = cols.map((c) => c.key);
+    expect(keys.slice(keys.indexOf("gross"), keys.indexOf("gross") + 3)).toEqual([
+      "gross",
+      "shiftSalaryAmount",
+      "othersAmount",
+    ]);
+    const split = ASHA_W({ totals: { ...totalsOf(5000), gross: 6000, shiftSalaryAmount: 4500, othersAmount: 1500 } });
+    expect(cell("shiftSalaryAmount", split)).toBe(4500);
+    expect(cell("othersAmount", split)).toBe(1500);
+    // an older server sends neither: the whole gross is Per-Day Shift Salary
+    const old = ASHA_W({ totals: { ...totalsOf(5000), gross: 6000 } });
+    expect(cell("shiftSalaryAmount", old)).toBe(6000);
+    expect(cell("othersAmount", old)).toBe(0);
   });
 });

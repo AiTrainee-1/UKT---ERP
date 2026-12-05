@@ -140,7 +140,8 @@ test("a production employee paid per shift has no salary split", async ({ page }
   await page.goto("/hr/employees/new");
   await page.getByRole("combobox", { name: "Employment Type *" }).click();
   await page.getByRole("option", { name: "Production (Per Shift)" }).click();
-  await expect(page.getByText("Salary Per Shift (₹) *")).toBeVisible();
+  await expect(page.getByText("Per-Day Shift Salary (₹) *")).toBeVisible();
+  await expect(page.getByTestId("new-rate-split-overall")).toBeVisible();
   await expect(page.getByTestId("salary-split")).toHaveCount(0);
 });
 

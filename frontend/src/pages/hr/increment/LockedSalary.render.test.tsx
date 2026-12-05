@@ -96,6 +96,36 @@ describe("LockedSalary", () => {
     mount(createElement(LockedSalary, { kind: "production", employeeId: 14, amount: 650 }));
     expect(text(q("locked-salary-amount"))).toBe("₹650.00/shift");
     expect(q("locked-salary-link")?.getAttribute("href")).toBe("/hr/increment/production?employee=14");
+    expect(text(q("locked-salary"))).toContain("Overall Shift Salary");
+    expect(q("locked-salary-split")).toBeNull();
+  });
+
+  it("shows a production rate's Per-Day Shift Salary and Others (owner 2026-12-05)", () => {
+    mount(
+      createElement(LockedSalary, {
+        kind: "production",
+        employeeId: 14,
+        amount: 450,
+        productionSplit: { shiftSalary: 350, others: 100, overall: 450, recorded: true },
+      }),
+    );
+    expect(text(q("locked-salary-amount"))).toBe("₹450.00/shift");
+    expect(text(q("locked-salary-split"))).toContain("Per-Day Shift Salary₹350.00");
+    expect(text(q("locked-salary-split"))).toContain("Others₹100.00");
+    expect(q("locked-salary-not-entered")).toBeNull();
+  });
+
+  it("says when nothing was entered: the whole rate is the Per-Day Shift Salary", () => {
+    mount(
+      createElement(LockedSalary, {
+        kind: "production",
+        employeeId: 14,
+        amount: 650,
+        productionSplit: { shiftSalary: 650, others: 0, overall: 650, recorded: false },
+      }),
+    );
+    expect(text(q("locked-salary-split"))).toContain("Per-Day Shift Salary₹650.00");
+    expect(q("locked-salary-not-entered")).not.toBeNull();
   });
 });
 
@@ -105,7 +135,8 @@ describe("Factory Employees: the payroll fields", () => {
     payCycle: "" as const,
     salaryAmount: "24000",
     split: EMPTY_SPLIT,
-    salaryPerShift: "",
+    shiftSalary: "",
+    others: "0",
   };
 
   it("show a salary on record read-only", () => {
@@ -134,6 +165,38 @@ describe("Factory Employees: the payroll fields", () => {
     expect(q("fe-salary")).not.toBeNull();
     expect(q("fe-locked")).toBeNull();
   });
+
+  it("let an empty production rate be entered in two parts, with the overall worked out", () => {
+    mount(
+      createElement(PayrollFields, {
+        form: { ...form, category: "production", salaryAmount: "", shiftSalary: "350", others: "100" },
+        onChange: () => {},
+        problems: {},
+        testId: "fe",
+      }),
+    );
+    expect((q("fe-rate") as HTMLInputElement).value).toBe("350");
+    expect((q("fe-others") as HTMLInputElement).value).toBe("100");
+    expect(text(q("fe-overall"))).toContain("₹450.00");
+  });
+
+  it("show a production rate on record read-only, with its two parts", () => {
+    mount(
+      createElement(PayrollFields, {
+        form: { ...form, category: "production", salaryAmount: "" },
+        onChange: () => {},
+        problems: {},
+        testId: "fe",
+        locked: {
+          employeeId: 14,
+          amount: 450,
+          productionSplit: { shiftSalary: 350, others: 100, overall: 450, recorded: true },
+        },
+      }),
+    );
+    expect(q("fe-rate")).toBeNull();
+    expect(text(q("fe-locked-split"))).toContain("Others₹100.00");
+  });
 });
 
 describe("Employee profile: Edit salary", () => {
@@ -160,13 +223,19 @@ describe("Employee profile: Edit salary", () => {
     mount(
       createElement(SalaryEditDialog, {
         employeeId: 14,
-        data: { salaryType: "weekly", salaryAmount: null, salaryPerShift: 650 },
+        data: {
+          salaryType: "weekly",
+          salaryAmount: null,
+          salaryPerShift: 450,
+          productionSplit: { shiftSalary: 350, others: 100, overall: 450, recorded: true },
+        },
         employmentType: "production",
         onClose: () => {},
       }),
     );
-    expect(q("input-salaryPerShift")).toBeNull();
-    expect(text(q("locked-salary-amount"))).toBe("₹650.00/shift");
+    expect(q("input-shiftSalary")).toBeNull();
+    expect(text(q("locked-salary-amount"))).toBe("₹450.00/shift");
+    expect(text(q("locked-salary-split"))).toContain("Per-Day Shift Salary₹350.00");
     expect((q("edit-save") as HTMLButtonElement).disabled).toBe(true);
   });
 
@@ -179,7 +248,35 @@ describe("Employee profile: Edit salary", () => {
         onClose: () => {},
       }),
     );
-    expect(q("input-salaryPerShift")).not.toBeNull();
+    expect(q("input-shiftSalary")).not.toBeNull();
+    expect((q("input-others") as HTMLInputElement).value).toBe("0");
+    expect(text(q("ep-overall"))).toBe("—");
     expect(q("locked-salary")).toBeNull();
+  });
+
+  it("saves a first rate as the Overall Shift Salary with its two parts", async () => {
+    mount(
+      createElement(SalaryEditDialog, {
+        employeeId: 14,
+        data: { salaryType: "weekly", salaryAmount: null, salaryPerShift: null, productionSplit: null },
+        employmentType: "production",
+        onClose: () => {},
+      }),
+    );
+    const type = (id: string, value: string) =>
+      act(() => {
+        const el = q(id) as HTMLInputElement;
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(el, value);
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    type("input-shiftSalary", "350");
+    type("input-others", "100.50");
+    expect(text(q("ep-overall"))).toBe("₹450.50");
+    await act(async () => (q("edit-save") as HTMLButtonElement).click());
+    const call = h.calls.find((c) => c.url.includes("/profile/salary"));
+    expect(JSON.parse(String(call?.init?.body))).toEqual({
+      salaryPerShift: 450.5,
+      productionSplit: { shiftSalary: "350.00", others: "100.50" },
+    });
   });
 });

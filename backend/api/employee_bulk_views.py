@@ -1,6 +1,7 @@
 """Bulk employee upload (create) and bulk update from an Excel template.
 
-Two kinds of employee have their own sheet layout (Staff: monthly salary + the 50/50 split; Production: pay per shift),
+Two kinds of employee have their own sheet layout (Staff: monthly salary + the 50/50 split; Production: the salary
+structure Per-Day Shift Salary + Others = Overall Shift Salary, salary_revision/production_split.py),
 and every upload can be CHECKED first (`mode=preview`: the whole file is processed inside a transaction that is rolled
 back, so the report is exactly what an import would do, with nothing written). Every response carries a per-row report
 (`rows`) and tallies (`counts`) next to the older summary fields (`created`, `failed`, `errors`, ...).
@@ -35,6 +36,7 @@ from .employee_views import _create_employee_from_data
 from .models import Employee
 from .org_lookup import ImportContext, clean_name, is_blank_name
 from .salary_revision import lock as salary_lock
+from .salary_revision import production_split
 from .serializers import parse_decimal
 from .view_common import _error
 from datetime import date, datetime
@@ -134,7 +136,16 @@ _COMMON_TAIL = [
     "Emergency Contact",
 ]
 STAFF_UPLOAD_HEADERS = _COMMON_HEAD + ["Salary Type", "Salary Amount"] + SPLIT_HEADERS + _COMMON_TAIL
-PRODUCTION_UPLOAD_HEADERS = _COMMON_HEAD + ["Salary Per Shift"] + _COMMON_TAIL
+# Production (owner 2026-12-05): the Overall Shift Salary in its two parts. Overall may be left blank (it is the two added
+# up); typed, it must equal them. A sheet downloaded before (one "Salary Per Shift" column) still uploads: that amount is
+# all Per-Day Shift Salary.
+SHIFT_SALARY_HEADER = production_split.LABELS[production_split.SHIFT]  # "Per-Day Shift Salary"
+OTHERS_HEADER = production_split.LABELS[production_split.OTHERS_KEY]  # "Others"
+OVERALL_HEADER = production_split.OVERALL_LABEL  # "Overall Shift Salary"
+OLD_RATE_HEADER = "Salary Per Shift"
+PRODUCTION_SALARY_HEADERS = [SHIFT_SALARY_HEADER, OTHERS_HEADER, OVERALL_HEADER]
+PRODUCTION_UPLOAD_HEADERS = _COMMON_HEAD + PRODUCTION_SALARY_HEADERS + _COMMON_TAIL
+PRODUCTION_V1_HEADERS = _COMMON_HEAD + [OLD_RATE_HEADER] + _COMMON_TAIL
 
 # layout name -> header row. The "*_export" layouts are what "Download current employees" writes: the same columns plus
 # a trailing Status (Active / Inactive) so an employee can be made Inactive, or active again, from the sheet.
@@ -143,6 +154,8 @@ _LAYOUTS: dict[str, list[str]] = {
     "production": PRODUCTION_UPLOAD_HEADERS,
     "staff_export": STAFF_UPLOAD_HEADERS + [STATUS_HEADER],
     "production_export": PRODUCTION_UPLOAD_HEADERS + [STATUS_HEADER],
+    "production_v1": PRODUCTION_V1_HEADERS,
+    "production_v1_export": PRODUCTION_V1_HEADERS + [STATUS_HEADER],
     "legacy": EMPLOYEE_UPLOAD_HEADERS,
     "legacy_old": LEGACY_UPLOAD_HEADERS,
 }
@@ -206,6 +219,15 @@ def _split_from_row(row: dict) -> dict | None:
     return {salary_split.JSON_KEYS[c]: _split_cell(row.get(h)) for h, c in SPLIT_COLUMNS.items()}
 
 
+def _overall_cell(row: dict):
+    """The Overall Shift Salary typed in a row: its own column, or an older sheet's "Salary Per Shift"."""
+    for header in (OVERALL_HEADER, OLD_RATE_HEADER):
+        v = row.get(header)
+        if v is not None and not (isinstance(v, str) and v.strip() == ""):
+            return v
+    return None
+
+
 def _employee_row_to_data(row: dict, category: str | None = None) -> tuple[dict, str | None]:
     """Normalize one raw Excel row (header -> cell value) into the camelCase
     dict _create_employee_from_data expects. Returns (data, error) -error is
@@ -241,6 +263,18 @@ def _employee_row_to_data(row: dict, category: str | None = None) -> tuple[dict,
     if gender and gender not in _VALID_GENDERS:
         return {}, f"Gender must be Male, Female or Other, got '{cell('Gender')}'"
 
+    # production: Per-Day Shift Salary + Others = the Overall Shift Salary (an older sheet's "Salary Per Shift" is all
+    # shift salary)
+    rate, parts, rate_error = production_split.from_cells(
+        num_cell(SHIFT_SALARY_HEADER), num_cell(OTHERS_HEADER), _overall_cell(row)
+    )
+    if rate_error:
+        return {}, rate_error
+    # recorded only when the parts were typed (a lone Overall / Salary Per Shift leaves nothing recorded: all of it is
+    # the Per-Day Shift Salary) and only for a production employee
+    split_typed = not (_blank_cell(row.get(SHIFT_SALARY_HEADER)) and _blank_cell(row.get(OTHERS_HEADER)))
+    record_split = parts is not None and split_typed and (category or emp_type) == "production"
+
     return {
         "employeeCode": cell("Employee Code"),
         "firstName": cell("First Name"),
@@ -256,7 +290,8 @@ def _employee_row_to_data(row: dict, category: str | None = None) -> tuple[dict,
         "salaryType": salary_type or None,
         "salaryAmount": num_cell("Salary Amount"),
         "salaryBreakup": _split_from_row(row),
-        "salaryPerShift": num_cell("Salary Per Shift"),
+        "salaryPerShift": str(rate) if rate is not None else None,
+        "productionSplit": production_split.to_json(parts) if record_split else None,
         "joinDate": _parse_date_cell(row.get("Join Date")),
         "bankName": cell("Bank Name") or None,
         "bankAccount": cell("Bank Account") or None,
@@ -608,7 +643,7 @@ def _create_rows(request, rows, header_row, category, visible, ctx, reports, see
         warnings = list(row_warnings)
         kind = data.get("employmentType") or "staff"
         if kind == "production" and not data.get("salaryPerShift"):
-            warnings.append("Salary Per Shift is blank: payroll skips this employee until it is set")
+            warnings.append("Per-Day Shift Salary is blank: payroll skips this employee until it is set")
         if kind == "staff" and not data.get("salaryAmount"):
             warnings.append("Salary Amount is blank: payroll skips this employee until it is set")
         reports.append(
@@ -656,6 +691,10 @@ _UPDATE_TEXT_FIELDS = {
     "Blood Group": "blood_group",
     "Emergency Contact": "emergency_contact",
 }
+
+
+def _blank_cell(value) -> bool:
+    return value is None or (isinstance(value, str) and value.strip() == "")
 
 
 def _locked_message(header: str) -> str:
@@ -735,7 +774,7 @@ def _apply_row_updates(
 
     # The salary is locked once set (owner 2026-12-04, salary_revision/lock.py): a sheet may fill an EMPTY salary, but a
     # different amount for an employee who already has one fails the row - only Promotion & Increment changes it.
-    for header, attr in [("Salary Amount", "salary_amount"), ("Salary Per Shift", "salary_per_shift")]:
+    for header, attr in [("Salary Amount", "salary_amount")]:
         if cell(header):
             parsed = parse_decimal(row.get(header))
             current = getattr(emp, attr)
@@ -743,6 +782,27 @@ def _apply_row_updates(
                 if salary_lock.amount_changes(current, parsed):
                     return [], [], _locked_message(header)
                 put(attr, parsed, header)
+
+    # The production salary structure (salary_revision/production_split.py): Per-Day Shift Salary + Others = the Overall
+    # Shift Salary. Locked like the salary: the cells may fill an EMPTY rate (with its split), and the figures shown today
+    # may come back unchanged; anything else fails the row - only Promotion & Increment changes them.
+    rate, parts, rate_error = production_split.from_cells(
+        row.get(SHIFT_SALARY_HEADER), row.get(OTHERS_HEADER), _overall_cell(row)
+    )
+    if rate_error:
+        return [], [], rate_error
+    if rate is not None:
+        current = emp.salary_per_shift
+        typed_overall_only = _blank_cell(row.get(SHIFT_SALARY_HEADER)) and _blank_cell(row.get(OTHERS_HEADER))
+        if salary_lock.amount_changes(current, rate):
+            old_sheet = OLD_RATE_HEADER in row and OVERALL_HEADER not in row and typed_overall_only
+            return [], [], _locked_message(OLD_RATE_HEADER if old_sheet else OVERALL_HEADER)
+        if current is None or current <= 0:
+            put("salary_per_shift", rate, OVERALL_HEADER)
+            emp.production_split = None if typed_overall_only else production_split.to_json(parts)
+            touched.add("production_split")
+        elif not typed_overall_only and parts != production_split.effective_split(emp):
+            return [], [], _locked_message("The Per-Day Shift Salary / Others split")
 
     # The 50% + 50% salary split follows the salary. Cells typed in the sheet win (and must be a valid split); a new
     # salary with no split typed re-scales the stored one; an untouched salary leaves it alone. A file exported before

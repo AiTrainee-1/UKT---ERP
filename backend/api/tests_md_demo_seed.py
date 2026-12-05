@@ -830,13 +830,12 @@ class DemoDataTests(TestCase):
                 self.assertIsNone(ded["tdsPercent"], label)
                 self.assertIsNone(stat["tds"], label)
                 wages = Decimal(str(stat["pfWages"]))
-                # PF wages are the first portion of the pay earned in the period (half of it, by the 50% + 50% split)
+                # PF wages: staff = the first portion of the pay earned in the period (the 50% + 50% split); production =
+                # the Per-Day Shift Salary part of it (owner 2026-12-05), all of it for a demo worker with no split recorded
                 if kind == "staff":
                     self.assertAlmostEqual(float(wages), float(slip.basic), places=2, msg=label)
                 else:
-                    self.assertAlmostEqual(
-                        float(wages), float(slip.gross_salary - slip.bonuses) / 2, places=2, msg=label
-                    )
+                    self.assertAlmostEqual(float(wages), float(slip.gross_salary - slip.bonuses), places=2, msg=label)
                 # the demo rules: PF while the first portion is up to 15,000 a month, ESI while the salary is up to 21,000
                 elig = stat["eligibility"]
                 self.assertEqual(stat["pfRule"] is not None, elig["firstPortion"] <= 15000, label)

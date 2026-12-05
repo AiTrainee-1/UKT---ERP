@@ -290,6 +290,22 @@ def auto_items(r) -> list[dict]:
             f"{outstanding}; suggested within half of the earnings (Code on Wages s.18). HR confirms the recovery.",
             confirmed=False,
         )
+    # Emergency Term Loans being repaid (2026-12-05, api/emergency_loan/): suggested the same way, after the advances
+    from ..models import EmergencyLoan
+
+    for loan in EmergencyLoan.objects.filter(
+        employee=emp, status=EmergencyLoan.STATUS_APPROVED, outstanding__gt=0
+    ).order_by("id"):
+        outstanding = d2(loan.outstanding)
+        suggested = min(outstanding, room)
+        room -= suggested
+        add(
+            "emergency_loan_recovery",
+            suggested,
+            f"Emergency Term Loan {loan.loan_number}: outstanding {outstanding}; suggested within half of the earnings "
+            "(Code on Wages s.18). HR confirms the recovery.",
+            confirmed=False,
+        )
     return items
 
 

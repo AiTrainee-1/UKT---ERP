@@ -1,13 +1,16 @@
 import type { SettingMeta } from "./kit/catalog";
 
-/** The tab's one row of sub-tabs (owner 2026-11-27): the two methods and the two sets of rules, side by side. */
-export type SettlementSubTab = "normal" | "automation" | "sa_rules" | "tl_rules";
+/** The tab's one row of sub-tabs (owner 2026-11-27): the two methods and the sets of rules, side by side (the Emergency
+ *  Term Loan's own rules joined 2026-12-05). */
+export type SettlementSubTab = "normal" | "automation" | "sa_rules" | "tl_rules" | "etl_rules";
 
 const tab = "settlement";
 const METHOD = "Loan & Advance method";
 const EMAILS = "Where the files go";
 const SA_RULES = "Salary Advance rules";
 const TL_RULES = "Term Loan rules";
+const ETL_RULES = "Emergency Term Loan rules";
+const ETL_WORDS = ["emergency term loan", "emergency loan", "emergency", "etl"];
 
 const WORDS = [
   "loan & advance",
@@ -132,6 +135,45 @@ const BLOCKS: SettlementSettingMeta[] = [
     purpose:
       "Service needed before a first Term Loan, how many may be approved in a calendar year, waiting after a rejection, and one open loan at a time.",
     keywords: [...WORDS, "term loan", "service", "per year", "yearly", "rejected", "one at a time", "active", "staff"],
+  },
+  {
+    id: "sl-etl-tenure",
+    tab,
+    subTab: "etl_rules",
+    section: ETL_RULES,
+    title: "EMI tenure and rounding",
+    purpose:
+      "The most months HR may choose for an Emergency Term Loan (never more than 12), and how the EMI (the amount divided by the months) is rounded. The last EMI takes whatever is left.",
+    keywords: [...WORDS, ...ETL_WORDS, "tenure", "months", "emi", "rounding", "rupee", "paise", "maximum"],
+  },
+  {
+    id: "sl-etl-amount",
+    tab,
+    subTab: "etl_rules",
+    section: ETL_RULES,
+    title: "Smallest Emergency Term Loan",
+    purpose: "The smallest amount HR may record. There is never a maximum; 0 means any amount.",
+    keywords: [...WORDS, ...ETL_WORDS, "minimum amount", "smallest", "amount", "no limit"],
+  },
+  {
+    id: "sl-etl-first",
+    tab,
+    subTab: "etl_rules",
+    section: ETL_RULES,
+    title: "First EMI month",
+    purpose:
+      "Which month the first EMI is deducted in by default. HR can still choose another month on the loan, from the issue month to 12 months after it.",
+    keywords: [...WORDS, ...ETL_WORDS, "first emi", "deduction", "start", "next month", "same month"],
+  },
+  {
+    id: "sl-etl-who",
+    tab,
+    subTab: "etl_rules",
+    section: ETL_RULES,
+    title: "Who may get one",
+    purpose:
+      "Emergency Term Loans are for staff employees only. Service needed on the issue date, and whether an employee may have only one waiting or active loan at a time.",
+    keywords: [...WORDS, ...ETL_WORDS, "staff", "service", "one at a time", "open loan", "eligible"],
   },
 ];
 

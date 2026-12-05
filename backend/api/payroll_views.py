@@ -866,9 +866,20 @@ def _generate_staff_payroll(emp: Employee, month: int, year: int, settings=None,
     # 9. Advances
     # the month's advance / term-loan repayments, kept when the month is generated again
     advance_total, advance_details = _pending_advance_repayments(emp, month, year, whole_month=True)
+    # the month's Emergency Term Loan EMIs (owner 2026-12-05, api/emergency_loan/): a deduction line of their own (never in
+    # the advances), kept when the month is generated again like the advance repayments
+    from .emergency_loan import service as _emergency_loans
+
+    emergency_total, emergency_details = _emergency_loans.payroll_lines(emp, month, year)
 
     total_deductions = _d2(
-        pf_deduction + esi_deduction + tds_deduction + advance_total + late_penalty + permission_penalty
+        pf_deduction
+        + esi_deduction
+        + tds_deduction
+        + advance_total
+        + emergency_total
+        + late_penalty
+        + permission_penalty
     )
     # The month's Excess / Detection entries (Staff Payroll -> Excess tab, payroll_excess.py; owner 2026-11-20): HR's
     # amounts added to / taken off the earned salary, kept in their own table so every Generate / Generate again carries
@@ -950,6 +961,9 @@ def _generate_staff_payroll(emp: Employee, month: int, year: int, settings=None,
             "statutory": statutory.breakdown(),
             "advances": float(advance_total),
             "advanceDetails": advance_details,
+            # Emergency Term Loan (2026-12-05): its own line; [] and 0 when the employee has none this month
+            "emergencyTermLoan": float(emergency_total),
+            "emergencyLoanDetails": emergency_details,
             "lateShiftPenalty": float(late_penalty),
             "lateSummary": late_summary_data,
             # Permission Deduction Slabs (staff, additive): the excess permissions priced on their own. Always present on a
@@ -1046,6 +1060,7 @@ def _generate_staff_payroll(emp: Employee, month: int, year: int, settings=None,
             tds_deduction=tds_deduction,
             tds_percent=statutory.tds_percent,
             advance_deduction=advance_total,
+            emergency_loan_deduction=emergency_total,
             other_deductions=_d2(late_penalty + permission_penalty),
             total_deductions=total_deductions,
             net_salary=net_salary,
@@ -1063,6 +1078,8 @@ def _generate_staff_payroll(emp: Employee, month: int, year: int, settings=None,
     # Mark advance repayments as processed and update advance outstanding totals
     if advance_details:
         _mark_repayments_processed(advance_details)
+    if emergency_details:
+        _emergency_loans.mark_processed(emergency_details)
 
     return {"payroll": payroll, "slip": slip}
 
@@ -1264,6 +1281,12 @@ def _generate_production_payroll(
 
     salary_per_shift = emp.salary_per_shift
     gross_amount = _d2(total_shifts * salary_per_shift)
+    # The salary structure (owner 2026-12-05, salary_revision/production_split.py): the Overall Shift Salary is the
+    # Per-Day Shift Salary + Others. Pay stays shifts x the overall rate (above); the split of what was paid is recorded
+    # for the payslip, statements and reports, and PF / ESI below are worked out on the Per-Day Shift Salary part.
+    from .salary_revision import production_split as _rate_split
+
+    rate_split = _rate_split.breakdown_json(total_shifts, _rate_split.effective_split(emp))
 
     # PF / ESI / TDS for production (pf_esi.py). A production month is four weeks: the period's gross is scaled to one
     # (Weekly x4, BiWeekly x2, Monthly x1) before the employee's Basic / first portion / total share of it is tested
@@ -1340,6 +1363,8 @@ def _generate_production_payroll(
             {k: v for k, v in row.items() if k != "releasedRepayments"} for row in replaced["rows"]
         ],
         "salaryPerShift": float(salary_per_shift),
+        # Per-Day Shift Salary + Others = the Overall Shift Salary, and what each part paid (adds up to grossSalary)
+        "rateSplit": rate_split,
         "days": days_detail,
         "summary": {
             "totalDays": total_days,
@@ -1351,6 +1376,10 @@ def _generate_production_payroll(
         "earnings": {
             "totalShifts": float(total_shifts),
             "salaryPerShift": float(salary_per_shift),
+            "shiftSalaryRate": rate_split["shiftSalary"],
+            "othersRate": rate_split["others"],
+            "shiftSalaryAmount": rate_split["shiftSalaryAmount"],
+            "othersAmount": rate_split["othersAmount"],
             "grossSalary": float(gross_amount),
             # added to the NET, not part of the gross (production_tiffin.py)
             "tiffinAllowance": float(tiffin_amount),
@@ -2147,6 +2176,7 @@ def patch_production_payroll(request: Request, p: Payroll) -> Response:
             + Decimal(slip.esi_deduction or 0)
             + Decimal(p.tds_deduction or 0)
             + Decimal(slip.advance_deduction or 0)
+            + Decimal(slip.emergency_loan_deduction or 0)
         )
         if deductions < floor:
             return _error(
@@ -2171,6 +2201,7 @@ def patch_production_payroll(request: Request, p: Payroll) -> Response:
                 - Decimal(slip.esi_deduction or 0)
                 - Decimal(p.tds_deduction or 0)
                 - Decimal(slip.advance_deduction or 0)
+                - Decimal(slip.emergency_loan_deduction or 0)
             )
             slip.net_salary = p.final_salary
             slip.save(update_fields=["bonuses", "total_deductions", "other_deductions", "net_salary"])

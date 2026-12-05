@@ -50,6 +50,8 @@ def leave_balances_for(slips) -> dict[tuple[int, int], list[dict]]:
 
 def slip_json(s: SalarySlip, include_settings: bool = False, balances: dict | None = None) -> dict:
     """`balances`: leave_balances_for() of the whole list being serialized (None = look this slip's up)."""
+    from .payroll_insights import emergency_loan_of
+
     emp = s.employee
 
     if balances is not None:
@@ -99,6 +101,8 @@ def slip_json(s: SalarySlip, include_settings: bool = False, balances: dict | No
         "tdsDeduction": float(s.tds_deduction),
         "tdsPercent": float(s.tds_percent) if s.tds_percent is not None else None,
         "advanceDeduction": float(s.advance_deduction),
+        # (2026-12-05) the Emergency Term Loan EMI(s): a deduction of its own (0 when none / production)
+        "emergencyLoanDeduction": float(emergency_loan_of(s)),
         "otherDeductions": float(s.other_deductions),
         "totalDeductions": float(s.total_deductions),
         "netSalary": float(s.net_salary),

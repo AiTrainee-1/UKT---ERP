@@ -117,7 +117,8 @@ function Page({ data, token }: { data: SalaryApprovalData; token: string }) {
   const r = data.request;
   const state = STATE_TEXT[data.state] ?? STATE_TEXT.used;
   const outcome = outcomeText(data);
-  const word = r.kind === "production" ? "rate per shift" : "monthly salary";
+  const production = r.kind === "production";
+  const word = production ? "Overall Shift Salary" : "monthly salary";
   const promotionLines = r.promotion
     ? [
         r.promotion.newDesignation && r.promotion.newDesignation !== r.promotion.previousDesignation
@@ -227,10 +228,19 @@ function Page({ data, token }: { data: SalaryApprovalData; token: string }) {
           </p>
         </div>
 
-        {(r.previousSplit || r.newSplit) && (
+        {(production || r.previousSplit || r.newSplit) && (
           <div className="space-y-2">
-            <p className="text-xs font-semibold text-slate-700">Split of the {word}</p>
-            <SplitCompare before={r.previousSplit} after={r.newSplit} testId="link-split" />
+            <p className="text-xs font-semibold text-slate-700">
+              {production ? "Per-Day Shift Salary and Others" : `Split of the ${word}`}
+            </p>
+            <SplitCompare
+              before={r.previousSplit}
+              after={r.newSplit}
+              kind={r.kind}
+              beforeAmount={r.previousAmount}
+              afterAmount={r.newAmount}
+              testId="link-split"
+            />
           </div>
         )}
       </section>

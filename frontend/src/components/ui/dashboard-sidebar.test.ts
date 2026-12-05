@@ -134,18 +134,24 @@ describe("the Loan & Advance group (owner 2026-11-27: the Settlement page rename
       .children!.filter((c) => navChildActive(c, path))
       .map((c) => c.label);
 
-  it("is a group with Overview, Salary Advance and Term Loan, at their own addresses", () => {
+  it("is a group with Overview, Salary Advance, Term Loan and Emergency Term Loan, at their own addresses", () => {
     expect(group().label).toBe("Loan & Advance");
     expect(group().children?.map((c) => [c.label, c.path])).toEqual([
       ["Overview", "/hr/Loan&Advance"],
       ["Salary Advance", "/hr/Loan&Advance/salary-advance"],
       ["Term Loan", "/hr/Loan&Advance/term-loan"],
+      ["Emergency Term Loan", "/hr/Loan&Advance/emergency-termloan"],
     ]);
     expect(navGroups.flatMap((g) => g.items).some((i) => i.path === "/hr/settlement")).toBe(false);
   });
 
-  it("is lit (so open) on its three pages and not elsewhere", () => {
-    for (const path of ["/hr/Loan&Advance", "/hr/Loan&Advance/salary-advance", "/hr/Loan&Advance/term-loan"]) {
+  it("is lit (so open) on its pages and not elsewhere", () => {
+    for (const path of [
+      "/hr/Loan&Advance",
+      "/hr/Loan&Advance/salary-advance",
+      "/hr/Loan&Advance/term-loan",
+      "/hr/Loan&Advance/emergency-termloan",
+    ]) {
       expect(navItemActive(group(), path), path).toBe(true);
     }
     expect(navItemActive(group(), "/hr/salary-slip")).toBe(false);
@@ -156,6 +162,7 @@ describe("the Loan & Advance group (owner 2026-11-27: the Settlement page rename
     expect(lit("/hr/Loan&Advance")).toEqual(["Overview"]);
     expect(lit("/hr/Loan&Advance/salary-advance")).toEqual(["Salary Advance"]);
     expect(lit("/hr/Loan&Advance/term-loan")).toEqual(["Term Loan"]);
+    expect(lit("/hr/Loan&Advance/emergency-termloan")).toEqual(["Emergency Term Loan"]);
     expect(lit("/hr/Loan&Advance/term-loans")).toEqual([]);
   });
 });

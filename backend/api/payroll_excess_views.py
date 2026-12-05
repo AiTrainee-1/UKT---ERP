@@ -660,6 +660,8 @@ def staff_payslips(request: Request) -> Response:
                 "esi": v.get("esi", 0.0),
                 "tds": v.get("tds", 0.0),
                 "advance": v.get("advance", 0.0),
+                # (2026-12-05) the Emergency Term Loan EMI(s): a deduction of its own, never inside advance / others
+                "emergencyLoan": v.get("emergencyLoan", 0.0),
                 "others": v.get("others", 0.0),
                 "totalDeduction": float(p.deductions or ZERO),
                 "net": float(p.final_salary or ZERO),
@@ -917,6 +919,18 @@ def production_payslips(request: Request) -> Response:
             "status": p.status,
             "paymentStatus": getattr(p, "payment_status", None) or "unpaid",
             "salaryPerShift": _money(emp.salary_per_shift),
+            # (2026-12-05) the payslip's own Per-Day Shift Salary + Others and what each paid (the statement row's split)
+            "rateSplit": (
+                {
+                    "shiftSalary": v.get("shiftSalaryRate"),
+                    "others": v.get("othersRate"),
+                    "overall": v.get("rate"),
+                    "shiftSalaryAmount": v.get("shiftSalaryAmount"),
+                    "othersAmount": v.get("othersAmount"),
+                }
+                if "shiftSalaryAmount" in v
+                else None
+            ),
             "shifts": v.get("shifts"),
             "daysWorked": v.get("worked"),
             "absent": v.get("absent"),

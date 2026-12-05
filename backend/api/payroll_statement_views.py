@@ -25,6 +25,7 @@ from rest_framework.decorators import api_view
 from rest_framework.request import Request
 from rest_framework.response import Response
 
+from . import production_pay_split as pay_split
 from .auth import require_hr
 from .branch_scope import get_branch_scope
 from .clock import FACTORY_TZ
@@ -36,6 +37,7 @@ from .payroll_insights import (
     SettingsResolver,
     breakdown_of,
     casual_leave_days,
+    emergency_loan_of,
     ddmmyyyy,
     dec,
     full_name,
@@ -92,6 +94,8 @@ def staff_columns() -> list[dict]:
         _column("othersAllow", "Others Allow", "money", 1.2, "earnings"),
         _column("eSalary", "E salary", "money", 1.3, "earnings"),
         _column("advance", "Advance", "money", 1.1, "deductions"),
+        # (2026-12-05) the month's Emergency Term Loan EMI(s): a deduction of its own, never inside Advance or Others
+        _column("emergencyLoan", "Emergency Term Loan", "money", 1.2, "deductions"),
         _column("esi", "ESI", "money", 1.25, "deductions"),
         _column("pf", "PF", "money", 1.25, "deductions"),
         _column("tds", "TDS", "money", 1.25, "deductions"),
@@ -115,6 +119,10 @@ def production_columns() -> list[dict]:
         _column("absent", "Absent", "days", 1, "attendance"),
         _column("late", "Late", "int", 0.8, "attendance"),
         _column("shifts", "Shifts", "days", 1, "attendance"),
+        # (2026-12-05) the salary structure: what the Per-Day Shift Salary and Others parts of the rate paid (they add up
+        # to the shift pay, Shifts x Rate / shift; production_pay_split.py)
+        _column("shiftSalaryAmount", "Shift Salary", "money", 1.2, "earnings"),
+        _column("othersAmount", "Others (wages)", "money", 1.1, "earnings"),
         _column("tiffin", "Tiffin", "money", 1.1, "earnings"),
         _column("eSalary", "E salary", "money", 1.3, "earnings"),
         _column("advance", "Advance", "money", 1.1, "deductions"),
@@ -190,6 +198,7 @@ def _staff_values(payroll: Payroll, slip, bd, cl_days: dict, start, end) -> dict
     pf = dec(slip.pf_deduction) if slip is not None else Decimal("0")
     esi = dec(slip.esi_deduction) if slip is not None else Decimal("0")
     advance = dec(slip.advance_deduction) if slip is not None else Decimal("0")
+    emergency = emergency_loan_of(slip, bd)  # (2026-12-05) its own column; 0 on a slip from before the loans
     tds = dec(payroll.tds_deduction)
     total_deduction = dec(payroll.deductions)
     return {
@@ -207,10 +216,11 @@ def _staff_values(payroll: Payroll, slip, bd, cl_days: dict, start, end) -> dict
         "othersAllow": money(others_allow),
         "eSalary": money(gross + ot + bonus),
         "advance": money(advance),
+        "emergencyLoan": money(emergency),
         "esi": money(esi),
         "pf": money(pf),
         "tds": money(tds),
-        "others": money(total_deduction - pf - esi - tds - advance),
+        "others": money(total_deduction - pf - esi - tds - advance - emergency),
         "lopAmount": money(max(Decimal("0"), total - gross)),
         "totalDeduction": money(total_deduction),
         "net": money(payroll.final_salary),
@@ -275,16 +285,23 @@ def _production_values(payroll: Payroll, slip, bd, start, end) -> dict:
             else f"{plain(days)} DAYS INCL. CATCH-UP"
         )
         remarks = f"{remarks}, {part}" if remarks else part
+    # (2026-12-05) the salary structure: Overall Shift Salary = Per-Day Shift Salary + Others, and what each part paid out
+    # of the shift wages (the slip's rateSplit; a row from before it paid the whole rate as Per-Day Shift Salary)
+    split = pay_split.split_of(bd, gross=gross, rate=rate)
     return {
         "code": emp.employee_code,
         "name": full_name(emp),
         "designation": emp.designation.title if emp.designation_id else "",
         "rate": money(rate),
+        "shiftSalaryRate": split["shiftSalary"],
+        "othersRate": split["others"],
         "days": days,
         "worked": worked,
         "absent": absent,
         "late": late,
         "shifts": shifts,
+        "shiftSalaryAmount": split["shiftSalaryAmount"],
+        "othersAmount": split["othersAmount"],
         # (2026-12-05) the parts of E salary, for the printed Wages Statement (hr-production-salary-statement): the shift
         # wages, HR's Excess - Detection ("Incentive Amount") and the Tiffin Allowance
         "wages": money(gross),
@@ -381,28 +398,35 @@ def _staff_notes() -> list[str]:
         "Total Days = Present + CL; LOP = days of the month - Total Days; HD is the number of half-shift days.",
         "Advance is the advance recovered from this month's pay (an advance balance still owed is not part of this "
         "month's pay and is not listed).",
+        "Emergency Term Loan is the month's Emergency Term Loan EMI(s) deducted from the pay: a deduction of its own, "
+        "never part of Advance or Others (0 for everybody without one).",
         "ESI and PF are deducted only from Co Emp employees (Employees > Co Emp), by the rules of Settings > PF & ESI, from "
         "Basic + DA + Retaining Allowance. TDS is deducted only from employees on the TDS list: the TDS percentage set for "
         "them of the pay earned (it is 0 for everybody else).",
-        "Others is the late deduction plus any deduction HR added; Total Deduction = ESI + PF + TDS + Advance + Others; "
-        "NET = E salary - Total Deduction.",
+        "Others is the late deduction plus any deduction HR added; Total Deduction = ESI + PF + TDS + Advance + "
+        "Emergency Term Loan + Others; NET = E salary - Total Deduction.",
         "Lop& PSAmt = Total - E salary: the pay lost to LOP. It is shown for information and is not part of Total Deduction.",
     ]
 
 
 def _production_notes() -> list[str]:
     return [
-        "Rate / shift is the worker's salary per shift; Days paid is the days this payslip pays (the whole period; after a "
+        "Rate / shift is the worker's Overall Shift Salary (Per-Day Shift Salary + Others); Days paid is the days this "
+        "payslip pays (the whole period; after a "
         "change of pay cycle only the days no other payroll paid, plus any catch-up days before the period: Remarks then "
         "says PART PERIOD or INCL. CATCH-UP); Shifts is the total shifts "
         "earned in the period (a day earns 0.25 to 1.5); Days worked and Absent count the days of the period; Late counts "
         "the days marked late.",
+        "Shift Salary and Others (wages) are what the Per-Day Shift Salary and Others parts of the rate paid (Shifts x each "
+        "part); they add up to the shift pay, Shifts x Rate / shift. A payroll generated before 5 Dec 2026, or a worker "
+        "with no split recorded, has the whole rate as Per-Day Shift Salary and 0 Others.",
         "Tiffin is the Tiffin Allowance: the amount per day for every day that earned the minimum shifts (Settings > "
         "Production Payroll > Tiffin Allowance). E salary is the pay for the shifts earned (Shifts x Rate / shift) plus "
         "any HR bonus plus Tiffin; PF and ESI are worked out on the shift pay only.",
         "Advance is the advance recovered from this period's pay (an advance balance still owed is not listed).",
         "ESI / EF is the ESI deduction. ESI and PF are deducted only from Co Emp workers (Employees > Co Emp), by the rules "
-        "of Settings > PF & ESI, from the first 50% of the period pay. TDS is deducted only from workers on the TDS list: "
+        "of Settings > PF & ESI, from the Per-Day Shift Salary part of the period pay. TDS is deducted only from workers on "
+        "the TDS list: "
         "the TDS percentage set for them of the period pay (it is 0 for everybody else).",
         "Others is the late deduction plus any deduction HR added; Total Deduction = ESI / EF + PF + TDS + Advance + "
         "Others; NET = E salary - Total Deduction.",

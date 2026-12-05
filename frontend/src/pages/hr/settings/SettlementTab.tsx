@@ -8,6 +8,7 @@ import {
   Mail,
   RefreshCw,
   Scale,
+  Siren,
   Workflow,
   X,
 } from "lucide-react";
@@ -30,6 +31,7 @@ import { metaOf } from "./identity/meta";
 import { SaveFooter } from "./identity/SaveFooter";
 import { addressSetting, useSubTabFromAddress } from "./payroll/form";
 import { SETTLEMENT_SETTINGS, SETTLEMENT_SUB_TAB_OF, type SettlementSubTab } from "./SettlementTab.meta";
+import { EmergencyRulesForm } from "./settlement/EmergencyRulesForm";
 import { SalaryAdvanceRulesForm, TermLoanRulesForm } from "./settlement/RulesForms";
 import {
   EMAIL_FIELDS,
@@ -422,7 +424,8 @@ export default function SettlementTab({ readOnly = false }: { readOnly?: boolean
     </div>
   );
 
-  // the tab's ONE row of sub-tabs (owner 2026-11-27): the two methods, then the two sets of rules
+  // the tab's ONE row of sub-tabs (owner 2026-11-27): the two methods, then the sets of rules (the Emergency Term Loan's
+  // own joined 2026-12-05)
   const subItems = [
     ...(["normal", "automation"] as const).map((m) => ({
       value: m,
@@ -438,6 +441,7 @@ export default function SettlementTab({ readOnly = false }: { readOnly?: boolean
     })),
     { value: "sa_rules", label: "Salary Advance Rules", icon: <Banknote size={13} /> },
     { value: "tl_rules", label: "Term Loan Rules", icon: <Landmark size={13} /> },
+    { value: "etl_rules", label: "Emergency Term Loan Rules", icon: <Siren size={13} /> },
   ];
   const methodSub = sub === "normal" || sub === "automation";
 
@@ -460,6 +464,7 @@ export default function SettlementTab({ readOnly = false }: { readOnly?: boolean
 
       {sub === "sa_rules" && <SalaryAdvanceRulesForm data={data} canChange={canChange} readOnly={readOnly} />}
       {sub === "tl_rules" && <TermLoanRulesForm data={data} canChange={canChange} readOnly={readOnly} />}
+      {sub === "etl_rules" && <EmergencyRulesForm readOnly={readOnly} />}
 
       {methodSub && (
         <SettingsSection

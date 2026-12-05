@@ -649,6 +649,9 @@ REPORT_HEADERS = [
     "Days paid",
     "Shifts",
     "Gross",
+    # the salary structure (2026-12-05): what the Per-Day Shift Salary and the Others part of the rate paid (= Gross)
+    "Shift Salary",
+    "Others (wages)",
     "Excess / bonus",
     "Tiffin",
     "PF",
@@ -669,6 +672,7 @@ def build_report_xlsx(batch: ProductionPaymentBatch, payrolls: list[Payroll]) ->
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
 
+    from . import production_pay_split as pay_split
     from .payroll_insights import slip_key, slips_for
     from .production_cycles import CONSOLIDATED
 
@@ -701,6 +705,7 @@ def build_report_xlsx(batch: ProductionPaymentBatch, payrolls: list[Payroll]) ->
         tds = Decimal(str(p.tds_deduction or 0))
         total = Decimal(str(p.deductions))
         link = getattr(p, "production_batch_row", None)
+        split = pay_split.split_of(slip.breakdown_details if slip is not None else None, gross=p.gross_salary)
         ws.append(
             [
                 emp.employee_code,
@@ -711,6 +716,8 @@ def build_report_xlsx(batch: ProductionPaymentBatch, payrolls: list[Payroll]) ->
                 p.total_working_days,
                 float(p.present_days),
                 float(p.gross_salary),
+                split["shiftSalaryAmount"],
+                split["othersAmount"],
                 float(p.bonus),
                 float(p.tiffin_allowance or 0),  # production_tiffin.py: inside the NET
                 float(pf),
@@ -727,7 +734,7 @@ def build_report_xlsx(batch: ProductionPaymentBatch, payrolls: list[Payroll]) ->
         )
     for i, h in enumerate(headers, start=1):
         ws.column_dimensions[ws.cell(row=4, column=i).column_letter].width = 26 if h == "Name" else 14
-    for row in ws.iter_rows(min_row=5, min_col=8, max_col=17):
+    for row in ws.iter_rows(min_row=5, min_col=8, max_col=19):
         for c in row:
             c.number_format = "#,##0.00"
     out = io.BytesIO()

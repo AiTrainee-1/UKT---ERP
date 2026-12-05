@@ -7,6 +7,7 @@ import {
   STAFF_HEADERS,
   STATUS_HEADER,
   exportHeaders,
+  groupOf,
   sampleRows,
 } from "./config";
 import {
@@ -68,7 +69,14 @@ const SPLIT = [
 describe("the two sheet layouts", () => {
   it("match the backend lists column for column", () => {
     expect(STAFF_HEADERS).toEqual([...COMMON_HEAD, "Salary Type", "Salary Amount", ...SPLIT, ...COMMON_TAIL]);
-    expect(PRODUCTION_HEADERS).toEqual([...COMMON_HEAD, "Salary Per Shift", ...COMMON_TAIL]);
+    // production (owner 2026-12-05): the Overall Shift Salary in its two parts, exactly as employee_bulk_views.py
+    expect(PRODUCTION_HEADERS).toEqual([
+      ...COMMON_HEAD,
+      "Per-Day Shift Salary",
+      "Others",
+      "Overall Shift Salary",
+      ...COMMON_TAIL,
+    ]);
   });
 
   it("differ in the pay columns only", () => {
@@ -76,7 +84,11 @@ describe("the two sheet layouts", () => {
       expect(STAFF_HEADERS).toContain(h);
       expect(PRODUCTION_HEADERS).not.toContain(h);
     }
-    expect(PRODUCTION_HEADERS).toContain("Salary Per Shift");
+    for (const h of ["Per-Day Shift Salary", "Others", "Overall Shift Salary"]) {
+      expect(PRODUCTION_HEADERS).toContain(h);
+      expect(STAFF_HEADERS).not.toContain(h);
+    }
+    expect(PRODUCTION_HEADERS).not.toContain("Salary Per Shift");
     expect(STAFF_HEADERS).not.toContain("Salary Per Shift");
     expect(STAFF_HEADERS).not.toContain("Employment Type");
     expect(PRODUCTION_HEADERS).not.toContain("Employment Type");
@@ -96,9 +108,20 @@ describe("the two sheet layouts", () => {
         expect(String(row[0])).toMatch(/^SAMPLE/);
       }
     }
-    // production samples carry a per-shift rate and no salary
-    const perShift = PRODUCTION_HEADERS.indexOf("Salary Per Shift");
-    expect(Number(sampleRows("production")[0][perShift])).toBeGreaterThan(0);
+    // production samples carry the shift salary in two parts; the overall is typed (equal to the two) or left blank
+    const at = (h: string) => PRODUCTION_HEADERS.indexOf(h);
+    const [first, second, third] = sampleRows("production");
+    expect([first[at("Per-Day Shift Salary")], first[at("Others")], first[at("Overall Shift Salary")]]).toEqual([
+      350, 100, 450,
+    ]);
+    expect([second[at("Per-Day Shift Salary")], second[at("Others")], second[at("Overall Shift Salary")]]).toEqual([
+      300,
+      30,
+      "",
+    ]);
+    expect(Number(third[at("Per-Day Shift Salary")])).toBeGreaterThan(0);
+    expect(groupOf("Per-Day Shift Salary")).toBe("pay");
+    expect(groupOf("Overall Shift Salary")).toBe("pay");
   });
 
   it("list every result status once, in a fixed order", () => {
@@ -197,9 +220,30 @@ describe("an employee as a row of the sheet", () => {
 
   it("has a production row with no salary columns and a Status of Inactive for someone inactive", () => {
     const headers = exportHeaders("production");
-    const row = employeeRow(emp({ employmentType: "production", salaryPerShift: 450, status: "inactive" }), headers);
-    expect(row[headers.indexOf("Salary Per Shift")]).toBe(450);
+    const row = employeeRow(
+      emp({
+        employmentType: "production",
+        salaryPerShift: 450,
+        productionSplit: { shiftSalary: 350, others: 100, overall: 450, recorded: true },
+        status: "inactive",
+      }),
+      headers,
+    );
+    expect(row[headers.indexOf("Per-Day Shift Salary")]).toBe(350);
+    expect(row[headers.indexOf("Others")]).toBe(100);
+    expect(row[headers.indexOf("Overall Shift Salary")]).toBe(450);
+    expect(headers).not.toContain("Salary Amount");
     expect(row[row.length - 1]).toBe("Inactive");
+  });
+
+  it("writes a production rate with nothing recorded as all Per-Day Shift Salary, and no rate as blanks", () => {
+    const headers = exportHeaders("production");
+    const cells = (over: Parameters<typeof emp>[0]) => {
+      const r = employeeRow(emp({ employmentType: "production", ...over }), headers);
+      return ["Per-Day Shift Salary", "Others", "Overall Shift Salary"].map((h) => r[headers.indexOf(h)]);
+    };
+    expect(cells({ salaryPerShift: 650, productionSplit: null })).toEqual([650, 0, 650]);
+    expect(cells({ salaryPerShift: null, productionSplit: null })).toEqual(["", "", ""]);
   });
 });
 

@@ -271,6 +271,8 @@ def leave_balance_report(request: Request):
 @api_view(["GET"])
 @require_hr
 def payroll_report(request: Request):
+    from .payroll_insights import emergency_loan_of
+
     month    = request.query_params.get("month",  ist_today().month)
     year     = request.query_params.get("year",   ist_today().year)
     dept_id  = request.query_params.get("departmentId")
@@ -317,6 +319,8 @@ def payroll_report(request: Request):
             "tdsDeduction": float(s.tds_deduction),
             "tdsPercent": float(s.tds_percent) if s.tds_percent is not None else None,
             "advanceDeduction": float(s.advance_deduction),
+            # (2026-12-05) the Emergency Term Loan EMI(s): a deduction of its own (0 when none / production)
+            "emergencyLoanDeduction": float(emergency_loan_of(s)),
             "otherDeductions": float(s.other_deductions),
             "totalDeductions": float(s.total_deductions),
             "netSalary": float(s.net_salary),

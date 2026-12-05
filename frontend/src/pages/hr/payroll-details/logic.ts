@@ -512,11 +512,12 @@ export function dayKind(day: KindInput): DayKind {
   if (day.compensationType === "compensation") return "comp";
   if (od === "verified") return "onduty";
   if (od) return "onduty_pending";
-  if (status === "half_shift" || status === "half_day" || flags.includes("half_day") || day.shifts === 0.5)
-    return "half";
-  // 0.75 and 0.25 of a shift have colours of their own (owner 2026-12-02); a Late In / Early Out stays a tag on the card
+  // 0.75 and 0.25 of a shift have colours of their own (owner 2026-12-02); a Late In / Early Out stays a tag on the card.
+  // They are read before the half-day status / flag, which payroll puts on EVERY part day (2026-12-05: a 0.25 day showed "½")
   if (day.shifts === 0.75) return "three_quarter";
   if (day.shifts === 0.25) return "quarter";
+  if (status === "half_shift" || status === "half_day" || flags.includes("half_day") || day.shifts === 0.5)
+    return "half";
   if (day.isLate || flags.includes("late_in")) return "late";
   if (day.isEarlyOut || day.isPenaltyEarlyOut || flags.includes("early_out")) return "early";
   return "present";
@@ -998,8 +999,8 @@ export type PayStatement = {
  * The whole staff salary of the month as one statement, from the payroll's own stored figures (nothing is recomputed):
  * the fixed monthly salary, the loss of pay (the days of the company month not paid, at the daily rate), the salary
  * earned, overtime pay and HR's Excess as earnings; late attendance, permissions, the Salary Advance and the Term Loan
- * (what THIS payroll deducted for each), PF / ESI / TDS when deducted, HR's own change and a Detection as deductions; the
- * totals and the net payable.
+ * (what THIS payroll deducted for each), the Emergency Term Loan EMI(s) when deducted, PF / ESI / TDS when deducted, HR's
+ * own change and a Detection as deductions; the totals and the net payable.
  */
 export function payStatement(details: PayrollDetails): PayStatement {
   const { money } = details;
@@ -1106,6 +1107,18 @@ export function payStatement(details: PayrollDetails): PayStatement {
       label: "Advance recovery",
       note: line("advances")?.note ?? null,
       amount: otherAdvance,
+      sign: "-",
+    });
+  }
+  // (2026-12-05) the Emergency Term Loan EMI(s): a line of their own (the server's "emergency_term_loan" money line),
+  // never inside the advances; none on a payroll without one
+  const emergency = sum(["emergency_term_loan"]);
+  if (emergency >= 0.005) {
+    deductions.push({
+      key: "emergency_term_loan",
+      label: "Emergency Term Loan",
+      note: line("emergency_term_loan")?.note ?? null,
+      amount: emergency,
       sign: "-",
     });
   }

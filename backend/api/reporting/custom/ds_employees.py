@@ -201,6 +201,7 @@ FIELDS = (
     _pay("pay.esi", "ESI (as printed)", CURRENCY, "Rounded up as printed on the statement"),
     _pay("pay.tds", "TDS", CURRENCY),
     _pay("pay.advance", "Advance recovered", CURRENCY),
+    _pay("pay.emergency_loan", "Emergency Term Loan", CURRENCY, "Staff: the month's Emergency Term Loan EMI(s)"),
     _pay("pay.other_deductions", "Other deductions", CURRENCY, "Late / permission and any other deduction"),
     _pay("pay.deductions", "Total deductions", CURRENCY),
     _pay("pay.net", "Net pay (as printed)", CURRENCY, "The saved net rounded up to the next whole rupee, as printed"),

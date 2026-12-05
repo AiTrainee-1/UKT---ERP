@@ -2,8 +2,8 @@
 employee update path may change it - Edit Employee / Employee Management, the Employee Profile, Bulk Upload, Factory
 Employees -> Set payroll - only an approved Promotion & Increment request (service.apply) or a data migration writes it.
 
-Locked: the monthly salary (salary_amount) and its 50% + 50% split, the production rate per shift (salary_per_shift) and
-its split, and the salary type (salary_type, Monthly / Weekly: owner 2026-12-04, fixed when the employee is created).
+Locked: the monthly salary (salary_amount) and its 50% + 50% split, the production Overall Shift Salary (salary_per_shift) and
+its Per-Day Shift Salary / Others split, and the salary type (salary_type, Monthly / Weekly: owner 2026-12-04, fixed when the employee is created).
 Every update path calls `refusal()` with the camelCase body it received and answers 409 code "salary_locked".
 
 Sending the SAME values back is not a change (the forms send the whole employee), and a salary that is still EMPTY (none,
@@ -27,7 +27,7 @@ FIELD_LABELS = {
     "salaryAmount": "The salary",
     "salaryPerShift": "The salary per shift",
     "salaryBreakup": "The salary split",
-    "productionSplit": "The rate split",
+    "productionSplit": "The Per-Day Shift Salary / Others split",
     "salaryType": "The salary type",
 }
 

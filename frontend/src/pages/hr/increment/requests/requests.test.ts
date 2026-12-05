@@ -35,6 +35,15 @@ const staffCtx = (over: Partial<RaiseContext> = {}): RaiseContext => ({
   ...over,
 });
 
+const productionCtx = (over: Partial<RaiseContext> = {}): RaiseContext =>
+  staffCtx({
+    kind: "production",
+    currentAmount: 450,
+    currentSplit: null,
+    currentProduction: { shiftSalary: "350.00", others: "100.00" },
+    ...over,
+  });
+
 const form = (over: Partial<RaiseForm> = {}): RaiseForm => ({
   ...EMPTY_FORM,
   employeeId: 12,
@@ -150,13 +159,37 @@ describe("raiseProblems", () => {
     expect(bad.split).toContain("50% of the salary");
     expect(raiseProblems(form({ split: defaultSplit("22000") }), staffCtx())).toEqual({});
   });
-  it("checks a production split against the rate", () => {
-    const ctx = staffCtx({ kind: "production", currentAmount: 600, currentSplit: null });
-    const ok = raiseProblems(form({ newAmount: "650", split: zeros({ basic: "550", hra: "100" }) }), ctx);
-    expect(ok).toEqual({});
-    const short = raiseProblems(form({ newAmount: "650", split: zeros({ basic: "500", hra: "100" }) }), ctx);
-    expect(short.split).toContain("but the rate is ₹650.00");
-    expect(raiseProblems(form({ newAmount: "600" }), ctx).newAmount).toContain("must raise the rate");
+  it("production: the new Per-Day Shift Salary + Others make the new Overall Shift Salary", () => {
+    const ctx = productionCtx();
+    // 400 + 100 = 500 > 450: an increment
+    expect(raiseProblems(form({ newAmount: "", production: { shiftSalary: "400", others: "100" } }), ctx)).toEqual({});
+    // the typed newAmount is not used for production: the parts are
+    expect(
+      raiseProblems(form({ newAmount: "999", production: { shiftSalary: "300", others: "100" } }), ctx).newAmount,
+    ).toContain("An increment must raise the Overall Shift Salary");
+    expect(raiseProblems(form({ production: { shiftSalary: "", others: "100" } }), ctx).split).toBe(
+      "Enter the Per-Day Shift Salary.",
+    );
+    expect(raiseProblems(form({ production: { shiftSalary: "400", others: "-5" } }), ctx).split).toBe(
+      "Others: Cannot be negative.",
+    );
+  });
+  it("production: a correction may keep the Overall Shift Salary with a new split, not the same split", () => {
+    const ctx = productionCtx();
+    const moved = raiseProblems(form({ type: "correction", production: { shiftSalary: "400", others: "50" } }), ctx);
+    expect(moved).toEqual({});
+    const same = raiseProblems(form({ type: "correction", production: { shiftSalary: "350", others: "100" } }), ctx);
+    expect(same.newAmount).toBe("Nothing changes: give a different Per-Day Shift Salary or Others.");
+    // a lower figure is a correction, never an increment
+    expect(raiseProblems(form({ type: "correction", production: { shiftSalary: "300", others: "100" } }), ctx)).toEqual(
+      {},
+    );
+    // nothing recorded before: the whole rate counts as the Per-Day Shift Salary
+    const unrecorded = productionCtx({ currentProduction: null });
+    expect(
+      raiseProblems(form({ type: "correction", production: { shiftSalary: "450", others: "0" } }), unrecorded)
+        .newAmount,
+    ).toContain("Nothing changes");
   });
   it("refuses a date before the first one allowed, and a short reason", () => {
     const p = raiseProblems(form({ effectiveDate: "2026-11-30", reason: "ok" }), staffCtx());
@@ -191,7 +224,23 @@ describe("raisePayload", () => {
     expect(promo.employeeId).toBeUndefined();
     expect(promo.newDesignationId).toBe(9);
     expect(promo.newDepartmentId).toBeNull();
-    expect(promo.newSplit?.basic).toBe("3666.67");
+    expect((promo.newSplit as Record<string, string> | undefined)?.basic).toBe("3666.67");
+  });
+  it("production: sends the new Overall Shift Salary with its two parts", () => {
+    const body = raisePayload(
+      form({ newAmount: "", production: { shiftSalary: "400", others: "" } }),
+      { currentAmount: 450, kind: "production" },
+      { submit: true, withEmployee: true },
+    );
+    expect(body.newAmount).toBe("400.00");
+    expect(body.newSplit).toEqual({ shiftSalary: "400.00", others: "0.00" });
+    const both = raisePayload(
+      form({ production: { shiftSalary: "380", others: "120.5" } }),
+      { currentAmount: 450, kind: "production" },
+      { submit: false, withEmployee: false },
+    );
+    expect(both.newAmount).toBe("500.50");
+    expect(both.newSplit).toEqual({ shiftSalary: "380.00", others: "120.50" });
   });
   it("reads a draft back into the form", () => {
     const f = formFromRevision(
@@ -211,6 +260,20 @@ describe("raisePayload", () => {
     );
     expect(f).toMatchObject({ employeeId: 12, type: "promotion", newAmount: "22000.50", newDesignationId: "9" });
     expect(f.split).toBeNull();
+  });
+  it("reads a production draft's two parts back (an older draft with none: the whole amount)", () => {
+    const f = formFromRevision(
+      revision({
+        kind: "production",
+        status: "draft",
+        newAmount: 500,
+        newSplit: { shiftSalary: 380, others: 120, overall: 500, recorded: true },
+      }),
+    );
+    expect(f.split).toBeNull();
+    expect(f.production).toEqual({ shiftSalary: "380.00", others: "120.00" });
+    const old = formFromRevision(revision({ kind: "production", status: "draft", newAmount: 500, newSplit: null }));
+    expect(old.production).toEqual({ shiftSalary: "500.00", others: "0.00" });
   });
 });
 

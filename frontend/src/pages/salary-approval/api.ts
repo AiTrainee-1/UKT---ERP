@@ -8,7 +8,7 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiError, getApiOrigin } from "@/lib/api-client/custom-fetch";
-import type { Split } from "@/pages/hr/increment/requests/api";
+import type { ShiftSplit, Split } from "@/pages/hr/increment/requests/api";
 
 export type LinkState = "open" | "approved" | "rejected" | "cancelled" | "applied" | "used";
 
@@ -29,8 +29,9 @@ export type LinkRequest = {
   changeAmount: number;
   changePercent: number | null;
   amountUnit: "month" | "shift";
-  previousSplit: Split | null;
-  newSplit: Split | null;
+  /** Staff: the eight components; production: the Per-Day Shift Salary and Others ({shiftSalary, others}). */
+  previousSplit: Split | ShiftSplit | null;
+  newSplit: Split | ShiftSplit | null;
   effectiveDate: string;
   effectiveFromLabel: string | null;
   reason: string;

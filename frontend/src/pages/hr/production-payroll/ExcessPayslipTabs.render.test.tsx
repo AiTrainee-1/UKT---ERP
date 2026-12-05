@@ -323,7 +323,9 @@ describe("the Payslip tab", () => {
     click(must("ps-row-11-open"));
     await waitFor(() => !!q("ps-sheet"), "the sheet");
     const sheet = text(q("ps-sheet"));
-    expect(sheet).toContain("Rate per shift₹500.00");
+    expect(sheet).toContain("Overall Shift Salary₹500.00");
+    expect(text(q("ps-sheet-earnings"))).toContain("Per-Day Shift Salary (7 shifts x 500.00)₹3,500.00");
+    expect(text(q("ps-sheet-earnings"))).not.toContain("Others (");
     expect(sheet).not.toContain("Monthly salary");
     expect(text(q("ps-sheet-day-shifts"))).toBe("7");
     expect(text(q("ps-sheet-day-daysWorked"))).toBe("7");
@@ -333,6 +335,23 @@ describe("the Payslip tab", () => {
     expect(text(q("ps-sheet-earnings-total"))).toBe("₹3,650.00");
     click(must("ps-sheet-open-payroll"));
     expect(window.location.pathname).toBe("/hr/production-payroll/details/11");
+  });
+
+  it("shows a worker's Per-Day Shift Salary and Others on the list and the payslip", async () => {
+    withAshaEntries();
+    world.people = world.people.map((p) =>
+      p.employeeId === 1
+        ? { ...p, productionSplit: { shiftSalary: 400, others: 100, overall: 500, recorded: true } }
+        : p,
+    );
+    mountPage(PAYSLIP);
+    await waitFor(() => !!q("ps-row-11"), "the payslips");
+    expect(text(q("ps-row-11-rate"))).toBe("₹500400 + 100");
+    click(must("ps-row-11-open"));
+    await waitFor(() => !!q("ps-sheet"), "the sheet");
+    expect(text(q("ps-sheet-rate"))).toBe("₹500.00 (400 + 100)");
+    expect(text(q("ps-sheet-earnings"))).toContain("Per-Day Shift Salary (7 shifts x 400.00)₹2,800.00");
+    expect(text(q("ps-sheet-earnings"))).toContain("Others (7 shifts x 100.00)₹700.00");
   });
 
   it("downloads one PDF of the payslips picked, for this period", async () => {

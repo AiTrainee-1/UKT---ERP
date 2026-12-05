@@ -944,36 +944,40 @@ class ProductionPayrollTests(TestCase):
         self._work(emp)
         self.assertEqual(self._run(emp)["payroll"].deductions, Decimal("0.00"))
 
-    def test_a_co_emp_worker_pays_the_rule_percentage_of_the_first_portion_of_the_period_pay(self):
+    def test_a_co_emp_worker_pays_the_rule_percentage_of_the_per_day_shift_salary_part_of_the_period_pay(self):
         _configure(
             prod_pf_rules=[_rule("p", 0, 25000, 12, "total")], prod_esi_rules=[_rule("e", 0, 30000, "0.75", "total")]
         )
-        emp = _production(co_emp_enabled=True)
+        # Overall Shift Salary 500 = Per-Day Shift Salary 250 + Others 250 (owner 2026-12-05)
+        emp = _production(co_emp_enabled=True, production_split={"shiftSalary": 250, "others": 250})
         self._work(emp)  # gross 6,250 -> monthly equivalent 12,500, inside both ranges
         p = self._run(emp)["payroll"]
         slip = self._slip(emp)
-        # first portion = 50% of 6,250 = 3,125 -> PF 12% = 375.00, ESI 0.75% = 23.4375 -> 23.44 -> rounded up to 24.00
-        # (owner 2026-11-10); net 6,250 - 399 = 5,851.00
+        # shift salary part = 12.5 x 250 = 3,125 -> PF 12% = 375.00, ESI 0.75% = 23.4375 -> 23.44 -> rounded up to 24.00
+        # (owner 2026-11-10); net 6,250 - 399 = 5,851.00 (pay is still 12.5 shifts x the overall 500)
         self.assertEqual((slip.pf_deduction, slip.esi_deduction), (Decimal("375.00"), Decimal("24.00")))
         self.assertEqual(p.final_salary, Decimal("5851.00"))
         statutory = _breakdown_for_period(emp)["deductions"]["statutory"]
         self.assertEqual((statutory["pfWages"], statutory["pfRule"]["amountTested"]), (3125.0, 12500.0))
 
     def test_eligibility_is_the_monthly_equivalent_of_the_chosen_basis(self):
-        # monthly equivalent 25,000 (12.5 shifts x 1,000 x 2): Basic share is 1/6 of it (4,166.67), first portion half
+        # monthly equivalent 25,000 (12.5 shifts x 1,000 x 2); with 200 + 800 the Basic (Per-Day Shift Salary) share is a
+        # fifth of it, 5,000
         _configure(
             prod_pf_rules=[_rule("basic", 0, 5000, 12, "basic")],
             prod_esi_rules=[_rule("total", 0, 24999, 1, "total")],
         )
-        emp = _production(per_shift="1000.00", co_emp_enabled=True)
+        emp = _production(
+            per_shift="1000.00", co_emp_enabled=True, production_split={"shiftSalary": 200, "others": 800}
+        )
         self._work(emp)
         self._run(emp)
         slip = self._slip(emp)
-        self.assertEqual(slip.pf_deduction, Decimal("750.00"))  # Basic 4,166.67 <= 5,000: 12% of 6,250
+        self.assertEqual(slip.pf_deduction, Decimal("300.00"))  # Basic 5,000 <= 5,000: 12% of the 2,500 shift salary
         self.assertEqual(slip.esi_deduction, Decimal("0.00"))  # 25,000 is above 24,999
         deductions = _breakdown_for_period(emp)["deductions"]
         self.assertEqual(deductions["monthlyEquivalent"], 25000.0)
-        self.assertEqual(deductions["statutory"]["eligibility"]["basic"], 4166.67)
+        self.assertEqual(deductions["statutory"]["eligibility"]["basic"], 5000.0)
 
     def test_bands_are_chosen_by_monthly_equivalent_and_a_zero_max_has_no_upper_limit(self):
         _configure(
@@ -991,11 +995,12 @@ class ProductionPayrollTests(TestCase):
             self._run(emp)
         self.assertEqual(_breakdown_for_period(mid)["deductions"]["statutory"]["pfRule"]["label"], "Mid")  # 12,500
         self.assertEqual(_breakdown_for_period(top)["deductions"]["statutory"]["pfRule"]["label"], "Top")  # 25,000
-        # ESI 1% of 3,125 = 31.25, rounded up to the next rupee (owner 2026-11-10)
+        # no split recorded: all of the pay is Per-Day Shift Salary (owner 2026-12-05). Mid: PF 12% of 6,250 = 750, ESI 1%
+        # = 62.50 rounded up to the next rupee (owner 2026-11-10); Top: PF 10% of 12,500
         self.assertEqual(
-            (self._slip(mid).pf_deduction, self._slip(mid).esi_deduction), (Decimal("375.00"), Decimal("32.00"))
+            (self._slip(mid).pf_deduction, self._slip(mid).esi_deduction), (Decimal("750.00"), Decimal("63.00"))
         )
-        self.assertEqual((self._slip(top).pf_deduction, self._slip(top).esi_deduction), (Decimal("625.00"), 0))
+        self.assertEqual((self._slip(top).pf_deduction, self._slip(top).esi_deduction), (Decimal("1250.00"), 0))
 
     def test_a_tds_worker_pays_tds_on_the_period_gross_and_no_pf_or_esi(self):
         _configure(prod_pf_rules=[_rule("p", 0, 0, 12, "total")], prod_esi_rules=[_rule("e", 0, 0, 1, "total")])

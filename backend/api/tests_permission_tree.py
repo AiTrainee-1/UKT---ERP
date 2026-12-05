@@ -195,6 +195,10 @@ NEW_SINCE_SNAPSHOT: tuple[tuple[str, str], ...] = (
     # User Management -> Approval Workflow Control -> Factory Manager (Promotion & Increment), 2026-12-04: follows the
     # Approval Workflow Control tab until a role sets it
     (r"salary-approval-settings", "user_management.approval_workflow"),
+    # Loan & Advance -> Emergency Term Loan (api/emergency_loan/), 2026-12-05: follows the Loan & Advance page until a role
+    # sets it; its rules follow Settings -> Loan & Advance (settings)
+    (r"emergency-loans/settings", "settings"),
+    (r"emergency-loans(/.*)?", "settlement"),
 )
 
 
@@ -336,7 +340,8 @@ class TreeShape(SimpleTestCase):
         #     answers (separation_confirm, settlement_approve, exit_feedback_view), 2026-11-28
         # 34: Recruitment & Workforce's Approve hiring requirements (requisition_approve), 2026-11-30
         # 35: Forms' Verify form submissions (forms_verify), 2026-12-01
-        self.assertEqual(len(hr_access.APPROVAL_KINDS), 35)
+        # 36: Loan & Advance's Emergency term loans (advance_emergency), 2026-12-05
+        self.assertEqual(len(hr_access.APPROVAL_KINDS), 36)
 
 
 # ───────────────────────────── nothing missed ─────────────────────────────

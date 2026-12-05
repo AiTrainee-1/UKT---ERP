@@ -1,5 +1,6 @@
 import type { TableColumn } from "@/components/payroll/kit/export-table";
 import { dateShort, monthYear, plural } from "@/components/payroll/kit/format";
+import { profileSplit, rateSplitOr } from "@/components/payroll/kit/rate-split";
 import {
   ALL,
   missedText,
@@ -251,11 +252,38 @@ const COMMON_HEAD: TableColumn<ProductionPageRow>[] = [
   { key: "unit", label: "Unit", width: 10 },
   { key: "joinDate", label: "Join date", width: 13, type: "date" },
   { key: "salaryPerShift", label: "Salary per shift", width: 14, type: "money" },
+  // the salary structure (2026-12-05): Overall Shift Salary = Per-Day Shift Salary + Others (the profile's now)
+  {
+    key: "shiftSalaryRate",
+    label: "Per-Day Shift Salary",
+    width: 14,
+    type: "money",
+    value: (r) => profileSplit(r.productionSplit, r.salaryPerShift).shiftSalary,
+  },
+  {
+    key: "othersRate",
+    label: "Others / shift",
+    width: 11,
+    type: "money",
+    value: (r) => profileSplit(r.productionSplit, r.salaryPerShift).others,
+  },
 ];
+
+/** What the period's payslip paid in each part (its own split, else the whole gross as Per-Day Shift Salary). */
+const paidSplit = (r: ProductionPageRow) =>
+  r.payroll ? rateSplitOr(r.payroll.rateSplit, r.salaryPerShift, r.payroll.gross) : null;
 
 const payrollColumns: TableColumn<ProductionPageRow>[] = [
   { key: "shifts", label: "Shifts", width: 9, type: "number", value: (r) => r.payroll?.shifts ?? null },
   { key: "gross", label: "Gross", width: 13, type: "money", value: (r) => r.payroll?.gross ?? null },
+  {
+    key: "shiftSalaryAmount",
+    label: "Shift Salary",
+    width: 13,
+    type: "money",
+    value: (r) => paidSplit(r)?.shiftSalaryAmount ?? null,
+  },
+  { key: "othersAmount", label: "Others", width: 12, type: "money", value: (r) => paidSplit(r)?.othersAmount ?? null },
   { key: "bonus", label: "Excess", width: 12, type: "money", value: (r) => r.payroll?.bonus ?? null },
   { key: "deductions", label: "Deductions", width: 13, type: "money", value: (r) => r.payroll?.deductions ?? null },
   { key: "net", label: "Net", width: 13, type: "money", value: (r) => r.payroll?.net ?? null },

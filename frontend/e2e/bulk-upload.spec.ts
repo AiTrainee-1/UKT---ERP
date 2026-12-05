@@ -122,7 +122,8 @@ test("Staff and Production are separate, with their own counts", async ({ page }
   await page.getByTestId("category-production").click();
   await expect(page.getByTestId("category-production")).toHaveAttribute("aria-checked", "true");
   await expect(page.getByTestId("template-card")).toContainText("Production");
-  await expect(page.getByTestId("template-card")).toContainText("Salary Per Shift");
+  await expect(page.getByTestId("template-card")).toContainText("Per-Day Shift Salary");
+  await expect(page.getByTestId("template-card")).toContainText("Overall Shift Salary");
 });
 
 test("each kind downloads its own template, with its own columns, samples and instructions", async ({
@@ -140,7 +141,8 @@ test("each kind downloads its own template, with its own columns, samples and in
   expect(staffHeaders).toContain("Salary Amount");
   expect(staffHeaders).toContain("Salary Type");
   expect(staffHeaders).toContain("Retaining Allowance");
-  expect(staffHeaders).not.toContain("Salary Per Shift");
+  expect(staffHeaders).not.toContain("Per-Day Shift Salary");
+  expect(staffHeaders).not.toContain("Overall Shift Salary");
   expect(staffHeaders).not.toContain("Employment Type");
   expect(String(staffSheet.getCell(2, 1).value)).toBe("SAMPLE001");
   expect(staff.wb.getWorksheet("Instructions")).toBeTruthy();
@@ -154,7 +156,9 @@ test("each kind downloads its own template, with its own columns, samples and in
   );
   expect(prod.filename).toMatch(/^Production_Employee_Template_.*\.xlsx$/);
   const prodHeaders = headersOf(prod.wb.getWorksheet("Employees")!);
-  expect(prodHeaders).toContain("Salary Per Shift");
+  // the production salary structure (owner 2026-12-05): Per-Day Shift Salary + Others = Overall Shift Salary
+  for (const h of ["Per-Day Shift Salary", "Others", "Overall Shift Salary"]) expect(prodHeaders).toContain(h);
+  expect(prodHeaders).not.toContain("Salary Per Shift");
   for (const h of ["Salary Amount", "Salary Type", "Basic", "CA", "Employment Type"])
     expect(prodHeaders).not.toContain(h);
   expect(prodHeaders.length).toBeLessThan(staffHeaders.length);
@@ -219,7 +223,9 @@ test("a Production sheet in the Staff section is refused with a clear message", 
   addEmployee(wb.getWorksheet("Employees")!, {
     "Employee Code": "BU-P1",
     "First Name": "Mani",
-    "Salary Per Shift": 400,
+    "Per-Day Shift Salary": 350,
+    Others: 50,
+    "Overall Shift Salary": 400,
     Branch: "E2E Head Office",
   });
   await page.getByTestId("category-staff").click();

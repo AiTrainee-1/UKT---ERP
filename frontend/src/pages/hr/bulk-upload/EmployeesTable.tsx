@@ -3,6 +3,7 @@ import { ChevronLeft, ChevronRight, Search, Users } from "lucide-react";
 import type { Employee } from "@/lib/api-client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { productionSplitText } from "@/lib/production-split";
 import { cn } from "@/lib/utils";
 import { CATEGORIES } from "./config";
 import { dmy, searchEmployees } from "./logic";
@@ -28,7 +29,12 @@ export default function EmployeesTable({ employees, category, loading, emptyText
   const pages = Math.max(1, Math.ceil(shown.length / PAGE_SIZE));
   const current = Math.min(page, pages);
   const rows = shown.slice((current - 1) * PAGE_SIZE, current * PAGE_SIZE);
-  const pay = (e: Employee) => (category === "staff" ? money(e.salaryAmount) : `${money(e.salaryPerShift)} / shift`);
+  // production: the Overall Shift Salary, with its Per-Day Shift Salary + Others when Others is above 0: "₹450 / shift (350 + 100)"
+  const pay = (e: Employee) => {
+    if (category === "staff") return money(e.salaryAmount);
+    const parts = e.salaryPerShift == null ? null : productionSplitText(e.productionSplit, e.salaryPerShift);
+    return `${money(e.salaryPerShift)} / shift${parts ? ` (${parts})` : ""}`;
+  };
 
   return (
     <div className="rounded-xl border bg-white" data-testid="employees-table">

@@ -145,8 +145,17 @@ export default function DetailSheet({
             )}
 
             <div className="space-y-2">
-              <p className="text-xs font-semibold text-slate-700">Split</p>
-              <SplitCompare before={r.previousSplit} after={r.newSplit} testId="revision-sheet-split" />
+              <p className="text-xs font-semibold text-slate-700">
+                {r.kind === "production" ? "Per-Day Shift Salary and Others" : "Split"}
+              </p>
+              <SplitCompare
+                before={r.previousSplit}
+                after={r.newSplit}
+                kind={r.kind}
+                beforeAmount={r.previousAmount}
+                afterAmount={r.newAmount}
+                testId="revision-sheet-split"
+              />
             </div>
 
             {r.link && (

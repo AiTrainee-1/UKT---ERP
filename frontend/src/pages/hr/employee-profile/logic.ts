@@ -380,7 +380,7 @@ export const SECTION_FIELDS: Record<ScalarSectionKey, FieldDef[]> = {
   salary: [
     { key: "salaryType", label: "Salary type", kind: "select", options: SALARY_TYPES, core: true },
     { key: "salaryAmount", label: "Salary", kind: "money", core: true },
-    { key: "salaryPerShift", label: "Salary per shift", kind: "money" },
+    { key: "salaryPerShift", label: "Overall Shift Salary", kind: "money" },
     { key: "initialSalary", label: "Starting salary", kind: "money", readOnly: true },
     { key: "grossSalary", label: "Gross salary", kind: "money", readOnly: true },
     { key: "ctc", label: "CTC", kind: "money", readOnly: true },
@@ -433,6 +433,8 @@ const NOT_EXTRA = new Set([
   "motherName",
   "spouseName",
   "salaryBreakup",
+  // a production worker's Per-Day Shift Salary + Others: drawn under the Salary grid (tabs.tsx)
+  "productionSplit",
   "departmentId",
   "designationId",
   "branchId",

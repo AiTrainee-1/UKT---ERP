@@ -1560,6 +1560,17 @@ SETTLEMENT = N(
     "page",
     "Salary advances and term loans, and their repayment; with the Automation Method (Settings -> Settlement) the "
     "month-wise workflow HR -> MD -> HR final settlement -> auditor -> accounts.",
+    # Emergency Term Loan (owner 2026-12-05, api/emergency_loan/): its own page under Loan & Advance; follows `settlement`
+    # until a role sets it. Its rules are Settings -> Loan & Advance (emergency-loans/settings, settings.settlement).
+    N(
+        "settlement.emergency",
+        "Emergency Term Loan",
+        "page",
+        "Emergency loans HR records for an employee (no amount limit, 1-12 monthly EMIs deducted by the staff payroll as "
+        "their own line): create, forward to the MD / Auditor / Accounts, approve or reject, payments, report, bank file.",
+        routes=["/hr/Loan&Advance/emergency-termloan"],
+        api=["emergency-loans"],
+    ),
     api=["settlement-automation"],
 )
 
@@ -2565,8 +2576,9 @@ SETTINGS = N(
         "settings.settlement",
         "Loan & Advance",
         "tab",
-        "Which method the Settlement page runs (Normal or Automation) and the auditor's and Accounts' e-mail addresses.",
-        api=["settlement-settings"],
+        "Which method the Settlement page runs (Normal or Automation) and the auditor's and Accounts' e-mail addresses; "
+        "the Salary Advance, Term Loan and Emergency Term Loan rules.",
+        api=["settlement-settings", "emergency-loans/settings"],
     ),
     N("settings.devices", "Devices", "tab", "The biometric devices and how they connect."),
     N(

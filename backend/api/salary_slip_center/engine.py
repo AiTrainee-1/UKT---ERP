@@ -9,7 +9,10 @@ Staff       per-day salary = monthly salary / company month days (the month minu
             + the declared holidays on a company day from the joining date on. Gross = salary / company days x paid days,
             rounded once. Earnings lines = the employee's 50/50 salary split (Basic, DA, Retaining Allowance | Other,
             Petrol, HRA, Special, CA) prorated by paid days / company days, adding up to the gross to the paisa.
-Production  gross = shifts earned in the calendar month (attendance_final.compute_range_records) x salary per shift.
+Production  gross = shifts earned in the calendar month (attendance_final.compute_range_records) x salary per shift (the
+            Overall Shift Salary in force for the month). Earnings lines = its two parts (owner 2026-12-05): Per-Day
+            Shift Salary (shifts x that part) and Others (shifts x Others, when it pays anything), adding up to the
+            gross; `rateSplit` records them as a production payroll does. PF / ESI are on the Per-Day Shift Salary part.
 
 Deductions, each one switched by HR when generating (owner 2026-11-20):
     statutory       PF / ESI / TDS from the employee's Co Emp / TDS setting and the employee's branch rules (pf_esi.py)
@@ -17,7 +20,8 @@ Deductions, each one switched by HR when generating (owner 2026-11-20):
                     priced at the per-day salary; production: Production Late Detection when it is switched on, with the
                     Monthly cycle's late rules (the cycle closest to a calendar month)
     advances        the month's advance / term-loan instalments scheduled as payroll deductions - READ ONLY: an
-                    instalment is never marked recovered here
+                    instalment is never marked recovered here; staff also the month's Emergency Term Loan EMIs (2026-12-05,
+                    emergency_loan.service.payroll_lines, read only as well) as a line of their own, "Emergency Term Loan"
 No OT pay and no bonus (those belong to payroll). NET = gross - deductions, rounded UP to the whole rupee like payroll.
 
 A month still running is counted up to today (holidays too); a month that has not started cannot be worked out.
@@ -46,7 +50,7 @@ from ..models import (
     PayrollSettings,
 )
 from ..pf_esi import d2, production_statutory, round_up_rupee, staff_statutory
-from ..salary_revision.history import staff_employee_for_month
+from ..salary_revision.history import production_employee_for_period, staff_employee_for_month
 from ..salary_split import FIRST_PORTION, LABELS as SPLIT_LABELS, SECOND_PORTION, effective_split
 from ..unit_labels import unit_label
 from ..user_settings import settings_for_employee
@@ -488,11 +492,26 @@ def _calculate_staff(emp: Employee, period: Period, options: dict) -> dict:
             "amount": float(pricing["penalty"]),
         }
     advance_total, advance_details = ZERO, []
+    emergency_details: list[dict] = []
     if options["advances"]:
         advance_total, advance_details = advance_instalments(emp, period.month, period.year)
         if advance_total > 0:
             deductions.append(
                 _line("advance", "Advance instalment", advance_total, f"{len(advance_details)} instalment(s)")
+            )
+        # the month's Emergency Term Loan EMIs (staff, 2026-12-05): the same set the staff payroll deducts, a line of
+        # their own (never in the advance); read only, an EMI is never marked repaid here
+        from ..emergency_loan import service as emergency_loans
+
+        emergency_total, emergency_details = emergency_loans.payroll_lines(emp, period.month, period.year)
+        if emergency_total > 0:
+            deductions.append(
+                _line(
+                    "emergencyLoan",
+                    "Emergency Term Loan",
+                    emergency_total,
+                    "; ".join(f"{x['loanNumber']}: EMI {x['instalment']} of {x['of']}" for x in emergency_details),
+                )
             )
 
     holidays_paid = Decimal(len(paid_holidays))
@@ -529,6 +548,7 @@ def _calculate_staff(emp: Employee, period: Period, options: dict) -> dict:
         "options": dict(options),
         "late": late_info,
         "advanceDetails": advance_details,
+        "emergencyLoanDetails": emergency_details,
         "statutory": statutory_breakdown,
     }
     _finish(result, gross, deductions)
@@ -549,6 +569,7 @@ def _calculate_staff(emp: Employee, period: Period, options: dict) -> dict:
         "esi": _num(by_key.get("esi", ZERO)),
         "tds": _num(by_key.get("tds", ZERO)),
         "advance": _num(by_key.get("advance", ZERO)),
+        "emergencyLoan": _num(by_key.get("emergencyLoan", ZERO)),
         "others": _num(others),
         "totalDeduction": result["deductionsTotal"],
         "net": result["net"],
@@ -562,14 +583,19 @@ def _calculate_staff(emp: Employee, period: Period, options: dict) -> dict:
 
 
 def _calculate_production(emp: Employee, period: Period, options: dict) -> dict:
+    from .. import production_pay_split as pay_split
     from ..attendance_final import compute_range_records
     from ..payroll_views import _production_late_days, late_shift_deduction
     from ..production_cycles import cycle_late_rules
+    from ..salary_revision import production_split
 
     ps = settings_for_employee(emp)
     records = compute_range_records(emp, period.start, period.counted_to)
     joined = parse_join_date(emp.join_date)
     rate = Decimal(str(emp.salary_per_shift))
+    # the salary structure (2026-12-05): Overall Shift Salary = Per-Day Shift Salary + Others, the split in force for the
+    # month (`emp` is already the month's copy, calculate()); PF / ESI below are on the Per-Day Shift Salary part
+    parts = production_split.effective_split(emp)
     holiday_names = _holidays(period)
 
     shifts_total = ZERO
@@ -637,9 +663,13 @@ def _calculate_production(emp: Employee, period: Period, options: dict) -> dict:
         d += timedelta(days=1)
 
     gross = d2(shifts_total * rate)
+    # what each part paid: shifts x its rate, adding up to the gross exactly (the same block a payroll stores)
+    rate_split = production_split.breakdown_json(shifts_total, parts)
     notes: list[str] = []
     if period.in_progress:
         notes.append(f"Counted up to {period.counted_to.strftime('%d %B %Y')}: the month is not over yet.")
+    if not production_split.recorded(emp):
+        notes.append("No salary split recorded on the profile: the whole rate is the Per-Day Shift Salary (Others 0).")
     if joined and period.start < joined <= period.end:
         notes.append(f"Joined on {joined.strftime('%d %B %Y')}.")
     if (emp.status or "").lower() != "active":
@@ -684,9 +714,21 @@ def _calculate_production(emp: Employee, period: Period, options: dict) -> dict:
         "slipNumber": slip_number(emp, period.month, period.year),
         "employee": _employee_json(emp),
         "period": period.json(),
-        "rate": {"monthlySalary": None, "dailyRate": None, "companyDays": None, "salaryPerShift": _num(rate)},
+        "rate": {
+            "monthlySalary": None,
+            "dailyRate": None,
+            "companyDays": None,
+            "salaryPerShift": _num(rate),
+            # (2026-12-05) the Overall Shift Salary's two parts
+            "shiftSalary": rate_split["shiftSalary"],
+            "others": rate_split["others"],
+        },
+        "rateSplit": rate_split,
         "days": [{"key": k, "label": label, "value": _days_value(v)} for k, label, v in days],
-        "earnings": [_line("wages", f"Shift wages ({_rate(shifts_total)} x {_rate(rate)})", gross)],
+        # the shift pay as its Per-Day Shift Salary and Others parts (Others only when it paid anything), adding up to it
+        "earnings": [
+            _line(key, label, amount) for key, label, amount in pay_split.earning_lines(shifts_total, rate_split)
+        ],
         "calendar": calendar_rows,
         "notes": notes,
         "options": dict(options),
@@ -698,9 +740,13 @@ def _calculate_production(emp: Employee, period: Period, options: dict) -> dict:
     by_key = {line["key"]: Decimal(str(line["amount"])) for line in deductions}
     result["statement"] = {
         "salaryPerShift": _num(rate),
+        "shiftSalaryRate": rate_split["shiftSalary"],
+        "othersRate": rate_split["others"],
         "daysWorked": worked,
         "absent": absent,
         "shifts": _days_value(shifts_total),
+        "shiftSalaryAmount": rate_split["shiftSalaryAmount"],
+        "othersAmount": rate_split["othersAmount"],
         "earned": _num(gross),
         "pf": _num(by_key.get("pf", ZERO)),
         "esi": _num(by_key.get("esi", ZERO)),
@@ -725,6 +771,10 @@ def calculate(emp: Employee, month: int, year: int, options=None, *, today: date
     if kind_of(emp) == KIND_STAFF:
         # the salary and split in force for THIS month (Promotion & Increment, 2026-12-04), as the payroll engine sees it
         emp = staff_employee_for_month(emp, month, year)
+    else:
+        # the rate per shift and its Per-Day Shift Salary / Others split in force for the month (a change dated inside it
+        # pays the whole month, as the production engine treats a change inside its period; an unsaved copy, never saved)
+        emp = production_employee_for_period(emp, period.start, period.end)
     issue = pay_issue(emp)
     if issue:
         raise CannotCalculate(issue)

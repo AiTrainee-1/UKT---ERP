@@ -4768,6 +4768,37 @@ One repayment installment against an `Advance`, for a specific month/year, optio
 - `amount` — DecimalField(10,2)
 - `is_processed` — BooleanField
 
+### Emergency Term Loan (2026-12-05, migration 0219, `api/emergency_loan/`)
+HR-only emergency loans, kept apart from `advances` (own tables, rules, approval right `advance_emergency`, payroll line).
+Staff only; no amount limit; EMI tenure 1-12 months (Settings max); EMI = amount / tenure (whole rupees UP by default, last
+EMI smaller; or to the paisa). Normal Method only: HR approves; "forwarded to MD / Auditor / Accounts" are manual marks.
+
+**Tables:**
+- `emergency_loans` (EmergencyLoan): employee FK, `loan_number` unique ("ETL/2026/0001"), `amount`/`emi_amount`/
+  `total_repaid`/`outstanding` Decimal(12,2), `tenure_months`, `issued_on` date, `repayment_start_month/year`, `purpose`,
+  `notes`, `status` pending|approved|rejected|closed (Pending/Active/Rejected/Completed), `forwarding` JSON
+  `{md|auditor|accounts: {at, by, note}}`, `created_by`, `approved_by/at`, `decided_at`, `decision_remark`, `closed_at`.
+- `emergency_loan_repayments`: loan FK, `instalment` (EMI no.; null = a payment HR recorded), `month`, `year`, `amount`,
+  `payment_method` payroll|cash|gpay|bank, `is_processed`, `processed_at`, `paid_on`, `notes`, `created_by`.
+- `emergency_loan_events`: loan FK, `action` created|edited|forwarded|unforwarded|approved|rejected|reopened|payment|completed,
+  `remark`, `data` JSON, `actor_name`, `at`.
+- `emergency_loan_settings` (one row): `max_tenure_months` 12, `min_amount` 0, `first_deduction` next|same, `emi_rounding`
+  rupee|paise, `one_open` true, `min_service_months` 0.
+- `salary_slips.emergency_loan_deduction` Decimal(12,2) db_default 0: the month's EMIs (never inside `advance_deduction` or
+  `other_deductions`; `total_deductions` includes it). Staff breakdown `deductions.emergencyTermLoan` (number) and
+  `deductions.emergencyLoanDetails` [{loanId, loanNumber, repaymentId, instalment, of, amount}]. Generate again takes the
+  month's deducted EMIs again (never twice); `mark_processed` counts them repaid once and closes a repaid loan.
+
+**API (HRMS, module `settlement.emergency`; approve/reject/reopen need approval `advance_emergency`):**
+`GET/POST /api/emergency-loans`, `GET /api/emergency-loans/eligibility?employeeId=`, `GET/PUT/DELETE /api/emergency-loans/<id>`
+(PUT/DELETE pending only), `POST .../<id>/approve {repaymentStartMonth?, repaymentStartYear?, remark?}` (reply may carry
+`notice` when the first EMI month already has a payroll), `POST .../<id>/reject {remark}`, `POST .../<id>/reopen` (nothing
+repaid yet), `POST .../<id>/forward {to: md|auditor|accounts, note?, undo?}`, `POST /api/emergency-loans/forward-bulk {ids,
+to}`, `POST .../<id>/payments {amount, paymentMethod: cash|gpay|bank, paidOn, notes?}` (EMI stays, remaining EMIs shorten),
+`GET/PUT /api/emergency-loans/settings` (module `settings.settlement`). No employee endpoint. Staff payroll details JSON adds
+`emergencyLoan` (a loans-card-shaped block); payroll details deductions list a line `emergency_term_loan`; the final
+settlement suggests `emergency_loan_recovery` for an outstanding loan.
+
 ## Promotion & Increment
 
 ### Promotion
@@ -4808,7 +4839,10 @@ Promotion & Increment requests (`api/models/salary_revision.py`, rules in `api/s
   logId), created_by, created_at, expires_at, revoked_at, first_opened_at, last_opened_at, open_count, used_at, decision.
 - `salary_revision_settings` (one row): factory_manager (Employee, SET NULL), link_days (default 7), updated_by, updated_at.
 - Also: `salary_increments.pay_basis` (monthly | per_shift, db_default monthly) and `employees.production_rate_split`
-  (`Employee.production_split`, JSON, null = all Basic).
+  (`Employee.production_split`, JSON). Since 2026-12-05 it holds the production salary structure
+  `{shiftSalary, others}`: Overall Shift Salary (`salary_per_shift`) = Per-Day Shift Salary + Others. Null means the whole
+  rate is Per-Day Shift Salary. An older eight-part `{basic, da, ...}` record is read as basic = shiftSalary, the rest
+  summed = others. No migration.
 
 **Endpoints** (`/api/`, HR token unless said; errors `{error, code, field?}`; `<kind>` = staff | production, each with its
 own permission key `increment.staff` / `increment.production`; branch logins see their branch only):
@@ -4826,7 +4860,19 @@ own permission key `increment.staff` / `increment.production`; branch logins see
 
 `POST /api/increments` (the old direct increment) answers 409 `salary_locked`. `GET /api/increments/history` rows gained
 `payBasis`, `kind`, `revisionId`, `approvedBy`; the Employee Profile salary section gained `productionSplit` and
-`salaryRevision` (the open request); `employee_json` gained `productionSplit`. `PATCH /api/employees/<id>` (and the
+`salaryRevision` (the open request); `employee_json` gained `productionSplit`.
+
+**Production salary structure (2026-12-05).** Employee JSON, the profile salary section, factory rows and Production
+Employees rows return `productionSplit` as `{shiftSalary, others, overall, recorded}`, or null without a rate. Create,
+PATCH, the profile salary save and factory Set payroll accept `productionSplit: {shiftSalary, others}`. Rules:
+shiftSalary > 0, others >= 0, and the two must add up to `salaryPerShift` exactly; without `salaryPerShift`, their sum is
+used. The split is locked like the salary. Production revisions accept `newSplit {shiftSalary, others}`, with
+`newAmount` optional when `newSplit` is sent. The Bulk Upload production layout is `Per-Day Shift Salary`, `Others`,
+`Overall Shift Salary` (Overall may be blank); the old `Salary Per Shift` layout is still accepted.
+
+Pay is unchanged: shifts × salaryPerShift. PF / ESI are taken on the Per-Day Shift Salary share only
+(`pf_esi.production_shares`). Production payroll breakdowns gained `rateSplit {shiftSalary, others, overall,
+shiftSalaryAmount, othersAmount}` and `earnings.shiftSalaryRate / othersRate / shiftSalaryAmount / othersAmount`. `PATCH /api/employees/<id>` (and the
 profile salary section) answers 409 `{code: "salary_locked", field: "salaryType"}` when `salaryType` differs from the
 value on record (fixed at creation, 2026-12-04); sending the same value passes.
 

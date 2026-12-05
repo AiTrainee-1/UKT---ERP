@@ -141,8 +141,9 @@ class PayrollCoreBase(TestCase):
 
         # Rules that give these slips the same PF / ESI amounts as the flat methods this fixture used before the PF / ESI
         # redesign (PF 12%, ESI 0.75% up to 21,000 salary): the reports under test read slips, so what matters is the
-        # slips' numbers. PF and ESI are now taken from the first portion of pay (half of it), so staff ESI is 1.5%
-        # and production PF / ESI are 24% / 1.5%. Only Co Emp employees are judged by them: the fixture employees are Co Emp.
+        # slips' numbers. Staff PF and ESI are taken from the first portion of pay (half of it), so staff ESI is 1.5%. Production
+        # PF / ESI are taken from the Per-Day Shift Salary part (owner 2026-12-05), the whole rate for these workers (no split
+        # recorded), so they are 12% / 0.75%. Only Co Emp employees are judged by them: the fixture employees are Co Emp.
         _configure(
             staff_pf_rules=[
                 {"id": "p", "label": "PF", "basis": "total", "minAmount": 0, "maxAmount": 0, "ratePercent": 12}
@@ -156,10 +157,10 @@ class PayrollCoreBase(TestCase):
             attendance_mode="simple",
             compensation_feature_enabled=True,
             prod_pf_rules=[
-                {"id": "p", "label": "PF", "basis": "total", "minAmount": 0, "maxAmount": 0, "ratePercent": 24}
+                {"id": "p", "label": "PF", "basis": "total", "minAmount": 0, "maxAmount": 0, "ratePercent": 12}
             ],
             prod_esi_rules=[
-                {"id": "e", "label": "ESI", "basis": "total", "minAmount": 0, "maxAmount": 21000, "ratePercent": 1.5}
+                {"id": "e", "label": "ESI", "basis": "total", "minAmount": 0, "maxAmount": 21000, "ratePercent": 0.75}
             ],
             prod_late_detection_enabled=False,
             bonus_fy_start_month=4,
@@ -1432,7 +1433,7 @@ class ProductionWageSheetTests(PayrollCoreBase):
                 "lateDeduction": None,
                 "totalDeductions": 1479.0,
                 "netPay": 2271.0,  # 3,750 - 1,479
-                "pfRule": "PF: PF (24%); ESI: ESI (1.5%)",
+                "pfRule": "PF: PF (12%); ESI: ESI (0.75%)",
                 "paymentStatus": "Paid",
             },
         )
@@ -1503,7 +1504,7 @@ class ProductionWageSheetTests(PayrollCoreBase):
 
     def test_the_pf_esi_rule_label_is_read_from_the_stored_statutory_block(self):
         stat = SalarySlip.objects.get(employee=self.p2).breakdown_details["deductions"]["statutory"]
-        self.assertEqual(self._farook_rule_label(), "PF: PF (24%); ESI: ESI (1.5%)")
+        self.assertEqual(self._farook_rule_label(), "PF: PF (12%); ESI: ESI (0.75%)")
         rule = {"id": "m", "label": "Mid band", "basis": "total", "minAmount": 0, "maxAmount": 0, "ratePercent": 12}
         self._set_deductions(statutory={**stat, "pfRule": rule, "esiRule": None})
         self.assertEqual(self._farook_rule_label(), "PF: Mid band (12%)")
@@ -2080,11 +2081,11 @@ class DepartmentCostTests(PayrollCoreBase):
                 "totalEarnings": 31750.0,
                 "employeePf": 2250.0,
                 "employeeEsi": 52.0,  # Esha's 28.13 -> 29 + 22.50 -> 23 (each slip's ESI rounded up, owner 2026-11-10)
-                # PF wages are the first portion: Anita 12000 + Esha's half of each period wage (1875 + 1500) = 15375,
-                # employer PF 12% = 1845.00; ESI wages are the same first portion on the slips that have ESI
-                # (Esha's 1875 + 1500): 3.25% of 3375 = 109.6875 -> 109.69
-                "employerEstimate": 1954.69,
-                "employerCost": 33704.69,
+                # PF wages: Anita's first portion 12000 + Esha's Per-Day Shift Salary part of each period wage, the whole
+                # wage as no split is recorded (3750 + 3000) = 18750, employer PF 12% = 2250.00; ESI wages are Esha's
+                # 3750 + 3000 on the slips that have ESI: 3.25% of 6750 = 219.375 -> 219.38
+                "employerEstimate": 2469.38,
+                "employerCost": 34219.38,
                 "advanceRecovered": 3000.0,
                 "lateDeduction": 0.0,
                 "totalDeductions": 5302.0,  # 3,440 + 1,479 + 383
@@ -2100,8 +2101,9 @@ class DepartmentCostTests(PayrollCoreBase):
         # PF 12% of the first portion 15150 = 1818.00; ESI 3.25% of the same 15150 = 492.375 -> 492.38
         self.assertEqual((s["employerEstimate"], s["employerCost"]), (2310.38, 32610.38))
         f = _dept(b, "FINISHING")
-        # PF 12% of (Chitra 15000 + Farook's half wage 1000) = 1920.00; ESI 3.25% of Farook's 1000 = 32.50
-        self.assertEqual((f["netPay"], f["employerEstimate"], f["employerCost"]), (29945.0, 1952.5, 33952.5))
+        # PF 12% of (Chitra 15000 + Farook's whole wage 2000, his Per-Day Shift Salary part) = 2040.00; ESI 3.25% of
+        # Farook's 2000 = 65.00
+        self.assertEqual((f["netPay"], f["employerEstimate"], f["employerCost"]), (29945.0, 2105.0, 34105.0))
         u = _dept(b, "Unassigned")  # NULL department is a row of its own
         # PF 12% of 6000 = 720.00; ESI 3.25% of the same 6000 = 195.00
         self.assertEqual((u["headcount"], u["netPay"], u["employerEstimate"]), (1, 11190.0, 915.0))
@@ -2112,7 +2114,7 @@ class DepartmentCostTests(PayrollCoreBase):
         self.assertEqual((t["headcount"], t["slips"]), (7, 8))  # each person once, even with two production slips
         self.assertEqual(
             (t["totalEarnings"], t["employerEstimate"], t["employerCost"], t["netPay"]),
-            (106050.0, 7132.57, 113182.57, 95412.0),
+            (106050.0, 7799.76, 113849.76, 95412.0),
         )
         self.assertEqual((t["totalDeductions"], t["advanceRecovered"], t["lateDeduction"]), (10638.0, 3000.0, 425.0))
         # the three earning heads add up to gross pay (production wages sit under Basic)
@@ -2121,11 +2123,11 @@ class DepartmentCostTests(PayrollCoreBase):
         _assert_totals_match(self, b, skip=("headcount", "slips"))
         self.assertEqual(sum(r["headcount"] for r in b["rows"]), t["headcount"])
         self.assertAlmostEqual(sum(r["sharePct"] for r in b["rows"]), 100.0, delta=0.05)
-        self.assertEqual(_dept(b, "CUTTING")["sharePct"], 29.78)
+        self.assertEqual(_dept(b, "CUTTING")["sharePct"], 30.06)
         s = {x["label"]: x["value"] for x in b["summary"]}
-        self.assertEqual((s["Employees paid"], s["Net pay"], s["Employer cost (estimate)"]), (7, 95412.0, 113182.57))
-        self.assertEqual((s["Staff net pay"], s["Production net pay"], s["Cost per head"]), (88779.0, 6633.0, 16168.94))
-        self.assertEqual(s["Largest department share (FINISHING)"], 30.0)
+        self.assertEqual((s["Employees paid"], s["Net pay"], s["Employer cost (estimate)"]), (7, 95412.0, 113849.76))
+        self.assertEqual((s["Staff net pay"], s["Production net pay"], s["Cost per head"]), (88779.0, 6633.0, 16264.25))
+        self.assertEqual(s["Largest department share (CUTTING)"], 30.06)
         notes = " ".join(b["notes"])
         self.assertIn("CURRENT department", notes)
         self.assertIn("ESTIMATE", notes)
@@ -2151,8 +2153,8 @@ class DepartmentCostTests(PayrollCoreBase):
             (prod["headcount"], prod["slips"], prod["grossEarned"], prod["netPay"]), (1, 2, 6750.0, 4888.0)
         )  # 2,271 + 2,617
         self.assertEqual(
-            (prod["employerEstimate"], prod["otAmount"]), (514.69, 0.0)
-        )  # PF 405.00 + ESI 109.6875 -> 109.69, both on the first portion (half of the wages)
+            (prod["employerEstimate"], prod["otAmount"]), (1029.38, 0.0)
+        )  # PF 810.00 + ESI 219.375 -> 219.38, both on the Per-Day Shift Salary part (the whole wages: no split recorded)
         sub = _dept(b, "CUTTING total")
         self.assertEqual((sub["headcount"], sub["netPay"]), (2, 26448.0))
         self.assertEqual(b["totals"]["headcount"], 7)
@@ -2809,8 +2811,8 @@ class EmployerCostTests(PayrollCoreBase):
         b = self.body("employer-cost-ctc")
         self.assertNotIn("2001", {r["employeeCode"] for r in b["rows"]})
         self.assertTrue(any("2 employee(s) with no monthly salary are left out" in n for n in b["notes"]))
-        # one with a monthly salary is included, computed with the production rules (PF 24% / ESI 1.5% of the
-        # first portion, which is what the fixture's 12% / 0.75% flat rates came to before the PF / ESI redesign)
+        # one with a monthly salary is included, computed with the production rules (PF 12% / ESI 0.75%) on the first
+        # portion of that monthly salary (the Compensation page's estimate, api.ctc)
         Employee.objects.filter(pk=self.p1.pk).update(salary_amount=Decimal("18000"))
         row = _by_code(self.body("employer-cost-ctc"), "2001")
         self.assertEqual(
@@ -2820,7 +2822,7 @@ class EmployerCostTests(PayrollCoreBase):
                 row["employerPf"],
                 row["employerEsi"],
             ),
-            ("Production", 9000.0, 2160.0, 135.0),
+            ("Production", 9000.0, 1080.0, 67.5),
         )
 
     def test_the_ctc_statement_is_not_tied_to_the_compensation_feature_switch(self):
@@ -3673,7 +3675,7 @@ class TdsColumnTests(PayrollCoreBase):
         self.assertEqual(b["totals"]["employeeTds"], 2650.0)
         _assert_totals_match(self, b, skip=("headcount", "slips"))
         # TDS employees have no PF / ESI, so they add nothing to the employer PF / ESI estimate (they are not Co Emp)
-        self.assertEqual(cutting["employerEstimate"], 1954.69)
+        self.assertEqual(cutting["employerEstimate"], 2469.38)
 
     def test_a_slip_with_no_snapshot_never_reads_its_tds_as_a_late_deduction(self):
         before = _dept(self.body("department-salary-cost", **FEB), "Unassigned")

@@ -20,7 +20,13 @@ import { useToast } from "@/hooks/use-toast";
 import { useListDepartments, useListEmployeesLite } from "@/lib/api-client";
 import { useListDesignations } from "@/lib/api-client/custom-hooks";
 import { inCategory } from "@/lib/departments";
-import { defaultProductionSplit, rebaseProductionSplit } from "@/lib/production-split";
+import {
+  EMPTY_PRODUCTION_SPLIT,
+  OTHERS_LABEL,
+  SHIFT_SALARY_LABEL,
+  productionSplitOrDefault,
+  type ProductionSplitKey,
+} from "@/lib/production-split";
 import { EMPTY_SPLIT, defaultSplit, splitFromBreakup, type SplitKey, type SplitValues } from "@/lib/salary-split";
 import { cn } from "@/lib/utils";
 import { errorMessage } from "../../compensation/logic";
@@ -100,7 +106,16 @@ export default function RaiseDialog({
 
   const info = check.data;
   const current = info?.employee.currentAmount ?? null;
-  const currentSplit = useMemo(() => splitFromBreakup(info?.employee.currentSplit ?? null), [info]);
+  const production = kind === "production";
+  const currentSplit = useMemo(
+    () => (production ? null : splitFromBreakup((info?.employee.currentSplit ?? null) as never)),
+    [info, production],
+  );
+  // production (owner 2026-12-05): the current Per-Day Shift Salary + Others (nothing recorded = the whole rate)
+  const currentProduction = useMemo(
+    () => (production ? productionSplitOrDefault(info?.employee.currentSplit ?? null, current) : null),
+    [info, production, current],
+  );
   // the open request is this draft itself while editing: that is not a reason to refuse
   const blocked =
     info?.problem && !(draft && info.openRequest?.id === draft.id && info.problemCode === "open_request")
@@ -111,6 +126,7 @@ export default function RaiseDialog({
     kind,
     currentAmount: current,
     currentSplit,
+    currentProduction,
     currentDepartmentId: info?.employee.departmentId ?? null,
     currentDesignationId: info?.employee.designationId ?? null,
     minDate,
@@ -118,20 +134,31 @@ export default function RaiseDialog({
   };
   const problems = raiseProblems(form, ctx);
   const shown = (k: keyof typeof problems) => (tried ? problems[k] : undefined);
-  const amountText = formAmount(form, current);
+  const amountText = formAmount(form, current, kind);
   const change = changeOf(current, amountText);
+
+  // production: the new parts start from the current ones (a new raise, once the employee is checked)
+  useEffect(() => {
+    if (!production || draft || !currentProduction) return;
+    setForm((f) =>
+      f.employeeId === info?.employee.id && !f.production.shiftSalary.trim()
+        ? { ...f, production: currentProduction }
+        : f,
+    );
+  }, [production, draft, currentProduction, info]);
 
   const set = <K extends keyof RaiseForm>(k: K, v: RaiseForm[K]) => {
     setForm((f) => ({ ...f, [k]: v }));
     setServerError(null);
   };
-  const seedSplit = (amount: string): SplitValues =>
-    (kind === "production"
-      ? (rebaseProductionSplit(currentSplit, amount) ?? defaultProductionSplit(amount))
-      : defaultSplit(amount)) ?? EMPTY_SPLIT;
+  const seedSplit = (amount: string): SplitValues => defaultSplit(amount) ?? EMPTY_SPLIT;
   const toggleSplit = (on: boolean) => set("split", on ? seedSplit(amountText) : null);
   const setSplitField = (key: SplitKey, value: string) =>
     setForm((f) => ({ ...f, split: { ...(f.split ?? EMPTY_SPLIT), [key]: value } }));
+  const setProductionField = (key: ProductionSplitKey, value: string) => {
+    setForm((f) => ({ ...f, production: { ...(f.production ?? EMPTY_PRODUCTION_SPLIT), [key]: value } }));
+    setServerError(null);
+  };
 
   const kindDepartments = useMemo(
     () => inCategory((departments ?? []) as OrgDepartment[], kind).sort((a, b) => a.name.localeCompare(b.name)),
@@ -176,7 +203,7 @@ export default function RaiseDialog({
   };
 
   const employeeName = draft?.employee.name ?? info?.employee.name ?? "";
-  const word = kind === "production" ? "rate" : "salary";
+  const word = production ? "shift salary" : "salary";
 
   return (
     <Dialog open={open} onOpenChange={(o) => !o && !busy && onClose()}>
@@ -240,6 +267,12 @@ export default function RaiseDialog({
                       {unitSuffix(meta.unit) || " a month"}
                     </span>
                   </p>
+                  {currentProduction && (
+                    <p className="text-[11px] tabular-nums text-muted-foreground" data-testid="raise-current-split">
+                      {SHIFT_SALARY_LABEL} {rupees(Number(currentProduction.shiftSalary))} + {OTHERS_LABEL}{" "}
+                      {rupees(Number(currentProduction.others))}
+                    </p>
+                  )}
                   <p className="truncate text-xs text-muted-foreground">
                     {[info.employee.designation, info.employee.department].filter(Boolean).join(" · ") || "—"}
                   </p>
@@ -298,20 +331,22 @@ export default function RaiseDialog({
                     {TYPE_OPTIONS.find((t) => t.value === form.type)?.help}
                   </p>
                 </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="raise-by" className="text-xs">
-                    Enter the change as
-                  </Label>
-                  <Select value={form.by} onValueChange={(v) => set("by", v as RaiseForm["by"])}>
-                    <SelectTrigger id="raise-by" className="h-10" data-testid="raise-by">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="amount">The new {word}</SelectItem>
-                      <SelectItem value="percent">A percentage of the current {word}</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
+                {!production && (
+                  <div className="space-y-1.5">
+                    <Label htmlFor="raise-by" className="text-xs">
+                      Enter the change as
+                    </Label>
+                    <Select value={form.by} onValueChange={(v) => set("by", v as RaiseForm["by"])}>
+                      <SelectTrigger id="raise-by" className="h-10" data-testid="raise-by">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="amount">The new {word}</SelectItem>
+                        <SelectItem value="percent">A percentage of the current {word}</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                )}
               </div>
 
               {form.type === "promotion" && (
@@ -362,103 +397,148 @@ export default function RaiseDialog({
                 </div>
               )}
 
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div className="space-y-1.5">
-                  {form.by === "percent" ? (
-                    <>
-                      <Label htmlFor="raise-percent" className="text-xs">
-                        Percentage (%)
-                      </Label>
-                      <Input
-                        id="raise-percent"
-                        type="text"
-                        inputMode="decimal"
-                        value={form.percent}
-                        onChange={(e) => set("percent", e.target.value)}
-                        placeholder="10"
-                        data-testid="raise-percent"
-                      />
-                    </>
-                  ) : (
-                    <>
-                      <Label htmlFor="raise-amount" className="text-xs">
-                        New {meta.amountLabel.toLowerCase()} (₹)
-                      </Label>
-                      <Input
-                        id="raise-amount"
-                        type="text"
-                        inputMode="decimal"
-                        value={form.newAmount}
-                        onChange={(e) => set("newAmount", e.target.value)}
-                        data-testid="raise-amount"
-                      />
-                    </>
+              {production ? (
+                <div className="space-y-2" data-testid="raise-production">
+                  <ProductionSplitFields
+                    values={form.production}
+                    onChange={setProductionField}
+                    showErrors={tried}
+                    labelPrefix="New "
+                    idPrefix="raise-psplit"
+                    testId="raise-psplit"
+                  />
+                  <div
+                    className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 rounded-xl border border-dashed px-3 py-2"
+                    data-testid="raise-preview"
+                  >
+                    <p className="text-[11px] text-muted-foreground">
+                      New Overall Shift Salary{" "}
+                      <span className="text-sm font-semibold tabular-nums text-slate-900">
+                        {amountText ? rupees(Number(amountText)) : "—"}
+                        {amountText && unitSuffix(meta.unit)}
+                      </span>
+                    </p>
+                    {change && (
+                      <p
+                        className={cn(
+                          "text-[11px] font-semibold tabular-nums",
+                          change.amount > 0
+                            ? "text-emerald-700"
+                            : change.amount < 0
+                              ? "text-red-600"
+                              : "text-muted-foreground",
+                        )}
+                        data-testid="raise-change"
+                      >
+                        {change.amount === 0
+                          ? "No change in the Overall Shift Salary"
+                          : `${changeText(change.amount, change.percent)} on ${rupees(current)}`}
+                      </p>
+                    )}
+                  </div>
+                  {shown("split") && (
+                    <p className="text-xs text-red-600" data-testid="raise-split-error">
+                      {problems.split}
+                    </p>
                   )}
-                  {shown("newAmount") && <p className="text-xs text-red-600">{problems.newAmount}</p>}
-                </div>
-                <div
-                  className="flex flex-col justify-end rounded-xl border border-dashed px-3 py-2"
-                  data-testid="raise-preview"
-                >
-                  <p className="text-[11px] text-muted-foreground">New {word}</p>
-                  <p className="text-sm font-semibold tabular-nums text-slate-900">
-                    {amountText ? rupees(Number(amountText)) : "—"}
-                    {amountText && unitSuffix(meta.unit)}
-                  </p>
-                  {change && (
-                    <p
-                      className={cn(
-                        "text-[11px] font-semibold tabular-nums",
-                        change.amount > 0
-                          ? "text-emerald-700"
-                          : change.amount < 0
-                            ? "text-red-600"
-                            : "text-muted-foreground",
-                      )}
-                      data-testid="raise-change"
-                    >
-                      {change.amount === 0 ? "No change in the amount" : changeText(change.amount, change.percent)}
+                  {shown("newAmount") && (
+                    <p className="text-xs text-red-600" data-testid="raise-amount-error">
+                      {problems.newAmount}
                     </p>
                   )}
                 </div>
-              </div>
+              ) : (
+                <>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      {form.by === "percent" ? (
+                        <>
+                          <Label htmlFor="raise-percent" className="text-xs">
+                            Percentage (%)
+                          </Label>
+                          <Input
+                            id="raise-percent"
+                            type="text"
+                            inputMode="decimal"
+                            value={form.percent}
+                            onChange={(e) => set("percent", e.target.value)}
+                            placeholder="10"
+                            data-testid="raise-percent"
+                          />
+                        </>
+                      ) : (
+                        <>
+                          <Label htmlFor="raise-amount" className="text-xs">
+                            New {meta.amountLabel.toLowerCase()} (₹)
+                          </Label>
+                          <Input
+                            id="raise-amount"
+                            type="text"
+                            inputMode="decimal"
+                            value={form.newAmount}
+                            onChange={(e) => set("newAmount", e.target.value)}
+                            data-testid="raise-amount"
+                          />
+                        </>
+                      )}
+                      {shown("newAmount") && <p className="text-xs text-red-600">{problems.newAmount}</p>}
+                    </div>
+                    <div
+                      className="flex flex-col justify-end rounded-xl border border-dashed px-3 py-2"
+                      data-testid="raise-preview"
+                    >
+                      <p className="text-[11px] text-muted-foreground">New {word}</p>
+                      <p className="text-sm font-semibold tabular-nums text-slate-900">
+                        {amountText ? rupees(Number(amountText)) : "—"}
+                        {amountText && unitSuffix(meta.unit)}
+                      </p>
+                      {change && (
+                        <p
+                          className={cn(
+                            "text-[11px] font-semibold tabular-nums",
+                            change.amount > 0
+                              ? "text-emerald-700"
+                              : change.amount < 0
+                                ? "text-red-600"
+                                : "text-muted-foreground",
+                          )}
+                          data-testid="raise-change"
+                        >
+                          {change.amount === 0 ? "No change in the amount" : changeText(change.amount, change.percent)}
+                        </p>
+                      )}
+                    </div>
+                  </div>
 
-              <div className="space-y-2">
-                <label className="flex items-center gap-2 text-sm">
-                  <Checkbox
-                    checked={form.split !== null}
-                    onCheckedChange={(c) => toggleSplit(c === true)}
-                    data-testid="raise-split-toggle"
-                  />
-                  Set the split by hand
-                </label>
-                {form.split === null ? (
-                  <p className="text-[11px] text-muted-foreground">
-                    {kind === "production"
-                      ? "Not set: the other components stay as they are and Basic takes the difference."
-                      : "Not set: the current split is kept in proportion (each portion stays 50% of the new salary)."}
-                  </p>
-                ) : kind === "production" ? (
-                  <ProductionSplitFields
-                    rate={amountText}
-                    values={form.split}
-                    onChange={setSplitField}
-                    onReset={() => set("split", defaultProductionSplit(amountText) ?? EMPTY_SPLIT)}
-                  />
-                ) : (
-                  <SalarySplitFields
-                    total={amountText}
-                    values={form.split}
-                    onChange={setSplitField}
-                    onReset={() => set("split", defaultSplit(amountText) ?? EMPTY_SPLIT)}
-                  />
-                )}
-                {shown("split") && (
-                  <p className="text-xs text-red-600" data-testid="raise-split-error">
-                    {problems.split}
-                  </p>
-                )}
-              </div>
+                  <div className="space-y-2">
+                    <label className="flex items-center gap-2 text-sm">
+                      <Checkbox
+                        checked={form.split !== null}
+                        onCheckedChange={(c) => toggleSplit(c === true)}
+                        data-testid="raise-split-toggle"
+                      />
+                      Set the split by hand
+                    </label>
+                    {form.split === null ? (
+                      <p className="text-[11px] text-muted-foreground">
+                        Not set: the current split is kept in proportion (each portion stays 50% of the new salary).
+                      </p>
+                    ) : (
+                      <SalarySplitFields
+                        total={amountText}
+                        values={form.split}
+                        onChange={setSplitField}
+                        onReset={() => set("split", defaultSplit(amountText) ?? EMPTY_SPLIT)}
+                      />
+                    )}
+                    {shown("split") && (
+                      <p className="text-xs text-red-600" data-testid="raise-split-error">
+                        {problems.split}
+                      </p>
+                    )}
+                  </div>
+                </>
+              )}
 
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="space-y-1.5">

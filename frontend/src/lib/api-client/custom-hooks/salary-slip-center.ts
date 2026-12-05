@@ -6,6 +6,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { downloadBlob } from "@/lib/exportUtils";
 import { filenameFromDisposition } from "@/lib/report-download";
 import { ApiError, customFetch, getApiOrigin } from "../custom-fetch";
+import type { EmergencyLoanSlipDetail, ProductionSplitNow, RateSplit } from "./payroll";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -15,7 +16,8 @@ export type SlipOptions = {
   statutory: boolean;
   /** Late and permission deductions from attendance. */
   lateDeductions: boolean;
-  /** This month's advance / loan instalments (read only: never marked recovered). */
+  /** This month's advance / loan instalments and, for staff, the Emergency Term Loan EMIs as a line of their own
+   *  (2026-12-05) - read only: never marked recovered. */
   advances: boolean;
 };
 
@@ -63,6 +65,8 @@ export type SlipCenterEmployee = {
   monthlySalary: number | null;
   /** Production: the salary per shift; null for staff. */
   salaryPerShift: number | null;
+  /** (2026-12-05) Production: the profile's Per-Day Shift Salary + Others now; null for staff (absent: older server). */
+  productionSplit?: ProductionSplitNow | null;
   /** Why no slip can be worked out ("No monthly salary on the profile"), or null. */
   payIssue: string | null;
   /** Last four digits shown ("XXXXXX1234"), or null. */
@@ -145,7 +149,12 @@ export type SlipResult = {
     dailyRate: number | null;
     companyDays: number | null;
     salaryPerShift: number | null;
+    /** (2026-12-05) Production: the Per-Day Shift Salary and Others of the rate (absent on staff and older slips). */
+    shiftSalary?: number | null;
+    others?: number | null;
   };
+  /** (2026-12-05) Production: the rate's two parts and what each paid (absent on staff and on slips saved before). */
+  rateSplit?: RateSplit | null;
   days: SlipDayLine[];
   earnings: SlipAmountLine[];
   grossTotal: number;
@@ -156,6 +165,9 @@ export type SlipResult = {
   calendar: SlipCalendarDay[];
   notes: string[];
   options: SlipOptions;
+  /** (2026-12-05, staff) The Emergency Term Loan EMIs of the "Emergency Term Loan" deduction line (absent on production,
+   *  on slips saved before and from an older server). */
+  emergencyLoanDetails?: EmergencyLoanSlipDetail[];
   statement?: Record<string, unknown>;
 };
 

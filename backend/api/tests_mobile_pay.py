@@ -297,6 +297,34 @@ class ProductionInsightsTests(_Base):
         self.assertIsNone(data["summary"]["allocated"])
         self.assertEqual(data["summary"]["netPayable"], 2750.0)
 
+    def test_a_recorded_salary_split_shows_both_parts_in_the_waterfall(self):
+        # the production salary structure (2026-12-05): 500 a shift recorded as 350 + 150; pay unchanged (6 x 500)
+        from .payroll_views import _generate_production_payroll
+        from .tests_payroll_insights import END, START
+
+        Employee.objects.filter(pk=self.w.raja.pk).update(production_split={"shiftSalary": 350, "others": 150})
+        payroll = _generate_production_payroll(Employee.objects.get(pk=self.w.raja.pk), START, END, pay_cycle="weekly")[
+            "payroll"
+        ]
+        slip = _slip_of(payroll)
+        p = self.get(f"/api/my/salary-slips/{slip.id}/breakdown", _as(self.w.raja))
+        self.assert_matches_stored(p, slip, payroll)
+        self.assertEqual((p["counts"]["shiftSalaryRate"], p["counts"]["othersRate"]), (350.0, 150.0))
+        self.assertEqual((p["shiftSalaryPay"], p["othersPay"], p["earnedGross"]), (2100.0, 900.0, 3000.0))
+        self.assertEqual(
+            [(x["key"], x["op"], x["amount"]) for x in p["steps"][:3]],
+            [("shift_salary", "start", 2100.0), ("others_pay", "plus", 900.0), ("earned", "subtotal", 3000.0)],
+        )
+        self.assertIn("(Per-Day Shift Salary ₹350 + Others ₹150)", p["steps"][2]["note"])
+        self.assertTrue(p["reconciles"])
+
+    def test_no_split_recorded_keeps_the_single_pay_line(self):
+        p = self.get(f"/api/my/salary-slips/{self.slip.id}/breakdown", _as(self.w.raja))
+        self.assertEqual((p["counts"]["shiftSalaryRate"], p["counts"]["othersRate"]), (500.0, 0.0))
+        self.assertEqual((p["shiftSalaryPay"], p["othersPay"]), (3000.0, 0.0))
+        self.assertEqual(p["steps"][0]["key"], "earned")
+        self.assertNotIn("Per-Day", p["steps"][0]["note"])
+
     def test_late_detection_off_is_null_with_a_reason(self):
         _configure(prod_late_detection_enabled=False)
         from .payroll_views import _generate_production_payroll

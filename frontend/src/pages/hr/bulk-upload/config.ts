@@ -1,3 +1,4 @@
+import { OTHERS_LABEL, OVERALL_LABEL, SHIFT_SALARY_LABEL } from "@/lib/production-split";
 import { SPLIT_FIELDS } from "@/lib/salary-split";
 import type { Category, ListStatus, RowStatus } from "./types";
 
@@ -44,7 +45,13 @@ export const STAFF_HEADERS: string[] = [
   ...SPLIT_HEADERS,
   ...COMMON_TAIL,
 ];
-export const PRODUCTION_HEADERS: string[] = [...COMMON_HEAD, "Salary Per Shift", ...COMMON_TAIL];
+/** Production (owner 2026-12-05): the Overall Shift Salary in its two parts, Per-Day Shift Salary + Others. Overall may be
+ *  left blank on upload (the backend adds the two up); typed, it must equal them. An older sheet with one "Salary Per
+ *  Shift" column still uploads (all of it is the Per-Day Shift Salary). */
+export const PRODUCTION_SALARY_HEADERS: string[] = [SHIFT_SALARY_LABEL, OTHERS_LABEL, OVERALL_LABEL];
+/** The single rate column of production sheets made before 2026-12-05 (still read by the backend). */
+export const OLD_RATE_HEADER = "Salary Per Shift";
+export const PRODUCTION_HEADERS: string[] = [...COMMON_HEAD, ...PRODUCTION_SALARY_HEADERS, ...COMMON_TAIL];
 
 /** Columns whose digits are an identifier, not an amount: written as text in every sheet. */
 export const TEXT_COLUMNS = new Set([
@@ -87,7 +94,12 @@ const GROUPS: Record<string, ColumnGroup> = {
     ]),
   ),
   ...Object.fromEntries(["Department", "Designation", "Branch", "Join Date"].map((h) => [h, "job"])),
-  ...Object.fromEntries(["Salary Type", "Salary Amount", "Salary Per Shift", ...SPLIT_HEADERS].map((h) => [h, "pay"])),
+  ...Object.fromEntries(
+    ["Salary Type", "Salary Amount", OLD_RATE_HEADER, ...PRODUCTION_SALARY_HEADERS, ...SPLIT_HEADERS].map((h) => [
+      h,
+      "pay",
+    ]),
+  ),
   ...Object.fromEntries(["Bank Name", "Bank Account", "Bank IFSC", "PF Number", "ESI Number"].map((h) => [h, "bank"])),
   ...Object.fromEntries(
     [
@@ -125,7 +137,13 @@ export const COLUMN_NOTES: Record<string, string> = {
   "Join Date": "Format DD-MM-YYYY, for example 01-06-2024.",
   "Salary Type": "Type exactly: Monthly or Weekly.",
   "Salary Amount": "The monthly (or weekly) amount, as chosen in Salary Type. It is split 50% + 50%.",
-  "Salary Per Shift": "What one shift pays. Payroll skips a production employee until it is set.",
+  [SHIFT_SALARY_LABEL]:
+    "The shift salary part of the rate; PF / ESI are worked out on it. Payroll skips a production employee until it is set.",
+  [OTHERS_LABEL]:
+    "The rest of the rate (blank counts as 0). Not a separate allowance: it is part of the Overall Shift Salary.",
+  [OVERALL_LABEL]:
+    "What one shift pays = Per-Day Shift Salary + Others (pay = earned shifts × it). Leave blank to have it added up; if typed it must equal the two.",
+  [OLD_RATE_HEADER]: "What one shift pays (an older sheet): all of it is counted as the Per-Day Shift Salary.",
   "Biometric Device ID": "The number the punch machine knows this employee by.",
   [STATUS_HEADER]: "Active or Inactive. Change it to make someone Inactive, or active again.",
   ...Object.fromEntries(SPLIT_HEADERS.map((h) => [h, SPLIT_NOTE])),
@@ -174,7 +192,7 @@ export const CATEGORIES: Record<Category, CategoryConfig> = {
     key: "production",
     label: "Production",
     tagline: "Paid per shift worked",
-    payLine: "Salary Per Shift, with no salary split",
+    payLine: "Per-Day Shift Salary + Others = Overall Shift Salary, paid per shift",
     headers: PRODUCTION_HEADERS,
     accent: {
       text: "text-amber-700",
@@ -266,7 +284,9 @@ const productionSamples: Row[] = [
     Designation: "Machine Operator",
     Branch: "Unit1",
     "Join Date": "15-01-2024",
-    "Salary Per Shift": 350,
+    [SHIFT_SALARY_LABEL]: 350,
+    [OTHERS_LABEL]: 100,
+    [OVERALL_LABEL]: 450,
     "Bank Name": "Indian Bank",
     "Bank Account": "987654321098",
     "Bank IFSC": "IDIB000K123",
@@ -288,14 +308,15 @@ const productionSamples: Row[] = [
     Gender: "Female",
     Department: "Packing",
     "Join Date": "03-03-2024",
-    "Salary Per Shift": 330,
+    [SHIFT_SALARY_LABEL]: 300,
+    [OTHERS_LABEL]: 30,
   },
   {
     "Employee Code": "SAMPLE003",
     "First Name": "Mani",
     Phone: "9456789012",
     Department: "Cutting",
-    "Salary Per Shift": 360,
+    [SHIFT_SALARY_LABEL]: 360,
   },
 ];
 

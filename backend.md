@@ -940,9 +940,12 @@ production_split), models `api/models/salary_revision.py`, migration **0217** (a
   unaffected; `service.apply()` is the only other writer. The **salary type** (`salary_type`, Monthly / Weekly) is locked
   the same way (owner 2026-12-04): fixed at creation, any other value (empty included) -> 409 field `salaryType` with
   `lock.TYPE_MESSAGE`; Bulk Upload refuses the row with the same text. Edit Employee and the profile show it read-only.
-- **Production split** (`Employee.production_split`, column `production_rate_split`): Basic + optional others (the same
-  eight camelCase keys as the staff split) always = the rate per shift; null = all Basic. Descriptive only: the production
-  engine still pays the rate.
+- **Production salary structure** (owner 2026-12-05; `Employee.production_split`, column `production_rate_split`,
+  logic in `salary_revision/production_split.py`): `{shiftSalary, others}`, where Per-Day Shift Salary + Others = the
+  Overall Shift Salary (`salary_per_shift`) exactly. Null means the whole rate is Per-Day Shift Salary. Older eight-part
+  records are read as Basic = shiftSalary. The engine still pays shifts × the overall rate and records `rateSplit` in the
+  breakdown. PF / ESI use the Per-Day Shift Salary share (`pf_esi.production_shares`); the production engine sees each
+  week's rate and split (`history.production_employee_for_period`).
 - **Requests** (`SalaryRevision`, table `salary_revisions`): kind staff | production, type increment | promotion |
   correction, status draft -> pending -> approved -> applied (or rejected / cancelled); ONE open (draft / pending /
   approved) request per employee (partial unique index). Increment must raise; correction may lower or fix the split;
@@ -976,6 +979,22 @@ production_split), models `api/models/salary_revision.py`, migration **0217** (a
   `history.production_employee_for_period(emp, period_start, period_end)` returns the employee itself when the rate is
   unchanged, else an unsaved copy whose `salary_per_shift` = `production_rate_for_period` (the rate in force on the
   week's END date). The stored employee is never touched; no rate on record -> the usual "No Salary Per Shift" skip.
+
+### 4.40 Loan & Advance -> Emergency Term Loan (2026-12-05, migration 0219)
+
+- `api/emergency_loan/` (rules.py, service.py, views.py, urls.py) + `api/models/emergency_loan.py`. Separate tables (not a
+  third `Advance.advance_type`: older code reads any unknown advance type as a Salary Advance, and the owner required the
+  Salary Advance / Term Loan, their apps and their Automation workflow to stay untouched).
+- HR-only, staff only, no amount limit, EMI tenure 1-12 months (Settings), EMI = amount / tenure. Normal Method only: create
+  (pending) -> approve (EMIs scheduled from the first EMI month; a finalized/confirmed staff month is refused) / reject (remark
+  required) -> closed when repaid. Reopen only before anything is repaid. Forwarding to MD / Auditor / Accounts = manual marks
+  plus the page's report and bank file. Direct payments (cash / GPay / bank) keep the EMI and shorten the remaining EMIs.
+- Staff payroll (`_generate_staff_payroll`): `emergency_loan.service.payroll_lines()` -> its own deduction line
+  (`SalarySlip.emergency_loan_deduction`, breakdown `emergencyTermLoan` / `emergencyLoanDetails`), included in total
+  deductions and net; `mark_processed()` after the slip is saved. Re-generation keeps the month's EMIs (never double counted).
+- Approval right `advance_emergency` (needs_edit: a role that never set it keeps "edit on the page = approve"); decision
+  routes listed in `hr_access.DECISION_ROUTES`. Permission node `settlement.emergency`; rules under `settings.settlement`.
+- Tests: `api/tests_emergency_loan.py`.
 
 ## 5. Project Structure (backend)
 

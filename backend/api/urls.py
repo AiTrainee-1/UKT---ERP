@@ -1157,6 +1157,8 @@ urlpatterns = [
     path("request-auto-reject/", include("api.request_auto_reject.urls")),
     # Settlement Automation Method + Settings -> Settlement (2026-11-26; api/settlement_automation/)
     path("", include("api.settlement_automation.urls")),
+    # Loan & Advance -> Emergency Term Loan (2026-12-05; api/emergency_loan/): HR-recorded, HRMS only
+    path("", include("api.emergency_loan.urls")),
     # ── Staff Payroll: Excess tab, Not included view, Payslip tab (payroll_excess_views.py; 2026-11-20) ──
     path("", include("api.urls_payroll_excess")),
     # ── Staff Payroll -> Payroll -> Rules: Automatic Payroll Generation (payroll_auto_generation_views.py; 2026-12-03) ──

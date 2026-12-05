@@ -1328,6 +1328,8 @@ DETAILS_KEYS = {
     # staff (2026-12-02): Casual Leave of the month and the Salary Advance / Term Loan cards; null for production
     "casualLeave",
     "loans",
+    # staff (2026-12-05): the Emergency Term Loan card; null for production and when there is none
+    "emergencyLoan",
     "overtime",
 }
 
@@ -1959,6 +1961,26 @@ class ProductionDetailsTests(TestCase):
             },
         )
 
+    def test_a_recorded_salary_split_shows_both_parts_under_the_pay(self):
+        # the production salary structure (2026-12-05): 500 a shift recorded as 350 + 150; the pay is unchanged
+        Employee.objects.filter(pk=self.w.raja.pk).update(production_split={"shiftSalary": 350, "others": 150})
+        payroll = _generate_production_payroll(Employee.objects.get(pk=self.w.raja.pk), START, END, pay_cycle="weekly")[
+            "payroll"
+        ]
+        d = self.details(payroll)
+        self.assertEqual(
+            [(line["key"], line["label"], line["amount"], line["kind"]) for line in d["earnings"][:3]],
+            [
+                ("gross", "Pay for shifts worked", 3000.0, "earning"),
+                ("shift_salary", "of which Per-Day Shift Salary", 2100.0, "info"),
+                ("others_pay", "of which Others", 900.0, "info"),
+            ],
+        )
+        self.assertEqual(
+            d["earnings"][0]["note"], "6 shifts x ₹500 per shift (Per-Day Shift Salary ₹350 + Others ₹150)"
+        )
+        self.assertEqual(d["earnings"][1]["note"], "6 shifts x ₹350")
+
     def test_the_days_are_the_same_shape_as_staff_with_flags(self):
         days = {day["date"]: day for day in self.details()["days"]}
         self.assertEqual(days["2026-02-03"]["flags"], ["late_in"])
@@ -2104,6 +2126,8 @@ class ProductionRuleTests(TestCase):
             bank_account="1234567890",
             bank_ifsc="X",
             co_emp_enabled=True,
+            # Overall Shift Salary 500 = Per-Day Shift Salary 250 + Others 250 (owner 2026-12-05): PF / ESI on the 250 part
+            production_split={"shiftSalary": 250, "others": 250},
         )
         for offset in range(5):
             _day(cls.emp, date(2026, 2, 2 + offset), shifts="1.00", first_punch=time(8, 30), last_punch=time(17, 30))
@@ -2118,7 +2142,7 @@ class ProductionRuleTests(TestCase):
             )
         cls.payroll = _generate_production_payroll(cls.emp, START, END, pay_cycle="weekly")[
             "payroll"
-        ]  # 6 shifts = 3,000 -> 12,000 a month; PF and ESI come from the first 50% of the pay (1,500)
+        ]  # 6 shifts = 3,000 -> 12,000 a month; PF and ESI come from the Per-Day Shift Salary part of the pay (1,500)
 
     def details(self):
         return _get(self, f"/api/payroll/production/{self.payroll.id}/details")
@@ -2129,12 +2153,12 @@ class ProductionRuleTests(TestCase):
         lines = {line["key"]: line for line in d["deductions"]}
         self.assertEqual(
             lines["pf"]["note"],
-            '12% of the first 50% of the period pay ₹1,500 (rule "Mid": the monthly equivalent pay ₹12,000 is in '
+            '12% of the Per-Day Shift Salary part of the period pay ₹1,500 (rule "Mid": the monthly equivalent pay ₹12,000 is in '
             "₹10,001 to ₹30,000)",
         )
         self.assertEqual(
             lines["esi"]["note"],
-            '1% of the first 50% of the period pay ₹1,500 (rule "ESI band": the monthly equivalent pay ₹12,000 is in '
+            '1% of the Per-Day Shift Salary part of the period pay ₹1,500 (rule "ESI band": the monthly equivalent pay ₹12,000 is in '
             "₹0 to ₹30,000)",
         )
         self.assertEqual((lines["pf"]["amount"], lines["esi"]["amount"], lines["esi"]["label"]), (180.0, 15.0, "ESI"))
@@ -2142,7 +2166,7 @@ class ProductionRuleTests(TestCase):
         self.assertEqual((pf["applied"], pf["changed"]), ("12% of the first portion", False))
         self.assertEqual(
             pf["value"],
-            '12% of the first 50% of the period pay (rule "Mid": the monthly equivalent pay ₹12,000 is in ₹10,001 to ₹30,000)',
+            '12% of the Per-Day Shift Salary part of the period pay (rule "Mid": the monthly equivalent pay ₹12,000 is in ₹10,001 to ₹30,000)',
         )
         self.assertEqual(pf["settingsPath"], "/hr/settings?tab=pf_esi#prod-pf-rules")
 
@@ -2155,7 +2179,7 @@ class ProductionRuleTests(TestCase):
         self.assertEqual(
             (items["pf_rules"]["applied"], items["pf_rules"]["changed"]), ("12% of the first portion", True)
         )
-        self.assertIn('10% of the first 50% of the period pay (rule "Top"', items["pf_rules"]["value"])
+        self.assertIn('10% of the Per-Day Shift Salary part of the period pay (rule "Top"', items["pf_rules"]["value"])
         self.assertEqual(
             (items["esi_rules"]["applied"], items["esi_rules"]["changed"]), ("1% of the first portion", True)
         )
@@ -2807,7 +2831,8 @@ class ProductionStatementTests(TestCase):
                 ("sno", "SNO"), ("code", "ID NO"), ("name", "Name"), ("designation", "Designation"),
                 ("rate", "Rate / shift"), ("days", "Days paid"), ("worked", "Days worked"), ("absent", "Absent"),
                 ("late", "Late"),
-                ("shifts", "Shifts"), ("tiffin", "Tiffin"), ("eSalary", "E salary"), ("advance", "Advance"),
+                ("shifts", "Shifts"), ("shiftSalaryAmount", "Shift Salary"), ("othersAmount", "Others (wages)"),
+                ("tiffin", "Tiffin"), ("eSalary", "E salary"), ("advance", "Advance"),
                 ("esi", "ESI / EF"), ("pf", "PF"), ("tds", "TDS"), ("others", "Others"),
                 ("totalDeduction", "Total Deduction"),
                 ("net", "NET"), ("remarks", "Remarks"),
@@ -2838,6 +2863,11 @@ class ProductionStatementTests(TestCase):
                 "late": 2,
                 "shifts": 6.0,
                 "wages": 3000.0,
+                # the salary structure (2026-12-05): no split recorded = the whole rate as Per-Day Shift Salary
+                "shiftSalaryRate": 500.0,
+                "othersRate": 0.0,
+                "shiftSalaryAmount": 3000.0,
+                "othersAmount": 0.0,
                 "bonus": 0.0,
                 "tiffin": 0.0,
                 "eSalary": 3000.0,
@@ -3189,7 +3219,7 @@ class TdsAndStatutoryInsightsTests(TestCase):
     February 2026, 24 working days, full attendance, salary 30,000 (so a daily rate of 1,250 and, with no split recorded, a
     first portion of 15,000): T1 Tara is on the TDS list at 10%, C1 Chitra is Co Emp (PF 12% and ESI 0.75% of the first
     portion = 1,800 + 112.50, the ESI rounded up to 113 by the engine, owner 2026-11-10), P1 Pooja is neither. Production, the Weekly period 2-8 February, 5 shifts at 500 = 2,500: PT1
-    Tarun is on the TDS list at 12.5%, PC1 Chitra is Co Emp (PF 12% of the first 50% of the pay = 150)."""
+    Tarun is on the TDS list at 12.5%, PC1 Chitra is Co Emp (PF 12% of the Per-Day Shift Salary part, all of the pay with no split = 300)."""
 
     @classmethod
     def setUpTestData(cls):
@@ -3314,7 +3344,7 @@ class TdsAndStatutoryInsightsTests(TestCase):
         )
         self.assertEqual(
             (rows["PC1"]["tds"], rows["PC1"]["pf"], rows["PC1"]["others"], rows["PC1"]["totalDeduction"]),
-            (0.0, 150.0, 0.0, 150.0),
+            (0.0, 300.0, 0.0, 300.0),  # 12% of the Per-Day Shift Salary part: all of the 2,500 (no split recorded)
         )
         self.assertEqual(body["total"]["values"]["tds"], 312.5)
         self.assertIn("tds", [c["key"] for c in body["columns"]])
@@ -3372,7 +3402,8 @@ class TdsAndStatutoryInsightsTests(TestCase):
         )
         self.assertEqual(d["money"]["net"], 2188.0)  # 2,500 - 312.50, rounded up (owner 2026-11-10)
         _d, co = self.lines(self.co_worker_payroll, "production")
-        self.assertEqual((co["pf"]["amount"], "tds" in co), (150.0, False))
+        # PF on the Per-Day Shift Salary part (owner 2026-12-05): no split recorded = all of the 2,500 -> 12% = 300
+        self.assertEqual((co["pf"]["amount"], "tds" in co), (300.0, False))
 
     def test_the_tds_rule_item_follows_the_percentage_set_for_the_employee(self):
         items = _rule_items(_get(self, f"/api/payroll/{self.payrolls['T1'].id}/details"))

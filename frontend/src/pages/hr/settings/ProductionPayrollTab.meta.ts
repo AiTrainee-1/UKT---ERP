@@ -105,7 +105,7 @@ const BLOCKS: ProductionSettingMeta[] = [
     section: S.shift,
     title: "How a production day earns pay",
     purpose:
-      "A day's punches become shifts earned by the rules on the Production Shifts tab (the day's group, its ladder, the unpaid breaks left out). Pay is the shifts earned times the worker's own Salary Per Shift. Days before the rules' start date keep the old calculation.",
+      "A day's punches become shifts earned by the rules on the Production Shifts tab (the day's group, its ladder, the unpaid breaks left out). Pay is the shifts earned times the worker's own Overall Shift Salary (Per-Day Shift Salary + Others). Days before the rules' start date keep the old calculation.",
     keywords: [
       "shifts earned",
       "production shifts",
@@ -113,6 +113,7 @@ const BLOCKS: ProductionSettingMeta[] = [
       "segments",
       "punch times",
       "salary per shift",
+      "overall shift salary",
       "attendance",
       "overview",
     ],
@@ -142,7 +143,7 @@ const BLOCKS: ProductionSettingMeta[] = [
     section: S.pay,
     title: "Suggested rate per shift for new production employees",
     purpose:
-      "The Salary Per Shift filled in for you when you add a new production employee. Pay always uses each employee's own rate, so changing it never changes anyone's pay.",
+      "The Overall Shift Salary filled in for you when you add a new production employee. Pay always uses each employee's own rate, so changing it never changes anyone's pay.",
     keywords: ["default salary per shift", "rate", "add employee", "production", "new employee"],
   },
   {

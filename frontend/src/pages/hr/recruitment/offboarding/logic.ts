@@ -286,6 +286,7 @@ export const ITEM_LABEL: Record<SettlementItemCode, string> = {
   bonus: "Pending bonus",
   advance_recovery: "Outstanding salary advance",
   loan_recovery: "Term loan recovery",
+  emergency_loan_recovery: "Emergency term loan recovery",
   pf: "PF",
   esi: "ESI",
   professional_tax: "Professional tax",
@@ -309,6 +310,7 @@ export const EARNING_CODES: readonly SettlementItemCode[] = [
 export const DEDUCTION_CODES: readonly SettlementItemCode[] = [
   "advance_recovery",
   "loan_recovery",
+  "emergency_loan_recovery",
   "pf",
   "esi",
   "professional_tax",

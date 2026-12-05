@@ -102,6 +102,26 @@ describe("the roster", () => {
     );
   });
 
+  it("shows the Overall Shift Salary with its Per-Day Shift Salary + Others, and what each part of the payslip paid", async () => {
+    world.people = world.people.map((p) =>
+      p.employeeId === 1
+        ? {
+            ...p,
+            productionSplit: { shiftSalary: 400, others: 100, overall: 500, recorded: true },
+            payroll: {
+              ...p.payroll!,
+              rateSplit: { shiftSalary: 400, others: 100, overall: 500, shiftSalaryAmount: 2800, othersAmount: 700 },
+            },
+          }
+        : p,
+    );
+    await openRoster();
+    expect(text(q("pcp-roster-rate-PC-W1"))).toBe("₹500 / shift (400 + 100)");
+    expect(text(q("pcp-roster-gross-split-PC-W1"))).toBe("₹2,800 + ₹700");
+    // nothing recorded: just the rate, no split under the gross
+    expect(text(q("pcp-roster-rate-PC-W2"))).toBe("₹500 / shift");
+  });
+
   it("shows a generated employee's figures, what payroll found and the rules they are paid under", async () => {
     await openRoster();
     await waitFor(() => text(q("pcp-roster-row-PC-W1")).includes("₹500 per shift"), "the rule chips");

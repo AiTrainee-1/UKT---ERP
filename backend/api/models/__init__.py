@@ -31,6 +31,7 @@ Modules (each only imports from ones listed before it):
   offboarding  Staff Offboarding: handover, department clearance, exit interview, full & final settlement, tasks, settings.
   recruitment_plus Recruitment & Workforce: headcount positions + history, hiring requirements, interviews, settings.
   contract_workforce Employees -> Contractor Employees: contractors, contract workers, their device ids, punches, days.
+  emergency_loan Loan & Advance -> Emergency Term Loan: HR-recorded loans, their EMIs / repayments, events, rules.
 """
 
 from .core import (
@@ -251,6 +252,7 @@ from .payroll_excess import PayrollExcessEntry, PayrollExcessHistory
 from .factory import FactoryLabel
 from .enquiries import Enquiry
 from .birthday_compensation import BirthdayCompensationUse
+from .emergency_loan import EmergencyLoan, EmergencyLoanEvent, EmergencyLoanRepayment, EmergencyLoanSettings
 from .settlement_automation import (
     SettlementAuditorLink,
     SettlementBatch,

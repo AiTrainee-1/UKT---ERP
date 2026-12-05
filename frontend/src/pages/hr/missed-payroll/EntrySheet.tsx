@@ -33,6 +33,8 @@ const STATEMENT_FIELDS: Record<MissedKind, { key: string; label: string; money?:
     { key: "othersAllow", label: "Others allow", money: true },
     { key: "eSalary", label: "E salary", money: true },
     { key: "advance", label: "Advance", money: true },
+    // (2026-12-05) the Emergency Term Loan EMI(s), a deduction of its own (absent from an older server: not shown)
+    { key: "emergencyLoan", label: "Emergency Term Loan", money: true },
     { key: "esi", label: "ESI", money: true },
     { key: "pf", label: "PF", money: true },
     { key: "tds", label: "TDS", money: true },

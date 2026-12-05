@@ -2175,7 +2175,19 @@
           "label": "Loan & Advance",
           "type": "page",
           "help": "Salary advances and term loans, and their repayment; with the Automation Method (Settings -> Settlement) the month-wise workflow HR -> MD -> HR final settlement -> auditor -> accounts.",
-          "enforce": "server"
+          "enforce": "server",
+          "children": [
+            {
+              "key": "settlement.emergency",
+              "label": "Emergency Term Loan",
+              "type": "page",
+              "help": "Emergency loans HR records for an employee (no amount limit, 1-12 monthly EMIs deducted by the staff payroll as their own line): create, forward to the MD / Auditor / Accounts, approve or reject, payments, report, bank file.",
+              "routes": [
+                "/hr/Loan&Advance/emergency-termloan"
+              ],
+              "enforce": "server"
+            }
+          ]
         },
         {
           "key": "salary_slip_center",
@@ -3507,7 +3519,7 @@
               "key": "settings.settlement",
               "label": "Loan & Advance",
               "type": "tab",
-              "help": "Which method the Settlement page runs (Normal or Automation) and the auditor's and Accounts' e-mail addresses.",
+              "help": "Which method the Settlement page runs (Normal or Automation) and the auditor's and Accounts' e-mail addresses; the Salary Advance, Term Loan and Emergency Term Loan rules.",
               "enforce": "server"
             },
             {
@@ -3938,6 +3950,14 @@
       "description": "Approve or reject a loan repaid in monthly instalments.",
       "group": "settlement",
       "replaces": "advance"
+    },
+    {
+      "key": "advance_emergency",
+      "label": "Emergency term loans",
+      "module": "settlement.emergency",
+      "description": "Approve, reject or reopen an Emergency Term Loan HR recorded (repaid in monthly EMIs).",
+      "group": "settlement",
+      "needsEdit": true
     },
     {
       "key": "payroll_hold",

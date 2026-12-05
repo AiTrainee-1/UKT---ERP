@@ -1,5 +1,6 @@
 import { inr, num } from "@/components/payroll/kit/format";
 import { MissedPill, PageNote } from "@/components/payroll/kit/people-kit";
+import { partsText, profileSplit } from "@/components/payroll/kit/rate-split";
 import { Figure } from "@/pages/hr/settlement/table-kit";
 import type { ProductionPageRow } from "@/lib/api-client/custom-hooks";
 import { cn } from "@/lib/utils";
@@ -61,11 +62,10 @@ export function PayCell({
   );
 }
 
-/** The worker's rate (salary per shift), or "No rate" in red. */
-export function RateCell({ row }: { row: Pick<ProductionPageRow, "salaryPerShift"> }) {
-  return row.salaryPerShift ? (
-    <Figure value={`${inr(row.salaryPerShift)} / shift`} />
-  ) : (
-    <Figure value="No rate" tone="red" />
-  );
+/** The worker's Overall Shift Salary (with "350 + 100" under it when Others is not 0), or "No rate" in red. */
+export function RateCell({ row }: { row: Pick<ProductionPageRow, "salaryPerShift" | "productionSplit"> }) {
+  if (!row.salaryPerShift) return <Figure value="No rate" tone="red" />;
+  const rate = profileSplit(row.productionSplit, row.salaryPerShift);
+  const parts = (rate.others ?? 0) !== 0 ? partsText(rate.shiftSalary, rate.others) : null;
+  return <Figure value={`${inr(rate.overall)} / shift`} sub={parts ?? undefined} />;
 }

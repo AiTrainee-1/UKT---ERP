@@ -830,7 +830,9 @@ describe("PF, ESI and TDS", () => {
     await settleCard();
     expect(text(q("pd-statutory-headline"))).toContain("this unit's own rules");
     expect(text(q("pd-statutory-eligibility"))).toContain("Monthly equivalent pay₹29,500.00");
-    expect(text(q("pd-statutory-line-pf"))).toContain("Basic part of the monthly equivalent pay of ₹10,000.00");
+    expect(text(q("pd-statutory-line-pf"))).toContain(
+      "Per-Day Shift Salary part of the monthly equivalent pay of ₹10,000.00",
+    );
     expect(must("pd-section-statutory").querySelector("a")?.className).toContain("text-amber-700");
   });
 

@@ -90,7 +90,8 @@ export function CreateEmployeeDialog(p: Props) {
     setServerError(null);
   };
 
-  // Production: the configured default rate is filled in once per switch (as on Add Employee), still editable
+  // Production: the configured default rate is filled in once per switch as the Per-Day Shift Salary (as on Add
+  // Employee), still editable
   const defaultRate = settings.data?.defaultSalaryPerShift;
   const prefilled = useRef(false);
   useEffect(() => {
@@ -100,7 +101,7 @@ export function CreateEmployeeDialog(p: Props) {
     }
     if (prefilled.current || !defaultRate) return;
     prefilled.current = true;
-    setForm((f) => (f.salaryPerShift ? f : { ...f, salaryPerShift: String(defaultRate) }));
+    setForm((f) => (f.shiftSalary ? f : { ...f, shiftSalary: String(defaultRate) }));
   }, [form.category, defaultRate]);
 
   const submit = async () => {
@@ -390,7 +391,8 @@ export function CreateEmployeeDialog(p: Props) {
                       ? {
                           payCycle: problems.payCycle,
                           salaryAmount: problems.salaryAmount,
-                          salaryPerShift: problems.salaryPerShift,
+                          shiftSalary: problems.shiftSalary,
+                          others: problems.others,
                           split: problems.split,
                         }
                       : {}

@@ -45,6 +45,7 @@ import {
   paginate,
   resolvePeriod,
   salaryOf,
+  slipRateSplit,
   sameOptions,
   selectRows,
   selectedEmployees,
@@ -521,6 +522,31 @@ describe("a row and the month's figures", () => {
       per: "shift",
     });
     expect(salaryOf(emp({ monthlySalary: null, payIssue: "No monthly salary on the profile" }))).toBeNull();
+  });
+
+  it("adds a production worker's Per-Day Shift Salary + Others when Others is not 0", () => {
+    const split = { shiftSalary: 350, others: 100, overall: 450, recorded: true };
+    expect(
+      salaryOf(emp({ category: "production", monthlySalary: null, salaryPerShift: 450, productionSplit: split })),
+    ).toEqual({ amount: 450, per: "shift", parts: "350 + 100" });
+    const none = { shiftSalary: 450, others: 0, overall: 450, recorded: false };
+    expect(
+      salaryOf(emp({ category: "production", monthlySalary: null, salaryPerShift: 450, productionSplit: none })),
+    ).toEqual({ amount: 450, per: "shift" });
+  });
+
+  it("reads a production slip's rate split, falling back for a slip saved before the salary structure", () => {
+    const rate = { monthlySalary: null, dailyRate: null, companyDays: null, salaryPerShift: 450 };
+    const own = { shiftSalary: 350, others: 100, overall: 450, shiftSalaryAmount: 2100, othersAmount: 600 };
+    expect(slipRateSplit({ kind: "production", rate, rateSplit: own, grossTotal: 2700 })).toEqual(own);
+    expect(slipRateSplit({ kind: "production", rate, grossTotal: 2700 })).toEqual({
+      shiftSalary: 450,
+      others: 0,
+      overall: 450,
+      shiftSalaryAmount: 2700,
+      othersAmount: 0,
+    });
+    expect(slipRateSplit({ kind: "staff", rate, grossTotal: 2700 })).toBeNull();
   });
 
   it("adds up the month", () => {

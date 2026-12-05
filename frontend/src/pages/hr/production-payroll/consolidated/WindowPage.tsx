@@ -106,6 +106,20 @@ function WeekBreakdown({
                   <dd className="text-right tabular-nums">{formatCount(week.shifts)}</dd>
                   <dt className="text-muted-foreground">Gross</dt>
                   <dd className="text-right tabular-nums">{inr(week.gross)}</dd>
+                  {(week.othersAmount ?? 0) !== 0 && (
+                    <>
+                      <dt className="pl-2 text-muted-foreground">
+                        Per-Day Shift Salary
+                        {week.shiftSalaryRate != null && <> × {inr(week.shiftSalaryRate)}</>}
+                      </dt>
+                      <dd className="text-right tabular-nums">{inr(week.shiftSalaryAmount)}</dd>
+                      <dt className="pl-2 text-muted-foreground">
+                        Others
+                        {week.othersRate != null && <> × {inr(week.othersRate)}</>}
+                      </dt>
+                      <dd className="text-right tabular-nums">{inr(week.othersAmount)}</dd>
+                    </>
+                  )}
                   <dt className="text-muted-foreground">Deductions</dt>
                   <dd className="text-right tabular-nums text-red-600">{inr(week.deductions)}</dd>
                   <dt className="font-semibold text-slate-700">Net</dt>
@@ -130,9 +144,15 @@ function WeekBreakdown({
       </ol>
       <p className="text-[11px] text-slate-600" data-testid={`${testId}-total`}>
         <span className="font-semibold text-slate-800">Window total</span> ({plural(t.weeks, "week")} in the payroll):{" "}
-        {formatCount(t.days)} days · {formatCount(t.shifts)} shifts · gross {inr(t.gross)} · deductions{" "}
-        {inr(t.deductions)} (PF {inr(t.pf)}, ESI {inr(t.esi)}, advance {inr(t.advance)}, other {inr(t.others)}) · net{" "}
-        <span className="font-semibold text-emerald-700">{inr(t.net)}</span>
+        {formatCount(t.days)} days · {formatCount(t.shifts)} shifts · gross {inr(t.gross)}
+        {(t.othersAmount ?? 0) !== 0 && (
+          <>
+            {" "}
+            (Per-Day Shift Salary {inr(t.shiftSalaryAmount)} + Others {inr(t.othersAmount)})
+          </>
+        )}{" "}
+        · deductions {inr(t.deductions)} (PF {inr(t.pf)}, ESI {inr(t.esi)}, advance {inr(t.advance)}, other{" "}
+        {inr(t.others)}) · net <span className="font-semibold text-emerald-700">{inr(t.net)}</span>
       </p>
     </div>
   );
@@ -303,7 +323,16 @@ export function WindowPage({
       header: "Gross",
       className: cn(FROM["3xl"], "text-right"),
       card: "Gross",
-      cell: (w) => <span className="text-sm tabular-nums text-slate-700">{inr(w.totals.gross)}</span>,
+      cell: (w) => (
+        <div className="tabular-nums">
+          <p className="text-sm text-slate-700">{inr(w.totals.gross)}</p>
+          {(w.totals.othersAmount ?? 0) !== 0 && (
+            <p className="text-[11px] text-muted-foreground" title="Per-Day Shift Salary + Others">
+              {inr(w.totals.shiftSalaryAmount)} + {inr(w.totals.othersAmount)}
+            </p>
+          )}
+        </div>
+      ),
     },
     {
       key: "deductions",

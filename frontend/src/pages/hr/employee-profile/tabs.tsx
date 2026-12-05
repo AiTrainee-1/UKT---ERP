@@ -36,7 +36,14 @@ import {
   useListSalaryRecords,
 } from "@/lib/api-client";
 import { useAttendanceEmployeeHistory } from "@/lib/api-client/custom-hooks";
-import { FIRST_PORTION, SECOND_PORTION, SPLIT_FIELDS } from "@/lib/salary-split";
+import {
+  OTHERS_LABEL,
+  OVERALL_LABEL,
+  SHIFT_SALARY_LABEL,
+  overallOf,
+  productionSplitOrDefault,
+} from "@/lib/production-split";
+import { FIRST_PORTION, SECOND_PORTION } from "@/lib/salary-split";
 import { cn } from "@/lib/utils";
 import { NativeSelect } from "@/pages/hr/recruitment/onboarding/parts";
 import { FIRST, LAST, Pill } from "@/pages/hr/settlement/table-kit";
@@ -729,23 +736,40 @@ function SplitSummary({ breakup }: { breakup: Record<string, unknown> }) {
   );
 }
 
-/** A production rate's split (Basic + others = the rate per shift, owner 2026-12-04): only the components with an amount. */
-function ProductionSplitSummary({ split }: { split: Record<string, unknown> }) {
-  const parts = SPLIT_FIELDS.filter(({ key }) => isMasked(split[key]) || Number(split[key] ?? 0) !== 0);
-  if (!parts.length) return null;
+/**
+ * A production worker's salary structure (owner 2026-12-05): Per-Day Shift Salary + Others = the Overall Shift Salary one
+ * shift pays. Nothing entered yet: the whole rate is counted as the Per-Day Shift Salary (PF / ESI are worked out on it).
+ */
+function ProductionSplitSummary({ split, rate }: { split: Record<string, unknown> | null; rate: unknown }) {
+  const values = productionSplitOrDefault(split, isMasked(rate) ? null : (rate as number | string | null | undefined));
+  if (!values) return null;
+  const notEntered = split?.recorded !== true;
+  const money = (v: string) => `₹${Number(v || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}`;
+  const rows = [
+    { key: "shiftSalary", label: SHIFT_SALARY_LABEL, value: values.shiftSalary },
+    { key: "others", label: OTHERS_LABEL, value: values.others },
+  ];
   return (
     <div className="mt-4 rounded-xl bg-slate-50/70 p-3" data-testid="production-split-summary">
-      <p className="mb-1 text-[11px] font-semibold text-muted-foreground">Split of the rate per shift</p>
-      {parts.map(({ key, label }) => (
-        <div key={key} className="flex justify-between gap-2 py-0.5 text-xs">
+      <p className="mb-1 text-[11px] font-semibold text-muted-foreground">Shift salary</p>
+      {rows.map(({ key, label, value }) => (
+        <div key={key} className="flex justify-between gap-2 py-0.5 text-xs" data-testid={`production-split-${key}`}>
           <span className="text-muted-foreground">{label}</span>
-          <span className="font-medium tabular-nums text-slate-800">
-            {isMasked(split[key])
-              ? String(split[key])
-              : `₹${Number(split[key] ?? 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}`}
-          </span>
+          <span className="font-medium tabular-nums text-slate-800">{money(value)}</span>
         </div>
       ))}
+      <div
+        className="mt-1 flex justify-between gap-2 border-t border-slate-200/80 pt-1 text-xs"
+        data-testid="production-split-overall"
+      >
+        <span className="font-semibold text-slate-700">{OVERALL_LABEL}</span>
+        <span className="font-semibold tabular-nums text-slate-900">{money(overallOf(values))}</span>
+      </div>
+      {notEntered && (
+        <p className="mt-1.5 text-[11px] text-muted-foreground" data-testid="production-split-not-entered">
+          Not entered: the whole rate is counted as the {SHIFT_SALARY_LABEL}.
+        </p>
+      )}
     </div>
   );
 }
@@ -879,13 +903,19 @@ export function SalaryTab({
           data={salary}
           access={salaryAccess}
           icon={SECTION_ICON.salary}
-          description={production ? "Production pay = shifts worked × pay per shift." : SECTION_HINT.salary}
+          description={
+            production
+              ? "Production pay = earned shifts × Overall Shift Salary · PF/ESI on Per-Day Shift Salary."
+              : SECTION_HINT.salary
+          }
           today={today}
           onEdit={() => onEdit("salary")}
           gridClassName="xl:grid-cols-2"
         >
           {breakup && !production && <SplitSummary breakup={breakup} />}
-          {productionSplit && production && <ProductionSplitSummary split={productionSplit} />}
+          {production && !salaryAccess.masked && (
+            <ProductionSplitSummary split={productionSplit} rate={salary?.salaryPerShift} />
+          )}
           <DatedList
             title="Increments"
             rows={salary?.increments}

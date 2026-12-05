@@ -89,7 +89,37 @@ let saved: SettlementSettings;
 let puts: Record<string, unknown>[];
 let refuseNext: { status: number; data: Record<string, unknown> } | null;
 
+/** GET / PUT /api/emergency-loans/settings: the Emergency Term Loan's own rules (2026-12-05). */
+const ETL_RULES = {
+  maxTenureMonths: 12,
+  absoluteMaxMonths: 12,
+  minAmount: 0,
+  firstDeduction: "next",
+  emiRounding: "rupee",
+  oneOpenAtATime: true,
+  minServiceMonths: 0,
+  staffOnly: true,
+  summary:
+    "any amount, 1 to 12 monthly EMIs, first EMI the month after the issue date, staff only, one open loan per employee",
+};
+let etlSaved: typeof ETL_RULES;
+let etlPuts: Record<string, unknown>[];
+
 function server(url: string, options?: { method?: string; body?: string }) {
+  if (url === "/api/emergency-loans/settings" && options?.method === "PUT") {
+    const body = JSON.parse(options.body ?? "{}") as Record<string, unknown>;
+    etlPuts.push(body);
+    if (refuseNext) {
+      const r = refuseNext;
+      refuseNext = null;
+      return Promise.reject(
+        new ApiError(new Response(null, { status: r.status, statusText: "Refused" }), r.data, { method: "PUT", url }),
+      );
+    }
+    etlSaved = { ...etlSaved, ...body };
+    return Promise.resolve({ ...etlSaved });
+  }
+  if (url === "/api/emergency-loans/settings") return Promise.resolve({ ...etlSaved });
   if (url === "/api/settlement-settings" && options?.method === "PUT") {
     const body = JSON.parse(options.body ?? "{}") as Record<string, unknown>;
     puts.push(body);
@@ -122,6 +152,8 @@ beforeEach(() => {
   saved = settings();
   puts = [];
   refuseNext = null;
+  etlSaved = { ...ETL_RULES };
+  etlPuts = [];
   h.fetch.mockImplementation(server);
 });
 
@@ -331,15 +363,19 @@ const input = (id: string) => q(id) as HTMLInputElement;
 const buttonWith = (label: string) =>
   [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.includes(label));
 
-describe("Settings -> Loan & Advance: one row of four sub-tabs", () => {
-  it("Normal Method, Automation Method, Salary Advance Rules and Term Loan Rules in ONE tab row", async () => {
+describe("Settings -> Loan & Advance: one row of five sub-tabs", () => {
+  it("Normal Method, Automation Method, Salary Advance, Term Loan and Emergency Term Loan Rules in ONE tab row", async () => {
     await mount();
     expect(document.querySelectorAll('[role="tablist"]')).toHaveLength(1);
     const tabs = [...document.querySelectorAll('[role="tablist"] [role="tab"]')].map((t) => text(t));
-    expect(tabs).toHaveLength(4);
-    ["Normal Method", "Automation Method", "Salary Advance Rules", "Term Loan Rules"].forEach((label, i) =>
-      expect(tabs[i]).toContain(label),
-    );
+    expect(tabs).toHaveLength(5);
+    [
+      "Normal Method",
+      "Automation Method",
+      "Salary Advance Rules",
+      "Term Loan Rules",
+      "Emergency Term Loan Rules",
+    ].forEach((label, i) => expect(tabs[i]).toContain(label));
     await click(pillButton("Term Loan Rules")!);
     expect(q("sl-tl-rules")).not.toBeNull();
     expect(q("sl-summary")).toBeNull(); // the method's page is its own sub-tab
@@ -466,5 +502,57 @@ describe("Settings -> Loan & Advance: Term Loan Rules", () => {
     expect((q("sl-tl-reset") as HTMLButtonElement).disabled).toBe(true);
     await click(pillButton("Salary Advance Rules")!);
     expect(input("sl-sa-percent").disabled).toBe(true);
+  });
+});
+
+describe("Settings -> Loan & Advance: Emergency Term Loan Rules (2026-12-05)", () => {
+  const openEtl = async () => {
+    await click(pillButton("Emergency Term Loan Rules")!);
+    expect(q("sl-etl-rules")).not.toBeNull();
+  };
+
+  it("staff only and no maximum; months 1 to 12; the page's line as a preview; saves only what changed", async () => {
+    await mount();
+    await openEtl();
+    expect(text(q("sl-etl-staff-only"))).toBe("Staff employees only");
+    expect(text(q("sl-etl-no-maximum"))).toBe("No maximum amount");
+    expect(input("sl-etl-max-months").value).toBe("12");
+    expect(text(q("sl-etl-preview"))).toBe(ETL_RULES.summary);
+    await typeIn(q("sl-etl-max-months"), "13");
+    expect(text(q("sl-etl-max-months-problem"))).toBe("Enter a whole number from 1 to 12.");
+    expect(buttonWith("Save Emergency Term Loan rules")!.disabled).toBe(true);
+    await typeIn(q("sl-etl-max-months"), "6");
+    await typeIn(q("sl-etl-min-amount"), "5000");
+    expect(text(q("sl-etl-preview"))).toBe(
+      "from ₹5,000, 1 to 6 monthly EMIs, first EMI the month after the issue date, staff only, one open loan per employee",
+    );
+    await click(buttonWith("Save Emergency Term Loan rules")!);
+    expect(etlPuts).toEqual([{ maxTenureMonths: 6, minAmount: 5000 }]);
+    expect(puts).toEqual([]); // the Loan & Advance settings are not touched
+    expect(h.toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Emergency Term Loan rules saved" }));
+  });
+
+  it("the server's refusal: under its field, or under the block when it names none", async () => {
+    await mount();
+    await openEtl();
+    await typeIn(q("sl-etl-min-service"), "7");
+    refuseNext = { status: 400, data: { error: "Too long.", code: "rules", field: "minServiceMonths" } };
+    await click(buttonWith("Save Emergency Term Loan rules")!);
+    expect(text(q("sl-etl-min-service-problem"))).toBe("Too long.");
+    refuseNext = { status: 400, data: { error: "Something went wrong.", code: "rules" } };
+    await click(buttonWith("Save Emergency Term Loan rules")!);
+    expect(text(q("sl-etl-error"))).toBe("Something went wrong.");
+  });
+
+  it("a link to a rule opens its sub-tab; locked only by the Settings tab's view-only", async () => {
+    // the Emergency rules have no all-units check of their own: a branch login with the edit right may change them
+    saved = settings({ canChange: false });
+    await mount(false, "#sl-etl-who");
+    expect(input("sl-etl-min-service").disabled).toBe(false);
+    act(() => root?.unmount());
+    host?.remove();
+    await mount(true, "#sl-etl-who");
+    expect(input("sl-etl-min-service").disabled).toBe(true);
+    expect((q("sl-etl-reset") as HTMLButtonElement).disabled).toBe(true);
   });
 });

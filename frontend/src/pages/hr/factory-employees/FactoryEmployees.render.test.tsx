@@ -241,7 +241,7 @@ describe("bulk actions", () => {
       payCycle: "biweekly",
     });
     await waitFor(() => !q("fe-payroll-dialog"), "closed");
-    // MURUGAN has no salary per shift: refused; his staff department would have been cleared otherwise
+    // MURUGAN has no shift salary: refused; his staff department would have been cleared otherwise
     const t = h.toast.mock.calls.at(-1)?.[0] as { title: string; variant?: string };
     expect(t.title).toBe("RAJA P now on Production Payroll (BiWeekly)");
     expect(t.variant).toBe("destructive");
@@ -404,6 +404,7 @@ describe("a new factory employee", () => {
       category: "production",
       payCycle: "weekly",
       salaryPerShift: 600,
+      productionSplit: { shiftSalary: "600.00", others: "0.00" },
     });
     click(must("fe-create-done"));
     await waitFor(() => !q("fe-create-dialog"), "closed");
@@ -512,7 +513,10 @@ describe("edit and profile", () => {
     await waitFor(() => !!q("fe-e-pay"), "the form");
     click(must("fe-e-pay-category-production"));
     expect(text(must("fe-e-pay"))).toContain(FREQUENCY);
-    typeInto(must("fe-e-pay-rate"), "700");
+    // the shift salary in two parts: Per-Day Shift Salary + Others = the Overall Shift Salary (owner 2026-12-05)
+    typeInto(must("fe-e-pay-rate"), "600");
+    typeInto(must("fe-e-pay-others"), "100");
+    expect(text(must("fe-e-pay-overall"))).toContain("₹700.00");
     click(must("fe-edit-save"));
     expect(calls("POST", PAYROLL)).toEqual([]);
     click(must("fe-e-pay-cycle-weekly"));
@@ -523,6 +527,7 @@ describe("edit and profile", () => {
       category: "production",
       payCycle: "weekly",
       salaryPerShift: 700,
+      productionSplit: { shiftSalary: "600.00", others: "100.00" },
     });
     expect(calls("PATCH", "/api/employees/1")).toEqual([]);
     await waitFor(() => !q("fe-edit-form"), "closed");
@@ -531,7 +536,7 @@ describe("edit and profile", () => {
     // the toast's lines: the new payroll, and the staff department that could not stay
     expect(JSON.stringify(saved.description)).toContain("MURUGAN K now on Production Payroll (Weekly)");
     expect(JSON.stringify(saved.description)).toContain("department TRANSPORT");
-    await waitFor(() => text(q("fe-payroll-F001")).includes("₹700 a shift · Weekly"), "the new payroll");
+    await waitFor(() => text(q("fe-payroll-F001")).includes("₹700 a shift (600 + 100) · Weekly"), "the new payroll");
   });
 
   it("asks for the frequency of a production employee who has none before saving", async () => {

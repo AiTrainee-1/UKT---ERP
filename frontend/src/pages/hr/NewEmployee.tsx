@@ -27,7 +27,7 @@ import { categoryForEmploymentType, departmentOptions, designationOptions } from
 import { OrgNativeOptions } from "@/lib/org-select";
 import { EMPTY_SPLIT, defaultSplit, splitPayload, type SplitKey, type SplitValues } from "@/lib/salary-split";
 import { addSplitIssue, splitErrorMessage, splitSchema } from "@/lib/salary-split-form";
-import { checkProductionSplit, defaultProductionSplit } from "@/lib/production-split";
+import { checkProductionSplit, overallOf, toProductionSplitBody, type ProductionSplitKey } from "@/lib/production-split";
 import ProductionSplitFields from "@/pages/hr/increment/requests/ProductionSplitFields";
 
 const schema = z.object({
@@ -45,7 +45,9 @@ const schema = z.object({
   salaryType: z.enum(["monthly", "weekly"]),
   salaryAmount: z.string().optional(),
   split: splitSchema,
-  salaryPerShift: z.string().optional(),
+  // Production (owner 2026-12-05): Overall Shift Salary = Per-Day Shift Salary + Others (lib/production-split.ts)
+  shiftSalary: z.string().optional(),
+  others: z.string().optional(),
   joinDate: z.string().optional(),
   bankName: z.string().optional(),
   bankAccount: z.string().optional(),
@@ -61,8 +63,10 @@ const schema = z.object({
   emergencyContact: z.string().optional(),
 }).superRefine((data, ctx) => {
   if (data.employmentType === "production") {
-    if (!data.salaryPerShift || Number(data.salaryPerShift) <= 0) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["salaryPerShift"], message: "Salary per shift is required" });
+    const check = checkProductionSplit({ shiftSalary: data.shiftSalary ?? "", others: data.others ?? "" });
+    for (const key of ["shiftSalary", "others"] as const) {
+      const problem = check.fieldErrors[key];
+      if (problem) ctx.addIssue({ code: z.ZodIssueCode.custom, path: [key], message: problem });
     }
   } else if (!data.salaryAmount || Number(data.salaryAmount) <= 0) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["salaryAmount"], message: "Salary amount is required" });
@@ -96,7 +100,8 @@ export default function NewEmployee() {
       employmentType: "staff",
       salaryAmount: "",
       split: EMPTY_SPLIT,
-      salaryPerShift: "",
+      shiftSalary: "",
+      others: "0",
     },
   });
 
@@ -135,32 +140,28 @@ export default function NewEmployee() {
   const fillSplitFromSalary = (amount: string | undefined) => setSplit(defaultSplit(amount) ?? EMPTY_SPLIT);
   const setSplitField = (key: SplitKey, value: string) => form.setValue(`split.${key}`, value, { shouldDirty: true });
 
-  // Pre-fill the configured default per-shift rate when switching to Production
+  // Pre-fill the configured default per-shift rate (as the Per-Day Shift Salary) when switching to Production
   const { data: payrollSettings } = usePayrollSettings();
   useEffect(() => {
     if (
       employmentType === "production" &&
-      !form.getValues("salaryPerShift") &&
+      !form.getValues("shiftSalary") &&
       payrollSettings?.defaultSalaryPerShift
     ) {
-      form.setValue("salaryPerShift", String(payrollSettings.defaultSalaryPerShift));
+      form.setValue("shiftSalary", String(payrollSettings.defaultSalaryPerShift));
     }
   }, [employmentType, payrollSettings, form]);
 
-  // Production (owner 2026-12-04): the rate per shift may be split into Basic and other components that add up to it
-  // exactly. Optional and descriptive (pay is still shifts × rate); without it the whole rate is Basic. The salary set
-  // here is the fixed one: later it changes only through Promotion & Increment.
-  const salaryPerShift = form.watch("salaryPerShift");
-  const [rateSplit, setRateSplit] = useState<SplitValues | null>(null);
+  // Production (owner 2026-12-05): the salary is two parts, Per-Day Shift Salary + Others, which make the Overall Shift
+  // Salary one shift pays (pay = earned shifts × it; PF/ESI on the Per-Day Shift Salary). The salary set here is the
+  // fixed one: later it changes only through Promotion & Increment.
+  const productionValues = { shiftSalary: form.watch("shiftSalary") ?? "", others: form.watch("others") ?? "" };
+  const setProductionField = (key: ProductionSplitKey, value: string) =>
+    form.setValue(key, value, { shouldDirty: true, shouldValidate: form.formState.isSubmitted });
 
   const onSubmit = (data: FormData) => {
-    if (data.employmentType === "production" && rateSplit) {
-      const check = checkProductionSplit(data.salaryPerShift, rateSplit);
-      if (!check.ok) {
-        toast({ title: "Fix the split of the rate", description: check.message ?? undefined, variant: "destructive" });
-        return;
-      }
-    }
+    const production = data.employmentType === "production";
+    const productionParts = { shiftSalary: data.shiftSalary ?? "", others: data.others ?? "" };
     mutation.mutate(
       {
         data: {
@@ -178,8 +179,8 @@ export default function NewEmployee() {
           salaryType: data.salaryType,
           salaryAmount: data.employmentType === "production" ? undefined : Number(data.salaryAmount),
           salaryBreakup: data.employmentType === "production" ? undefined : splitPayload(data.split),
-          salaryPerShift: data.employmentType === "production" ? Number(data.salaryPerShift) : undefined,
-          productionSplit: data.employmentType === "production" && rateSplit ? splitPayload(rateSplit) : undefined,
+          salaryPerShift: production ? Number(overallOf(productionParts)) : undefined,
+          productionSplit: production ? toProductionSplitBody(productionParts) : undefined,
           joinDate: data.joinDate || undefined,
           bankName: data.bankName || undefined,
           bankAccount: data.bankAccount || undefined,
@@ -226,6 +227,12 @@ export default function NewEmployee() {
         <Form {...form}>
           <form
             onSubmit={form.handleSubmit(onSubmit, (errors) => {
+              if (errors.shiftSalary || errors.others) {
+                const check = checkProductionSplit({ shiftSalary: form.getValues("shiftSalary") ?? "", others: form.getValues("others") ?? "" });
+                toast({ title: "Fix the shift salary", description: check.message ?? undefined, variant: "destructive" });
+                document.querySelector('[data-testid="new-rate-split"]')?.scrollIntoView({ behavior: "smooth", block: "center" });
+                return;
+              }
               const problem = splitErrorMessage(errors);
               if (!problem) return;
               toast({ title: "Fix the salary split", description: problem, variant: "destructive" });
@@ -378,34 +385,15 @@ export default function NewEmployee() {
               </CardHeader>
               <CardContent className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 {employmentType === "production" ? (
-                  <FormField control={form.control} name="salaryPerShift" render={({ field }) => (
-                    <FormItem className="sm:col-span-2">
-                      <FormLabel>Salary Per Shift (₹) *</FormLabel>
-                      <FormControl><Input type="number" step="0.01" placeholder="e.g. 300" {...field} /></FormControl>
-                      <p className="text-xs text-muted-foreground mt-1">
-                        Production pay = Total Shifts Worked × Salary Per Shift. No monthly amount needed.
-                      </p>
-                      <FormMessage />
-                      <label className="mt-2 flex items-center gap-2 text-sm">
-                        <input
-                          type="checkbox"
-                          checked={rateSplit !== null}
-                          onChange={(e) => setRateSplit(e.target.checked ? (defaultProductionSplit(salaryPerShift) ?? EMPTY_SPLIT) : null)}
-                          data-testid="new-rate-split-toggle"
-                        />
-                        Split the rate into Basic and other components (optional)
-                      </label>
-                      {rateSplit && (
-                        <ProductionSplitFields
-                          rate={salaryPerShift ?? ""}
-                          values={rateSplit}
-                          onChange={(key, value) => setRateSplit((v) => ({ ...(v ?? EMPTY_SPLIT), [key]: value }))}
-                          onReset={() => setRateSplit(defaultProductionSplit(salaryPerShift) ?? EMPTY_SPLIT)}
-                          testId="new-rate-split"
-                        />
-                      )}
-                    </FormItem>
-                  )} />
+                  <ProductionSplitFields
+                    values={productionValues}
+                    onChange={setProductionField}
+                    showErrors={form.formState.isSubmitted}
+                    labelClassName="text-sm"
+                    idPrefix="new-psplit"
+                    testId="new-rate-split"
+                    className="sm:col-span-2"
+                  />
                 ) : (
                   <>
                     <FormField control={form.control} name="salaryType" render={({ field }) => (

@@ -34,6 +34,7 @@ from .models import Employee, HRUser, Payroll
 from .production_coverage import spans_for_employees
 from .production_cycles import CYCLE_LABELS, CYCLES, normalize_cycle
 from .production_period_workflow import move_json
+from .salary_revision import production_split
 from .production_transfers import (
     REASON_MAX,
     clean_reason,
@@ -141,6 +142,8 @@ def production_employees(request: Request) -> Response:
                 "branchName": emp.branch.name if emp.branch_id else None,
                 "joinDate": emp.join_date,
                 "salaryPerShift": float(emp.salary_per_shift) if emp.salary_per_shift is not None else None,
+                # the Overall Shift Salary's two parts (salary_revision/production_split.api_json), null without a rate
+                "productionSplit": production_split.api_json(emp),
                 "payCycle": emp.production_pay_cycle,
                 "lastPayroll": {
                     "periodStart": last["period_start"].isoformat(),

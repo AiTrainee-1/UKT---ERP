@@ -12,10 +12,13 @@ two can never disagree. Production pay itself (salary per shift x shifts) is unt
 Columns (owner 2026-12-05: "match our printed Wages Statement", the company's own weekly sheet "HO - 26.11.2026 TO
 02.12.2026"): S.NO, EmpName, Designation, EmpId | Wages / Shift | one column per day of the period with the shifts it earned
 ("26" over "Thu"; a BiWeekly / Monthly window, or any period longer than 16 days, gets one column per WEEK instead) |
-T.Shift | Allowance: Tiffin Expenses, Incentive Amount | Gross Wages | Deductions: ESI, PF, Advance, Others | Total Deduct
-| Net Salary | Remarks | Sign (empty: the worker signs there) | Unit (Excel only). Tiffin Expenses = the Tiffin Allowance
-(production_tiffin.py); Incentive Amount = HR's Excess - Detection; Gross Wages = shifts x rate + Tiffin + Incentive (the
-statement's E salary); Advance = the advance and term-loan repayments recovered from this period's pay; Others = the late
+T.Shift | Wages: Shift Salary, Others | Allowance: Tiffin Expenses, Incentive Amount | Gross Wages | Deductions: ESI, PF,
+Advance, Others | Total Deduct | Net Salary | Remarks | Sign (empty: the worker signs there) | Unit (Excel only). Wages /
+Shift = the Overall Shift Salary; the Wages group (owner 2026-12-05, the salary structure) = what its Per-Day Shift Salary
+and Others parts earned (T.Shift x each part, adding up to T.Shift x Wages / Shift; a payroll generated before the
+structure, or a worker with no split recorded, earned it all as Shift Salary). Tiffin Expenses = the Tiffin Allowance
+(production_tiffin.py); Incentive Amount = HR's Excess - Detection; Gross Wages = Shift Salary + Others + Tiffin +
+Incentive (the statement's E salary); Advance = the advance and term-loan repayments recovered from this period's pay; Others = the late
 deduction, any deduction HR added and TDS. A day the payslip does not pay (after a change of pay cycle) is blank. The
 files print the title "Wages Statement From dd-mm-yyyy To dd-mm-yyyy", the company's name on each unit's band and the
 group headings Allowance / Deductions over their columns. The same format
@@ -83,7 +86,10 @@ CATEGORY = "hr"
 MODULES = ("production_payroll.exports",)
 
 # The columns that always add up (sub totals, unit totals, TOTAL); each day (or week) column adds up too. The rate does not.
-SUM_KEYS = ("shifts", "tiffin", "incentive", "eSalary", "esi", "pf", "advance", "others", "totalDeduction", "net")
+SUM_KEYS = (
+    "shifts", "shiftSalary", "othersWages", "tiffin", "incentive", "eSalary", "esi", "pf", "advance", "others",
+    "totalDeduction", "net",
+)  # fmt: skip
 # The longest period printed one column per day; a longer one (a BiWeekly / Monthly window) gets one column per week.
 MAX_DAY_COLUMNS = 16
 WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
@@ -129,6 +135,9 @@ def file_columns(heads) -> tuple[ColumnSpec, ...]:
         _money_col("rate", "Wages / Shift", 1.1),
         *(ColumnSpec(key, label, NUMBER, 0.8, total="sum", align="right") for key, label, _a, _b in heads),
         ColumnSpec("shifts", "T.Shift", NUMBER, 1, total="sum"),
+        # the Wages group (2026-12-05): what the Per-Day Shift Salary and Others parts of the rate earned
+        _money_col("shiftSalary", "Shift Salary", 1.2),
+        _money_col("othersWages", "Others", 1.1),
         _money_col("tiffin", "Tiffin Expenses", 1.2),
         _money_col("incentive", "Incentive Amount", 1.2),
         _money_col("eSalary", "Gross Wages"),
@@ -171,7 +180,11 @@ FINAL_FIGURES = (
     ("Total Deduct", "totalDeduction"),
     ("Net Pay", "net"),
 )
-HEADER_GROUPS = (("Allowance", ("tiffin", "incentive")), ("Deductions", ("esi", "pf", "advance", "others")))
+HEADER_GROUPS = (
+    ("Wages", ("shiftSalary", "othersWages")),
+    ("Allowance", ("tiffin", "incentive")),
+    ("Deductions", ("esi", "pf", "advance", "others")),
+)
 
 
 def wages_title(start: date | None, end: date | None) -> str:
@@ -228,8 +241,8 @@ def report_values(v: dict) -> dict:
     rounded ESI (PF + ESI + TDS + Advance + Others as printed), as on the staff statement."""
     esi = round_up(v.get("esi"))
     keep = (
-        "code", "name", "designation", "rate", "days", "worked", "absent", "shifts", "eSalary", "pf", "tds", "advance",
-        "others", "remarks",
+        "code", "name", "designation", "rate", "shiftSalaryRate", "othersRate", "days", "worked", "absent", "shifts",
+        "shiftSalaryAmount", "othersAmount", "eSalary", "pf", "tds", "advance", "others", "remarks",
     )  # fmt: skip
     return {
         **{k: v.get(k) for k in keep},
@@ -241,8 +254,8 @@ def report_values(v: dict) -> dict:
 
 def wages_values(v: dict, shift_cells: dict) -> dict:
     """One worker's line of the printed Wages Statement from their Production Salary Statement row `v` and their shifts per
-    day (or week) column: Tiffin Expenses, Incentive Amount (HR's Excess - Detection) and Gross Wages (= E salary) as the
-    row has them, ESI and Net Salary rounded UP to the next rupee, Total Deduct adding up the rounded ESI, and Others
+    day (or week) column: Shift Salary and Others (what the Per-Day Shift Salary and Others parts of the rate earned),
+    Tiffin Expenses, Incentive Amount (HR's Excess - Detection) and Gross Wages (= E salary) as the row has them, ESI and Net Salary rounded UP to the next rupee, Total Deduct adding up the rounded ESI, and Others
     holding TDS too (the PF, ESI & TDS details list TDS on its own)."""
     esi = round_up(v.get("esi"))
     return {
@@ -252,6 +265,8 @@ def wages_values(v: dict, shift_cells: dict) -> dict:
         "rate": v.get("rate"),
         **shift_cells,
         "shifts": v.get("shifts"),
+        "shiftSalary": v.get("shiftSalaryAmount", v.get("wages")),
+        "othersWages": v.get("othersAmount") or 0.0,
         "tiffin": v.get("tiffin") or 0.0,
         "incentive": v.get("bonus") or 0.0,
         "eSalary": v.get("eSalary"),
@@ -417,7 +432,7 @@ def _window_run(ctx, cycle: str, window: tuple[date, date]) -> ReportResult:
         + (f" ({', '.join(period_label(a, b) for a, b in weeks)})" if weeks else "")
         + "; Remarks says how many weeks.",
         "Sub totals, the unit totals and the total line add up the shift columns (each week and T.Shift) and the money "
-        "columns (Tiffin Expenses to Net Salary); the rate is not added up.",
+        "columns (Shift Salary to Net Salary); the rate is not added up.",
         "Only ACTIVE workers in the window's payroll are listed (held workers and workers waiting in New Joiners are "
         "not); nothing is calculated or saved here.",
         *column_notes(),
@@ -531,9 +546,7 @@ def _run(ctx) -> ReportResult:
     columns = file_columns(heads)
     sum_keys = sum_keys_of(heads)
     slips = slips_for(payrolls) if payrolls else {}
-    values = {
-        p.id: wages_values(statement[p.id], day_shifts(p, slips.get(slip_key(p)), heads)) for p in payrolls
-    }
+    values = {p.id: wages_values(statement[p.id], day_shifts(p, slips.get(slip_key(p)), heads)) for p in payrolls}
     blocks = unit_blocks(payrolls, values, sum_keys, group_columns_of(columns))
     ordered = [
         {**r["values"], "_payrollId": r["payrollId"]}
@@ -556,7 +569,7 @@ def _run(ctx) -> ReportResult:
             "department heading, in employee-code order, with the serial number running on across the unit's "
             "departments. The pay and deductions are the same figures as Production Payroll > Salary.",
             "Sub totals, the unit totals and the total line add up the shift columns (each day and T.Shift) and the "
-            "money columns (Tiffin Expenses to Net Salary); the rate is not added up.",
+            "money columns (Shift Salary to Net Salary); the rate is not added up.",
             "Only ACTIVE employees whose payroll has been generated for the period are listed (the saved payroll is "
             "read; nothing is calculated or saved here). Staff are on Salary Statement.",
             *column_notes(),
@@ -595,14 +608,18 @@ def _run(ctx) -> ReportResult:
 def column_notes() -> list[str]:
     """How each column is worked out."""
     return [
-        "Wages / Shift is the worker's salary per shift. Each day column is the shifts the day earned (a BiWeekly / "
+        "Wages / Shift is the worker's Overall Shift Salary (Per-Day Shift Salary + Others). Each day column is the "
+        "shifts the day earned (a BiWeekly / "
         "Monthly window has one column per week instead); a day the payslip does not pay (after a change of pay cycle) is "
         "blank and Remarks says PART PERIOD or INCL. CATCH-UP. T.Shift is the shifts earned in the period.",
+        "Wages: Shift Salary and Others are what the Per-Day Shift Salary and Others parts of the rate earned (T.Shift x "
+        "each part); together they are T.Shift x Wages / Shift. A payroll generated before 5 Dec 2026, or a worker with "
+        "no split recorded, has the whole rate as Per-Day Shift Salary and 0 Others.",
         "Tiffin Expenses is the Tiffin Allowance (Settings > Production Payroll > Tiffin Allowance): the amount per day "
         "for every day that earned the minimum shifts. Incentive Amount is HR's Excess minus Detection (the Excess tab). "
-        "Gross Wages = T.Shift x Wages / Shift + Tiffin Expenses + Incentive Amount.",
+        "Gross Wages = Shift Salary + Others + Tiffin Expenses + Incentive Amount.",
         "PF and ESI are deducted only from Co Emp workers (Employees > Co Emp), by the rules of Settings > PF & ESI, from "
-        "the first-portion share of the period pay. TDS is deducted only from workers on the TDS list: the TDS percentage "
+        "the Per-Day Shift Salary part of the period pay. TDS is deducted only from workers on the TDS list: the TDS percentage "
         "set for them of the period pay (it is 0 for everybody else).",
         "Advance is the advance and term-loan repayments recovered from this period's pay (a balance still owed is not "
         "part of this period's pay).",

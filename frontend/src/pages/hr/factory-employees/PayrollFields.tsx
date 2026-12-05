@@ -2,10 +2,24 @@ import { CalendarCheck } from "lucide-react";
 import SalarySplitFields from "@/components/SalarySplitFields";
 import { Input } from "@/components/ui/input";
 import type { FactoryPayCycle, FactoryPayrollCategory } from "@/lib/api-client/custom-hooks";
-import { EMPTY_SPLIT, defaultSplit, type SalaryBreakup, type SplitKey } from "@/lib/salary-split";
+import {
+  OTHERS_LABEL,
+  OVERALL_LABEL,
+  PRODUCTION_PAY_HINT,
+  SHIFT_SALARY_LABEL,
+  type ProductionSplitJson,
+} from "@/lib/production-split";
+import { EMPTY_SPLIT, defaultSplit, rupees, toPaise, type SalaryBreakup, type SplitKey } from "@/lib/salary-split";
 import { cn } from "@/lib/utils";
 import LockedSalary from "../increment/LockedSalary";
-import { CATEGORY_LABEL, PAY_CYCLE_LABEL, PAY_CYCLE_LIST, type PayrollField, type PayrollForm } from "./logic";
+import {
+  CATEGORY_LABEL,
+  PAY_CYCLE_LABEL,
+  PAY_CYCLE_LIST,
+  formOverall,
+  type PayrollField,
+  type PayrollForm,
+} from "./logic";
 import { ChoiceCards, Field } from "./parts";
 
 const CYCLE_SUB: Record<FactoryPayCycle, string> = {
@@ -16,8 +30,9 @@ const CYCLE_SUB: Record<FactoryPayCycle, string> = {
 
 /**
  * The payroll of a factory employee: Staff Payroll (always Monthly, a monthly salary with its 50% + 50% split) or
- * Production Payroll (a salary per shift, paid on the frequency chosen here: Weekly, BiWeekly or Monthly, which is
- * required). The same block in the create dialog, the edit sheet and Set payroll.
+ * Production Payroll (a shift salary, Per-Day Shift Salary + Others = the Overall Shift Salary one shift pays, paid on the
+ * frequency chosen here: Weekly, BiWeekly or Monthly, which is required). The same block in the create dialog, the edit
+ * sheet and Set payroll.
  */
 export function PayrollFields({
   form,
@@ -42,9 +57,15 @@ export function PayrollFields({
   autoFocusAmount?: boolean;
   /** Edit: the salary / rate of the chosen category that is already on record (fixed, owner 2026-12-04): shown read-only
    *  with the way to Promotion & Increment instead of the input. Null when it is still empty (it can be entered). */
-  locked?: { employeeId: number; amount: number; split?: Partial<SalaryBreakup> | null } | null;
+  locked?: {
+    employeeId: number;
+    amount: number;
+    split?: Partial<SalaryBreakup> | null;
+    productionSplit?: ProductionSplitJson | null;
+  } | null;
 }) {
   const production = form.category === "production";
+  const overall = formOverall(form);
   const setSalary = (amount: string) => onChange({ salaryAmount: amount, split: defaultSplit(amount) ?? EMPTY_SPLIT });
   const setSplit = (key: SplitKey, value: string) => onChange({ split: { ...form.split, [key]: value } });
 
@@ -115,33 +136,61 @@ export function PayrollFields({
           employeeId={locked.employeeId}
           amount={locked.amount}
           split={production ? null : (locked.split ?? null)}
+          productionSplit={production ? (locked.productionSplit ?? null) : undefined}
           testId={`${testId}-locked`}
         />
       ) : production ? (
-        <Field
-          label="Salary per shift (₹)"
-          htmlFor={`${testId}-rate`}
-          required={!amountOptional}
-          error={problems.salaryPerShift}
-          hint={
-            amountOptional
-              ? "Only for those whose rate is still empty; anyone with a rate keeps it (it changes through Promotion & Increment)."
-              : "Pay = shifts worked × salary per shift."
-          }
-        >
-          <Input
-            id={`${testId}-rate`}
-            type="number"
-            inputMode="decimal"
-            min={0}
-            step="0.01"
-            value={form.salaryPerShift}
-            onChange={(e) => onChange({ salaryPerShift: e.target.value })}
-            autoFocus={autoFocusAmount}
-            className="max-w-xs"
-            data-testid={`${testId}-rate`}
-          />
-        </Field>
+        <div className="space-y-1.5" data-testid={`${testId}-shift-salary`}>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <Field
+              label={`${SHIFT_SALARY_LABEL} (₹)`}
+              htmlFor={`${testId}-rate`}
+              required={!amountOptional}
+              error={problems.shiftSalary}
+            >
+              <Input
+                id={`${testId}-rate`}
+                type="text"
+                inputMode="decimal"
+                autoComplete="off"
+                placeholder="e.g. 350"
+                value={form.shiftSalary}
+                onChange={(e) => onChange({ shiftSalary: e.target.value })}
+                autoFocus={autoFocusAmount}
+                data-testid={`${testId}-rate`}
+              />
+            </Field>
+            <Field label={`${OTHERS_LABEL} (₹)`} htmlFor={`${testId}-others`} error={problems.others}>
+              <Input
+                id={`${testId}-others`}
+                type="text"
+                inputMode="decimal"
+                autoComplete="off"
+                placeholder="0"
+                value={form.others}
+                onChange={(e) => onChange({ others: e.target.value })}
+                data-testid={`${testId}-others`}
+              />
+            </Field>
+            <Field label={`${OVERALL_LABEL} (₹)`}>
+              <p
+                className="flex h-9 items-center justify-between gap-2 rounded-md border border-dashed bg-muted/40 px-3 text-sm"
+                aria-live="polite"
+                data-testid={`${testId}-overall`}
+              >
+                <span className="font-semibold tabular-nums text-gray-900">
+                  {overall ? rupees(toPaise(overall) ?? 0) : "—"}
+                </span>
+                <span className="text-[11px] text-muted-foreground">a shift</span>
+              </p>
+            </Field>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            {amountOptional
+              ? "Only for those whose shift salary is still empty; anyone with one keeps it (it changes through Promotion & Increment)."
+              : PRODUCTION_PAY_HINT}
+          </p>
+        </div>
       ) : (
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <Field

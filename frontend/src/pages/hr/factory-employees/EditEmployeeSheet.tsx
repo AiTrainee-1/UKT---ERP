@@ -135,6 +135,7 @@ function EditFields({
           employeeId: row.id,
           amount: Number(amount),
           split: category === "staff" ? (record.salaryBreakup ?? null) : null,
+          productionSplit: category === "production" ? (record.productionSplit ?? null) : undefined,
         }
       : null;
   };
@@ -338,7 +339,8 @@ function EditFields({
                   ? {
                       payCycle: problems.payCycle,
                       salaryAmount: shown("salaryAmount"),
-                      salaryPerShift: shown("salaryPerShift"),
+                      shiftSalary: shown("shiftSalary"),
+                      others: shown("others"),
                       split: shown("split"),
                     }
                   : {}

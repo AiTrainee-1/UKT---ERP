@@ -585,7 +585,28 @@ export function productionPayslipsOf(
     const excess = round2(own.filter((e) => e.kind === "excess").reduce((s, e) => s + e.amount, 0));
     const detection = round2(own.filter((e) => e.kind === "detection").reduce((s, e) => s + e.amount, 0));
     const slip = (opts.slips ?? []).find((s) => s.employeeCode === p.employeeCode) ?? null;
-    const earnings = [{ label: "Shift wages", amount: payroll.grossSalary }];
+    // the salary structure (2026-12-05): the payslip's own Per-Day Shift Salary + Others and what each paid
+    const rate = p.productionSplit ?? { shiftSalary: p.salaryPerShift ?? 0, others: 0, overall: p.salaryPerShift ?? 0 };
+    const shiftPay = round2(payroll.presentDays * rate.shiftSalary);
+    const rateSplit = {
+      shiftSalary: rate.shiftSalary,
+      others: rate.others,
+      overall: rate.overall,
+      shiftSalaryAmount: shiftPay,
+      othersAmount: round2(payroll.grossSalary - shiftPay),
+    };
+    const earnings = [
+      {
+        label: `Per-Day Shift Salary (${payroll.presentDays} shifts x ${rate.shiftSalary.toFixed(2)})`,
+        amount: shiftPay,
+      },
+    ];
+    if (rateSplit.othersAmount) {
+      earnings.push({
+        label: `Others (${payroll.presentDays} shifts x ${rate.others.toFixed(2)})`,
+        amount: rateSplit.othersAmount,
+      });
+    }
     if (excess) earnings.push({ label: "Excess (added by HR)", amount: excess });
     if (detection) earnings.push({ label: "Detection (taken off by HR)", amount: -detection });
     return [
@@ -606,6 +627,7 @@ export function productionPayslipsOf(
         status: payroll.status,
         paymentStatus: "unpaid",
         salaryPerShift: p.salaryPerShift,
+        rateSplit,
         shifts: payroll.presentDays,
         daysWorked: payroll.presentDays,
         absent: payroll.absentDays,

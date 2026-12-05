@@ -64,6 +64,8 @@ export * from "./payroll-excess";
 export * from "./salary-slip-center";
 // The Missed Payroll page (/hr/missed-payroll, 2026-11-23): employees the regular payroll missed; Generate, Clear, Done, Paid
 export * from "./missed-payroll";
+// Loan & Advance -> Emergency Term Loan (2026-12-05): HR-only loans, 1-12 monthly EMIs, forwarding marks, payments, rules
+export * from "./emergency-loans";
 export * from "./recruitment";
 export * from "./reports";
 export * from "./requests";

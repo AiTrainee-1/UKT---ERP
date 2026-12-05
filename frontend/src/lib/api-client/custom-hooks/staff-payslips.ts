@@ -8,6 +8,7 @@ import { useQuery } from "@tanstack/react-query";
 import { downloadBlob } from "@/lib/exportUtils";
 import { filenameFromDisposition } from "@/lib/report-download";
 import { customFetch, getApiOrigin } from "../custom-fetch";
+import type { RateSplit } from "./payroll";
 import { scopeQuery, type PayrollKind, type PayrollScope } from "./payroll-insights";
 import type { CyclePeriod, PayCycle } from "./production-cycles";
 
@@ -49,6 +50,9 @@ export type PayslipRowBase = {
   esi: number;
   tds: number;
   advance: number;
+  /** (2026-12-05, staff) The Emergency Term Loan EMI(s): a deduction of its own, never inside `advance` or `others` (0
+   *  when none; absent on production rows and from an older server). The `deductions` lines list it too. */
+  emergencyLoan?: number;
   others: number;
   totalDeduction: number;
   net: number;
@@ -74,6 +78,9 @@ export type StaffPayslipDays = {
 export type ProductionPayslipShifts = {
   /** The rate per shift on the profile (null when it is not set). */
   salaryPerShift: number | null;
+  /** (2026-12-05) The payslip's own Per-Day Shift Salary + Others and what each paid (null: no breakdown; absent: an
+   *  older server). */
+  rateSplit?: RateSplit | null;
   shifts: number;
   daysWorked: number;
   absent: number;

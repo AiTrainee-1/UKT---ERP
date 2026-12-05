@@ -125,7 +125,7 @@ const BLOCKS: PfEsiSettingMeta[] = [
     section: S.production,
     title: "Who pays production PF and ESI, and on what",
     purpose:
-      "Only production workers switched ON in Employees, Co Emp can pay PF or ESI. A rule's percentage is taken from the first 50% of the pay earned in the period; the rule's range is tested on the worker's monthly amount, estimated from the pay period (Weekly x 4, BiWeekly x 2, Monthly x 1). Try a pay to see which rule fits and what it comes to.",
+      "Only production workers switched ON in Employees, Co Emp can pay PF or ESI. A rule's percentage is taken from the Per-Day Shift Salary part of the pay earned in the period (Overall Shift Salary = Per-Day Shift Salary + Others; Others never counts); the rule's range is tested on the worker's monthly amount, estimated from the pay period (Weekly x 4, BiWeekly x 2, Monthly x 1). Try a pay to see which rule fits and what it comes to.",
     keywords: [
       "co emp",
       "who pays",
@@ -150,7 +150,7 @@ const BLOCKS: PfEsiSettingMeta[] = [
     section: S.production,
     title: "Production PF rules",
     purpose:
-      "The Provident Fund rules for production workers: each one is a salary range, what the range is measured on and a percentage. A worker whose amount falls in a rule's range pays that percentage of the first half of the period's pay; one who fits no rule pays no PF. Ranges in one list must not overlap, and the first rule that fits wins.",
+      "The Provident Fund rules for production workers: each one is a salary range, what the range is measured on and a percentage. A worker whose amount falls in a rule's range pays that percentage of the Per-Day Shift Salary part of the period's pay; one who fits no rule pays no PF. Ranges in one list must not overlap, and the first rule that fits wins.",
     keywords: [
       "pf",
       "provident fund",

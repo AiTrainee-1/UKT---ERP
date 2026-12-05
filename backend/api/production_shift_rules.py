@@ -623,18 +623,49 @@ def evaluate_day(ruleset: RuleSet, d: date_type, punches: Sequence, employee_id:
     }
 
 
+def unpaired_index(ruleset: RuleSet, group: ShiftGroup, cm: Sequence[int]) -> int | None:
+    """Where in `cm` (the day's whole-minute punches, oldest first) the one punch an odd day cannot pair sits; None for
+    an even count. A lone punch is itself the unpaired one.
+
+    The first punch (the arrival) and the last punch (the exit) are always kept (owner 2026-12-05, payroll 31307): the
+    shift value comes from the last punch, so a forgotten break punch must never cost the hours after it. Before this
+    the LAST punch was dropped, and Fri 08:30 12:45 13:25 17:56 22:33 was paid 08:30-17:56 (1 shift) for a worker who
+    punched out at 22:33. Of the punches in between, the one left out is the one whose removal leaves the least working
+    time (outside the break windows) unpaid between the pairs, i.e. the break punch whose partner is missing (17:56, a
+    tea-break out with no return: the day becomes 08:30-12:45 + 13:25-22:33 = 2 shifts). On a tie the later one."""
+    n = len(cm)
+    if n % 2 == 0:
+        return None
+    if n == 1:
+        return 0
+    breaks = ruleset.breaks
+    best, best_gap = None, None
+    for k in range(1, n - 1):
+        rest = [*cm[:k], *cm[k + 1 :]]
+        gap = 0
+        for i in range(1, len(rest) // 2):
+            out_t, in_t = rest[2 * i - 1], rest[2 * i]
+            gap += paid_seconds(group.start_s, in_t, breaks) - paid_seconds(group.start_s, out_t, breaks)
+        if best_gap is None or gap <= best_gap:
+            best, best_gap = k, gap
+    return best
+
+
 def _count_pairs(
     ruleset: RuleSet, group: ShiftGroup, cm: Sequence[int]
 ) -> tuple[list[tuple[int, int, int, int]], list[Fraction], Fraction]:
     """The day's punches (whole-minute seconds, oldest first) taken two by two: each pair as (in, out, counted in,
     counted out), the shift value each pair adds (the ladder value at the counted out minus at the counted in) and their
-    sum. An on-time first in counts as the start; an out within grace of a rule point counts as that point. A last
-    unpaired punch is not counted. The one place evaluate_day and explain_day count pairs, so they never differ."""
+    sum. An on-time first in counts as the start; an out within grace of a rule point counts as that point. On an odd
+    day the punch unpaired_index picks is not counted (never the first or the last). The one place evaluate_day and
+    explain_day count pairs, so they never differ."""
     grace_s = ruleset.grace_minutes * 60
     breaks = ruleset.breaks
     total = Fraction(0)
     pairs: list[tuple[int, int, int, int]] = []
     values: list[Fraction] = []
+    skip = unpaired_index(ruleset, group, cm)
+    cm = [t for i, t in enumerate(cm) if i != skip]
     for i in range(len(cm) // 2):
         t_in, t_out = cm[2 * i], cm[2 * i + 1]
         counted_in = t_in
@@ -692,12 +723,15 @@ def explain_day(ruleset: RuleSet, d: date_type, punches: Sequence, employee_id: 
         "minimumCredit": _shifts_text(ruleset.min_credit),
         "roundingStep": _shifts_text(ruleset.rounding_step),
         "maxShifts": _shifts_text(top),
-        "unpaired": hhmm(cm[-1]) if len(cm) % 2 else None,
+        "unpaired": hhmm(cm[skip]) if (skip := unpaired_index(ruleset, group, cm)) is not None else None,
         "shifts": _shifts_text(result["shifts_earned"]),
         "isLate": bool(result.get("is_late")),
         "earlyLeave": bool(result.get("early_leave")),
         "note": result["rule_note"],
     }
+
+
+_KEPT = " (the first and the last punch are always counted)"
 
 
 def _note(group, ruleset, cm, pairs, shifts, is_late, minimum_applied, total=None) -> str:
@@ -738,12 +772,12 @@ def _note(group, ruleset, cm, pairs, shifts, is_late, minimum_applied, total=Non
         if is_late:
             body += f"; arrived {hhmm(t_in)}, after the {hhmm(group.start_s + grace_s)} cut-off, so the late part is not paid"
         if len(cm) > 2:
-            body += f"; the last punch {hhmm(cm[-1])} has no pair and is ignored"
+            body += f"; the punch {hhmm(cm[unpaired_index(ruleset, group, cm)])} has no pair and is ignored{_KEPT}"
     else:
         spans = " and ".join(f"{hhmm(a)}-{hhmm(b)}" for a, b, _ci, _co in pairs)
         body = f"worked {spans}, {exact_total} shifts in total (breaks are not paid, gaps between punches are not paid)"
         if len(cm) % 2:
-            body += f"; the last punch {hhmm(cm[-1])} has no pair and is ignored"
+            body += f"; the punch {hhmm(cm[unpaired_index(ruleset, group, cm)])} has no pair and is ignored{_KEPT}"
         if is_late:
             body += f"; arrived {hhmm(pairs[0][0])}, after the {hhmm(group.start_s + grace_s)} cut-off"
     if minimum_applied:

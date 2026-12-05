@@ -215,6 +215,7 @@ ITEM_CODES = {
     "bonus": ("earning", "Pending bonus"),
     "advance_recovery": ("deduction", "Outstanding salary advance"),
     "loan_recovery": ("deduction", "Outstanding term loan"),
+    "emergency_loan_recovery": ("deduction", "Outstanding emergency term loan"),  # 2026-12-05
     "pf": ("deduction", "Provident Fund (PF)"),
     "esi": ("deduction", "ESI"),
     "professional_tax": ("deduction", "Professional tax"),

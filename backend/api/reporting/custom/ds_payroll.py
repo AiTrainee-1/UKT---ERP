@@ -103,6 +103,11 @@ MONEY_FIELDS = (
     _money("pay.esi", "ESI (as printed)", "Rounded up to the next whole rupee, as printed on the statement"),
     _money("pay.tds", "TDS"),
     _money("pay.advance", "Advance recovered"),
+    _money(
+        "pay.emergency_loan",
+        "Emergency Term Loan",
+        "Staff: the month's Emergency Term Loan EMI(s), a deduction of its own (blank for production)",
+    ),
     _money("pay.other_deductions", "Other deductions", "Late / permission deductions and any other deduction"),
     _money("pay.deductions", "Total deductions"),
     _money(
@@ -231,6 +236,7 @@ def payroll_lines(ctx, year: int, month: int, *, employee_ids=None, ceiling: int
                 "pay.esi": rv["esi"],
                 "pay.tds": rv["tds"],
                 "pay.advance": rv["advance"],
+                "pay.emergency_loan": rv.get("emergencyLoan") or 0.0,
                 "pay.other_deductions": rv["others"],
                 "pay.deductions": rv["totalDeduction"],
                 "pay.net": rv["net"],
@@ -290,7 +296,7 @@ def _common(p: Payroll, cells: dict) -> dict:
 ADDITIVE = (
     "pay.present", "pay.cl", "pay.hd", "pay.paid_days", "pay.lop_days", "pay.worked", "pay.absent", "pay.ot_hours",
     "pay.gross", "pay.ot_amount", "pay.bonus", "pay.earned", "pay.pf", "pay.esi", "pay.tds", "pay.advance",
-    "pay.other_deductions", "pay.deductions", "pay.net", "pay.net_saved",
+    "pay.emergency_loan", "pay.other_deductions", "pay.deductions", "pay.net", "pay.net_saved",
 )  # fmt: skip
 
 

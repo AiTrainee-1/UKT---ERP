@@ -77,7 +77,7 @@ import {
   type StatusFilter,
 } from "./logic";
 import { EmptyState, StatCard } from "./parts";
-import type { LoanAdvancePage } from "./routes";
+import type { AdvancePage } from "./routes";
 import { salaryAdvanceSummary, termLoanSummary, useLoanAdvanceRules } from "./rules";
 import { formatMoney } from "./shared";
 
@@ -94,7 +94,7 @@ const FIRST_DIRECTION: Record<SortKey, Sort["dir"]> = {
 
 /** The line under a page's title, with the rules of Settings (owner 2026-11-27: nothing hard-coded); without numbers
  *  when this login cannot read them. */
-function description(page: LoanAdvancePage, rules: ReturnType<typeof useLoanAdvanceRules>): string {
+function description(page: AdvancePage, rules: ReturnType<typeof useLoanAdvanceRules>): string {
   const sa = salaryAdvanceSummary(rules?.sa);
   const tl = termLoanSummary(rules?.tl);
   const raise = "HR may raise a request for an employee under the same rules.";
@@ -111,7 +111,7 @@ function description(page: LoanAdvancePage, rules: ReturnType<typeof useLoanAdva
  * and Term Loan their own. Each opens on the current month, the requests raised in it (owner 2026-11-26), and each
  * request shows its leave check.
  */
-export default function NormalSettlement({ page }: { page: LoanAdvancePage }) {
+export default function NormalSettlement({ page }: { page: AdvancePage }) {
   const { toast } = useToast();
   // approving an advance is a right of its own (HR Manager / HR Assistant categories); unchanged for everyone else
   // Salary Advances and Term Loans are separate switches: each row's Approve / Reject asks about its own type.

@@ -1,7 +1,9 @@
 // The Salary Slip page's rules, as pure functions (tested in logic.test.ts): the month in the address, the category tabs
 // and their counts, the filters, the selection, the Generate batches, what a download needs first, file names and the
 // day-by-day calendar. Nothing here touches React or the network.
+import { partsText, profileSplit, rateSplitOr } from "@/components/payroll/kit/rate-split";
 import { ApiError } from "@/lib/api-client/custom-fetch";
+import type { RateSplit } from "@/lib/api-client/custom-hooks/payroll";
 import {
   SlipDownloadError,
   type BankCheck,
@@ -13,6 +15,7 @@ import {
   type SlipCenterUnit,
   type SlipFileRequest,
   type SlipOptions,
+  type SlipResult,
 } from "@/lib/api-client/custom-hooks/salary-slip-center";
 
 export const SALARY_SLIP_PATH = "/hr/salary-slip";
@@ -471,7 +474,11 @@ export function missingFromError(e: unknown): number[] | null {
 export const OPTION_INFO: { key: keyof SlipOptions; label: string; hint: string }[] = [
   { key: "statutory", label: "PF / ESI / TDS", hint: "From each employee's Co Emp and TDS setting" },
   { key: "lateDeductions", label: "Late & permission deductions", hint: "From the month's attendance" },
-  { key: "advances", label: "Advance instalments", hint: "This month's advance / loan instalments (read only)" },
+  {
+    key: "advances",
+    label: "Advance instalments",
+    hint: "This month's advance / loan instalments and Emergency Term Loan EMIs (read only)",
+  },
 ];
 
 export const sameOptions = (a: SlipOptions, b: SlipOptions): boolean =>
@@ -519,10 +526,27 @@ export function calendarTitle(d: SlipCalendarDay, statusLabel: string): string {
 
 // ── A row's cells ─────────────────────────────────────────────────────────────
 
-/** The salary as the row shows it: per month for staff, per shift for production; null when not set. */
-export function salaryOf(e: SlipCenterEmployee): { amount: number; per: "month" | "shift" } | null {
-  if (e.category === "production") return e.salaryPerShift ? { amount: e.salaryPerShift, per: "shift" } : null;
+/** The salary as the row shows it: per month for staff, per shift for production; null when not set. A production
+ *  worker whose Overall Shift Salary has an Others part also gets `parts`: "350 + 100" (Per-Day Shift Salary + Others). */
+export function salaryOf(e: SlipCenterEmployee): { amount: number; per: "month" | "shift"; parts?: string } | null {
+  if (e.category === "production") {
+    if (!e.salaryPerShift) return null;
+    const rate = profileSplit(e.productionSplit, e.salaryPerShift);
+    const parts = (rate.others ?? 0) !== 0 ? partsText(rate.shiftSalary, rate.others) : null;
+    return parts
+      ? { amount: rate.overall ?? e.salaryPerShift, per: "shift", parts }
+      : { amount: e.salaryPerShift, per: "shift" };
+  }
   return e.monthlySalary ? { amount: e.monthlySalary, per: "month" } : null;
+}
+
+/** A production slip's Per-Day Shift Salary + Others and what each paid; a slip saved before the salary structure
+ *  (2026-12-05) has none: the whole rate and gross are Per-Day Shift Salary. Null for staff. */
+export function slipRateSplit(
+  result: Pick<SlipResult, "kind" | "rate" | "rateSplit" | "grossTotal">,
+): RateSplit | null {
+  if (result.kind !== "production") return null;
+  return rateSplitOr(result.rateSplit, result.rate.salaryPerShift, result.grossTotal);
 }
 
 /** The month's figures across the list: employees, slips generated and their net, holds, new joiners, issues. */

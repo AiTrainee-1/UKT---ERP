@@ -7,6 +7,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { usePayrollBreakdown, type PayrollRunItem } from "@/lib/api-client";
 import { halfDayWorked, latePoolView } from "@/lib/late-detection";
 import { hasTds, statutoryRateLabel, tdsLabel } from "@/components/payroll/kit/statutory";
+import { plainAmount, rateSplitOfBreakdown, rateWithParts, rupees } from "@/components/payroll/kit/rate-split";
 import { CompensationChip, compensationMark } from "@/components/attendance-compensation";
 import {
   IndianRupee,
@@ -93,6 +94,15 @@ function PoolRow({
       </span>
     </div>
   );
+}
+
+/** "EL/2026/0001: EMI 2 of 6" for each Emergency Term Loan EMI a staff payroll deducted (2026-12-05); "" when none. */
+function emergencyEmiText(
+  details: { loanNumber?: string | null; instalment?: number | null; of?: number | null }[] | null | undefined,
+): string {
+  return (details ?? [])
+    .map((x) => `${x.loanNumber || "Loan"}: EMI ${x.instalment ?? "-"} of ${x.of ?? "-"}`)
+    .join("; ");
 }
 
 export function BreakdownDrawer({ payrollId, onClose }: { payrollId: number; onClose: () => void }) {
@@ -447,6 +457,22 @@ export function BreakdownDrawer({ payrollId, onClose }: { payrollId: number; onC
                         </span>
                       </div>
                     )}
+                    {/* (2026-12-05) the Emergency Term Loan EMI(s): a line of their own, never in the advance */}
+                    {(bd.deductions.emergencyTermLoan ?? 0) > 0 && (
+                      <div className="flex justify-between px-3 py-2" data-testid="breakdown-emergency-loan">
+                        <span className="text-gray-600">
+                          Emergency Term Loan
+                          {emergencyEmiText(bd.deductions.emergencyLoanDetails) && (
+                            <span className="ml-1.5 text-xs text-gray-500">
+                              ({emergencyEmiText(bd.deductions.emergencyLoanDetails)})
+                            </span>
+                          )}
+                        </span>
+                        <span className="font-semibold text-red-700">
+                          - ₹{(bd.deductions.emergencyTermLoan ?? 0).toLocaleString("en-IN", { maximumFractionDigits: 2 })}
+                        </span>
+                      </div>
+                    )}
                     {(bd.deductions.lateShiftPenalty ?? 0) > 0 && (
                       <div className="flex justify-between px-3 py-2 bg-orange-50/40">
                         <span className="text-orange-800 font-medium">
@@ -714,10 +740,45 @@ export function BreakdownDrawer({ payrollId, onClose }: { payrollId: number; onC
                       <span className="text-gray-600">Total Shifts Earned</span>
                       <span className="font-semibold">{bd.earnings.totalShifts}</span>
                     </div>
-                    <div className="flex justify-between px-3 py-2">
-                      <span className="text-gray-600">Salary Per Shift</span>
-                      <span className="font-semibold">₹{bd.earnings.salaryPerShift}</span>
-                    </div>
+                    {(() => {
+                      // The salary structure (2026-12-05): Overall Shift Salary = Per-Day Shift Salary + Others; an
+                      // older row (no rateSplit) paid the whole rate as Per-Day Shift Salary and 0 Others.
+                      const split = rateSplitOfBreakdown(bd);
+                      const shifts = plainAmount(bd.earnings.totalShifts ?? bd.summary.totalShifts ?? 0);
+                      return (
+                        <>
+                          <div className="flex justify-between px-3 py-2" data-testid="breakdown-overall-rate">
+                            <span className="text-gray-600">Overall Shift Salary</span>
+                            <span className="font-semibold">
+                              {rateWithParts(
+                                split?.overall ?? bd.earnings.salaryPerShift,
+                                split?.shiftSalary,
+                                split?.others,
+                                " / shift",
+                              )}
+                            </span>
+                          </div>
+                          <div className="flex justify-between px-3 py-2" data-testid="breakdown-shift-salary">
+                            <span className="text-gray-600">
+                              Per-Day Shift Salary
+                              <span className="ml-1.5 text-xs text-muted-foreground">
+                                {shifts} × {rupees(split?.shiftSalary)}
+                              </span>
+                            </span>
+                            <span className="font-semibold">{rupees(split?.shiftSalaryAmount ?? 0)}</span>
+                          </div>
+                          <div className="flex justify-between px-3 py-2" data-testid="breakdown-others">
+                            <span className="text-gray-600">
+                              Others
+                              <span className="ml-1.5 text-xs text-muted-foreground">
+                                {shifts} × {rupees(split?.others)}
+                              </span>
+                            </span>
+                            <span className="font-semibold">{rupees(split?.othersAmount ?? 0)}</span>
+                          </div>
+                        </>
+                      );
+                    })()}
                     <div className="flex justify-between px-3 py-2 font-bold bg-green-50/40">
                       <span className="text-green-800">Gross Salary</span>
                       <span className="text-green-800">

@@ -59,7 +59,7 @@ const WEEKLY_LATE_LINK = "/hr/settings?tab=late_detection#weekly-late-allowance"
  * week generated on Weekly, so the WEEKLY late rules judge everyone; the BiWeekly / Monthly pills show their stored values
  * as "not used", read-only (never sent: nothing of theirs can change, so the tab's save leaves them out). Separate from
  * the staff pool: it counts per week (not per month), has no permission pool and is priced in shifts of each worker's
- * own Salary Per Shift. The form state, the Save bar and the confirm are the tab's; this draws the page.
+ * own Overall Shift Salary. The form state, the Save bar and the confirm are the tab's; this draws the page.
  */
 export function ProductionPage({
   form,
@@ -126,7 +126,7 @@ export function ProductionPage({
       <SettingsSection
         icon={AlertTriangle}
         title={LATE_SECTIONS.production}
-        purpose="Whether a late day costs a production worker pay, and what makes a day late, for every production worker. Off by default. This is not the Staff page: it counts per week (not per month) by the Weekly late rules, has no permission pool, and is priced in shifts of each worker's own Salary Per Shift."
+        purpose="Whether a late day costs a production worker pay, and what makes a day late, for every production worker. Off by default. This is not the Staff page: it counts per week (not per month) by the Weekly late rules, has no permission pool, and is priced in shifts of each worker's own Overall Shift Salary."
         usedBy={CYCLES.map((c) => ({
           label: `Production Payroll - ${CYCLE_INFO[c].label}`,
           to: CYCLE_INFO[c].path,
@@ -425,7 +425,7 @@ function CycleLateSection({
     <SettingsSection
       icon={CalendarRange}
       title={CYCLE_LATE_SECTIONS[cycle]}
-      purpose={`What a late day costs a production worker, per ${info.days}-day week, priced in shifts of their own Salary Per Shift, whatever their pay category: BiWeekly and Monthly workers are paid the same weeks, judged by these rules. The on/off switch and what counts as late are above. The week itself is set on Production Payroll.`}
+      purpose={`What a late day costs a production worker, per ${info.days}-day week, priced in shifts of their own Overall Shift Salary, whatever their pay category: BiWeekly and Monthly workers are paid the same weeks, judged by these rules. The on/off switch and what counts as late are above. The week itself is set on Production Payroll.`}
       usedBy={[
         { label: `Production Payroll - ${info.label}`, to: info.path },
         { label: "Production Payroll - BiWeekly", to: CYCLE_INFO.biweekly.path },
@@ -515,7 +515,7 @@ function CycleLateSection({
         affects={[
           {
             ...pageLink,
-            what: "late penalty = the row's shifts x that worker's own Salary Per Shift, added to the period's deductions.",
+            what: "late penalty = the row's shifts x that worker's own Overall Shift Salary, added to the period's deductions.",
           },
           {
             where: "Payslip and breakdown drawer",

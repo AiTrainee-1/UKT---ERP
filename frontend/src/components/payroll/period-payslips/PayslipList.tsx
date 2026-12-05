@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { ACCENT_UI, accentOf } from "@/components/payroll/kit/accent-ui";
 import { inr } from "@/components/payroll/kit/format";
+import { partsText, rateSplitOr } from "@/components/payroll/kit/rate-split";
 import { BusyIcon, PayStatusChip, PaymentChip } from "@/components/payroll/kit/parts";
 import type { PayrollKind, PayslipRow } from "@/lib/api-client/custom-hooks";
 import { Gate } from "@/lib/tab-access";
@@ -31,6 +32,28 @@ const TOTAL_SPAN: Record<PayrollKind, string> = { staff: "md:col-span-3", produc
 /** "+₹2,000" / "−₹500" / "—": an Excess or Detection figure, zero as a dash. */
 function signed(value: number, sign: "+" | "−"): string {
   return value ? `${sign}${inr(Math.abs(value))}` : "—";
+}
+
+/** The payslip's Overall Shift Salary (its own, else the profile's) with "350 + 100" under it when Others is not 0. */
+function RateText({ row }: { row: PayslipRow }) {
+  const split = row.rateSplit ? rateSplitOr(row.rateSplit, row.salaryPerShift, row.earned) : null;
+  const overall = split?.overall ?? row.salaryPerShift ?? null;
+  if (!overall) return <>—</>;
+  const parts = split && (split.others ?? 0) !== 0 ? partsText(split.shiftSalary, split.others) : null;
+  return (
+    <>
+      {inr(overall)}
+      {parts && (
+        <span
+          className="block text-[10px] font-medium text-muted-foreground"
+          title="Per-Day Shift Salary + Others"
+          data-testid="ps-rate-parts"
+        >
+          {parts}
+        </span>
+      )}
+    </>
+  );
 }
 
 function Figure({
@@ -154,7 +177,7 @@ function PayslipRowItem({
         {kind === "production" ? (
           <>
             <Figure label="Rate / shift" className="text-gray-700" testId={`ps-row-${id}-rate`}>
-              {row.salaryPerShift ? inr(row.salaryPerShift) : "—"}
+              <RateText row={row} />
             </Figure>
             <Figure label="Shifts" className="text-gray-700" testId={`ps-row-${id}-shifts`}>
               {countText(row.shifts)}

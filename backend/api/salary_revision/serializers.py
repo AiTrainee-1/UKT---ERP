@@ -70,9 +70,18 @@ def amounts_json(rev: R) -> dict:
         "changeAmount": float(change),
         "changePercent": float(pct) if pct is not None else None,
         "amountUnit": "month" if rev.kind == R.KIND_STAFF else "shift",
-        "previousSplit": rev.previous_split,
-        "newSplit": rev.new_split,
+        "previousSplit": _split_json(rev, rev.previous_split),
+        "newSplit": _split_json(rev, rev.new_split),
     }
+
+
+def _split_json(rev: R, value):
+    """A production split in today's shape ({shiftSalary, others}; an older eight-part record converted); staff as stored."""
+    if rev.kind != R.KIND_PRODUCTION or value is None:
+        return value
+    from . import production_split
+
+    return production_split.to_json(production_split.from_json(value))
 
 
 def latest_link(rev: R) -> L | None:

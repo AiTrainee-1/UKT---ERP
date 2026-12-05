@@ -294,10 +294,13 @@ def calendar_extras(
         before = (day.get("status"), day.get("shifts"))
         if live and rec is not None:
             fresh = _view_of_record(rec)
+            # the production payroll stores the engine's own word for a part day ("half_shift"), which this view reads as
+            # "present": the same day is not a difference (owner 2026-12-05, payroll 31307's false "1 day differ")
+            status = "half_shift" if before[0] == "half_shift" and fresh["status"] == "present" else fresh["status"]
             # a day payroll counted as worked or absent follows the engine now; the payroll's own pay vocabulary is kept
             # (a manual Holiday override is paid leave in a payroll but still a holiday on the calendar)
             day.update(
-                status=fresh["status"],
+                status=status,
                 firstIn=fresh["firstIn"],
                 lastOut=fresh["lastOut"],
                 shifts=fresh["shifts"],

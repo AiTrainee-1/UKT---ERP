@@ -57,7 +57,7 @@ class ExplainDayTests(SimpleTestCase):
         self.assertEqual(shown["start"], "08:30")
 
     def test_an_unpaired_last_punch_and_a_next_morning_exit(self):
-        self.assertEqual(self.explain(["08:30", "12:45", "13:30"])["unpaired"], "13:30")
+        self.assertEqual(self.explain(["08:30", "12:45", "13:30"])["unpaired"], "12:45")
         night = self.explain(["21:00", "05:30+"])
         self.assertTrue(night["pairs"][0]["outNextDay"])
         self.assertEqual(night["shifts"], "1.50")

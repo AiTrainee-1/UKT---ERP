@@ -390,12 +390,21 @@ REPORT_HEADERS = [
 ]
 
 
+# production only (the salary structure, 2026-12-05): what the Per-Day Shift Salary and the Others part paid (= Gross)
+PRODUCTION_SPLIT_HEADERS = ["Shift Salary", "Others (wages)"]
+# staff only (2026-12-05): the Emergency Term Loan EMI(s), a deduction of its own right after Advance
+EMERGENCY_HEADER = "Emergency Term Loan"
+
+
 def report_headers(kind: str) -> list[str]:
-    """The report's columns; staff say Moved from / Confirmed / Finalized (the page's words)."""
+    """The report's columns; staff say Moved from / Confirmed / Finalized (the page's words) and have the Emergency Term
+    Loan after Advance; production has the Shift Salary / Others (wages) split of the Gross after it."""
     if kind != engine.KIND_STAFF:
-        return list(REPORT_HEADERS)
+        at = REPORT_HEADERS.index("Gross") + 1
+        return [*REPORT_HEADERS[:at], *PRODUCTION_SPLIT_HEADERS, *REPORT_HEADERS[at:]]
     words = {"Why missed": "Moved from", "Cleared": "Confirmed", "Done": "Finalized"}
-    return [words.get(h, h) for h in REPORT_HEADERS]
+    at = REPORT_HEADERS.index("Advance") + 1
+    return [words.get(h, h) for h in [*REPORT_HEADERS[:at], EMERGENCY_HEADER, *REPORT_HEADERS[at:]]]
 
 
 def build_report_xlsx(entries: list[MissedPayroll], kind: str, month: int, year: int, batch=None) -> bytes:
@@ -404,6 +413,10 @@ def build_report_xlsx(entries: list[MissedPayroll], kind: str, month: int, year:
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
 
+    from .. import production_pay_split as pay_split
+    from ..payroll_insights import emergency_loan_of
+
+    production = kind == engine.KIND_PRODUCTION
     wb = Workbook()
     ws = wb.active
     ws.title = "Missed Payroll Statement"
@@ -432,6 +445,7 @@ def build_report_xlsx(entries: list[MissedPayroll], kind: str, month: int, year:
         pay_days = engine.ranges_from_json((e.figures or {}).get("payRanges"))
         from .. import production_coverage as coverage
 
+        split = pay_split.split_of(breakdown_of(slip), gross=payroll.gross_salary) if production else None
         ws.append(
             [
                 emp.employee_code,
@@ -446,6 +460,7 @@ def build_report_xlsx(entries: list[MissedPayroll], kind: str, month: int, year:
                 float(payroll.present_days),
                 float(payroll.absent_days),
                 float(payroll.gross_salary),
+                *([split["shiftSalaryAmount"], split["othersAmount"]] if split is not None else []),
                 float(payroll.ot_amount),
                 float(payroll.bonus),
                 float(payroll.tiffin_allowance or 0),  # production_tiffin.py (0 for staff): inside the NET
@@ -453,6 +468,7 @@ def build_report_xlsx(entries: list[MissedPayroll], kind: str, month: int, year:
                 float(slip.esi_deduction),
                 float(payroll.tds_deduction),
                 float(slip.advance_deduction),
+                *([] if production else [float(emergency_loan_of(slip))]),
                 float(slip.other_deductions),
                 float(payroll.deductions),
                 float(payroll.final_salary),
@@ -467,7 +483,7 @@ def build_report_xlsx(entries: list[MissedPayroll], kind: str, month: int, year:
         ws.column_dimensions[ws.cell(row=4, column=i).column_letter].width = (
             26 if h in ("Name", "Why missed", "Moved from") else 14
         )
-    for row in ws.iter_rows(min_row=5, min_col=12, max_col=22):
+    for row in ws.iter_rows(min_row=5, min_col=12, max_col=24 if production else 23):
         for c in row:
             c.number_format = "#,##0.00"
     out = io.BytesIO()

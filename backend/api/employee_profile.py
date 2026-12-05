@@ -35,6 +35,7 @@ from django.db.models import Max
 from django.utils import timezone
 
 from . import salary_split
+from .salary_revision import production_split
 from .serializers import _dt, family_dependent_json
 
 # ───────────────────────────── sections and rights ─────────────────────────────
@@ -619,7 +620,9 @@ def raw_sections(emp, candidate=None) -> tuple[dict, dict]:
             "salaryAmount": _money(emp.salary_amount),
             "salaryBreakup": salary_split.json_of(emp),
             "salaryPerShift": _money(emp.salary_per_shift),
-            "productionSplit": emp.production_split,
+            # Production: the Overall Shift Salary's two parts, Per-Day Shift Salary + Others (owner 2026-12-05,
+            # salary_revision/production_split.py), as in force now; null without a rate
+            "productionSplit": production_split.api_json(emp),
             "productionPayCycle": emp.production_pay_cycle,
             "initialSalary": _money(emp.initial_salary),
             "increments": _increments(emp),
@@ -797,7 +800,7 @@ EDITABLE = {
     "bank": ("bankName", "bankAccount", "bankIfsc"),
     "governmentIds": ("aadhaarNumber", "panNumber", "voterId", "passportNumber", "drivingLicence", "idProof"),
     "statutory": ("pfNumber", "esiNumber", "uanNumber"),
-    "salary": ("salaryType", "salaryAmount", "salaryBreakup", "salaryPerShift"),
+    "salary": ("salaryType", "salaryAmount", "salaryBreakup", "salaryPerShift", "productionSplit"),
 }
 
 
@@ -1087,6 +1090,7 @@ LEGACY_FIELDS = frozenset(
         "salaryAmount",
         "salaryBreakup",
         "salaryPerShift",
+        "productionSplit",
     }
 )
 EXTRA_COLUMNS = {
@@ -1164,10 +1168,13 @@ FIELD_LABELS = {
     "salaryType": "Salary type",
     "salaryAmount": "Monthly salary",
     "salaryBreakup": "Salary split",
-    "salaryPerShift": "Salary per shift",
+    "salaryPerShift": "Overall Shift Salary",
+    "productionSplit": "Shift salary split",
 }
 # extra fields a section's save can change on its own (diffed with the section)
 DERIVED = {"employment": ("unitCode",), "salary": ("salaryBreakup",)}
+# fields a section saves through their own rule (not field by field)
+SPLIT_FIELDS = ("salaryBreakup", "productionSplit")
 
 
 def _section_body(section: str, body) -> dict:
@@ -1195,6 +1202,7 @@ def _display(emp) -> dict:
     from .employee_photo import is_embedded, photo_digest
 
     breakup = salary_split.breakup_of(emp)
+    shift_parts = production_split.effective_split(emp) if emp.employment_type == "production" else None
     photo = emp.photo_url or None
     if photo and is_embedded(photo):
         photo = f"Photo {photo_digest(photo)[:8]}"
@@ -1213,6 +1221,12 @@ def _display(emp) -> dict:
             "unitCode": emp.unit_code or None,
             "salaryAmount": salary_split.rupees(emp.salary_amount) if emp.salary_amount is not None else None,
             "salaryPerShift": salary_split.rupees(emp.salary_per_shift) if emp.salary_per_shift is not None else None,
+            "productionSplit": (
+                f"{production_split.LABELS[production_split.SHIFT]} {salary_split.rupees(shift_parts[production_split.SHIFT])}, "
+                f"Others {salary_split.rupees(shift_parts[production_split.OTHERS_KEY])}"
+                if shift_parts
+                else None
+            ),
             "salaryBreakup": (
                 ", ".join(
                     f"{salary_split.LABELS[c]} {salary_split.rupees(breakup[c])}" for c in salary_split.COMPONENTS
@@ -1337,6 +1351,15 @@ def _save_fields(request, emp, section: str, data: dict) -> list[dict]:
             else:
                 clean[field] = parts
             continue
+        if field == "productionSplit":
+            if raw in (None, ""):
+                continue  # nothing sent: the split stays as it is
+            parts, problem = production_split.parse(raw)
+            if problem:
+                errors[field] = problem
+            else:
+                clean[field] = parts
+            continue
         try:
             clean[field] = _clean_field(field, raw, emp, current)
         except ValueError as exc:
@@ -1348,7 +1371,7 @@ def _save_fields(request, emp, section: str, data: dict) -> list[dict]:
     stored = current
     changed = {}
     for field, value in clean.items():
-        if field == "salaryBreakup":
+        if field in SPLIT_FIELDS:
             continue
         if field == "photoUrl":
             from .employee_photo import is_own_photo_link, photo_link
@@ -1365,6 +1388,12 @@ def _save_fields(request, emp, section: str, data: dict) -> list[dict]:
             changed["salaryBreakup"] = (
                 {salary_split.JSON_KEYS[c]: str(v) for c, v in submitted.items()} if submitted is not None else None
             )
+    if "productionSplit" in clean:
+        # a production worker's Per-Day Shift Salary + Others (the salary lock lets it through only with a first rate, or
+        # unchanged; employee_views checks it adds up to the Overall Shift Salary)
+        submitted = clean["productionSplit"]
+        if "salaryPerShift" in changed or submitted != production_split.effective_split(emp):
+            changed["productionSplit"] = production_split.to_json(submitted)
     if not changed:
         return []
 

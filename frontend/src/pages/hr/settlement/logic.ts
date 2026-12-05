@@ -9,7 +9,7 @@ import { ApiError } from "@/lib/api-client/custom-fetch";
 import { istDay, istDayOf } from "@/lib/date-range";
 import { roundUpRupee } from "@/lib/round-up-rupee";
 import type { Tone } from "@/lib/statusTones";
-import { LOAN_ADVANCE_TITLE, type LoanAdvancePage } from "./routes";
+import { LOAN_ADVANCE_TITLE, type AdvancePage } from "./routes";
 import { earnedRange } from "./rules";
 import { MONTH_FULL, formatDate, formatMoney, inDayRange, localDay, matchesWords, monthLabel } from "./shared";
 
@@ -92,7 +92,7 @@ export const TAB_TYPE: Record<SettlementTab, Advance["advanceType"] | null> = {
 
 /** The list an address shows: /hr/Loan&Advance both kinds, /salary-advance the Salary Advances, /term-loan the Term
  *  Loans. */
-export const tabOfPage = (page: LoanAdvancePage): SettlementTab =>
+export const tabOfPage = (page: AdvancePage): SettlementTab =>
   page === "term" ? "loan" : page === "general" ? "advance" : "overview";
 
 export const tabLabel = (tab: SettlementTab): string => SETTLEMENT_TABS.find((t) => t.value === tab)!.label;

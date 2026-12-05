@@ -27,8 +27,13 @@ describe("amounts an employee is judged on", () => {
     expect(staffAmounts(0)).toEqual({ basic: 0, first_portion: 0, total: 0 });
   });
 
-  it("gives a production worker's monthly estimate the same shares", () => {
-    expect(productionAmounts(3_000_000)).toEqual({ basic: 500_000, first_portion: 1_500_000, total: 3_000_000 });
+  it("measures a production worker on the Per-Day Shift Salary part of the monthly estimate (all of it by default)", () => {
+    expect(productionAmounts(3_000_000)).toEqual({ basic: 3_000_000, first_portion: 3_000_000, total: 3_000_000 });
+    expect(productionAmounts(3_000_000, 2_100_000)).toEqual({
+      basic: 2_100_000,
+      first_portion: 2_100_000,
+      total: 3_000_000,
+    });
   });
 });
 
@@ -114,10 +119,13 @@ describe("a production worker's example", () => {
     expect(productionExample({ periodPay: 30_000, cycle: "monthly", ...rules }).monthlyEquivalent).toBe(3_000_000);
   });
 
-  it("takes PF from half of the period's pay: 7,500 a week -> 3,750 -> 12% = 450.00", () => {
-    const e = productionExample({ periodPay: 7_500, cycle: "weekly", pfRules: [pfBelow25k], esiRules: [esiBelow30k] });
+  it("takes PF from the Per-Day Shift Salary part of the period's pay: 3,750 of 7,500 a week -> 12% = 450.00", () => {
+    const rules = { pfRules: [pfBelow25k], esiRules: [esiBelow30k] };
+    const e = productionExample({ periodPay: 7_500, shiftPart: 3_750, cycle: "weekly", ...rules });
     expect(e.base).toBe(375_000);
     expect([e.pf.amount, e.esi.amount, e.total]).toEqual([45_000, 2_813, 47_813]);
+    // no part given: all of the pay is Per-Day Shift Salary (a worker with no Others)
+    expect(productionExample({ periodPay: 7_500, cycle: "weekly", ...rules }).base).toBe(750_000);
   });
 
   it("tests a 'Full monthly salary' rule on the monthly estimate, not on the period's pay", () => {

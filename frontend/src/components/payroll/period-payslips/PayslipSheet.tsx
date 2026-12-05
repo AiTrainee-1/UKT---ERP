@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { ACCENT_UI, accentOf } from "@/components/payroll/kit/accent-ui";
 import { dateShort, inr2 } from "@/components/payroll/kit/format";
+import { partsText, profileSplit, rateSplitOf } from "@/components/payroll/kit/rate-split";
 import { Avatar, BusyIcon, PayStatusChip, PaymentChip } from "@/components/payroll/kit/parts";
 import type { PayrollKind, PayslipLine, PayslipRow } from "@/lib/api-client/custom-hooks";
 import { Gate } from "@/lib/tab-access";
@@ -18,6 +19,15 @@ function Detail({ label, children }: { label: string; children: ReactNode }) {
       <dd className="truncate text-sm font-semibold text-gray-800">{children}</dd>
     </div>
   );
+}
+
+/** The payslip's own Overall Shift Salary with its parts ("₹450 (350 + 100)"), else the profile's rate; "Not set". */
+function overallRateText(row: PayslipRow): string {
+  const own = rateSplitOf(row.rateSplit);
+  const split = own?.overall ? own : profileSplit(null, row.salaryPerShift);
+  if (!split.overall) return "Not set";
+  const parts = (split.others ?? 0) !== 0 ? partsText(split.shiftSalary, split.others) : null;
+  return parts ? `${inr2(split.overall)} (${parts})` : inr2(split.overall);
 }
 
 function Lines({
@@ -134,7 +144,9 @@ export function PayslipSheet({
               <Detail label="Unit">{row.unit ?? "—"}</Detail>
               <Detail label="Joined">{dateShort(row.joinDate)}</Detail>
               {production ? (
-                <Detail label="Rate per shift">{row.salaryPerShift ? inr2(row.salaryPerShift) : "Not set"}</Detail>
+                <Detail label="Overall Shift Salary">
+                  <span data-testid="ps-sheet-rate">{overallRateText(row)}</span>
+                </Detail>
               ) : (
                 <Detail label="Monthly salary">{inr2(row.fixedSalary)}</Detail>
               )}

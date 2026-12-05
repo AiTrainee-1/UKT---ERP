@@ -433,15 +433,21 @@ def _create_employee_from_data(
     breakup, split_error = salary_split.resolve(salary_amount, data.get("salaryBreakup"), None, total_changed=True)
     if split_error:
         return None, split_error, []
-    # A production worker's rate split (Basic + optional others = the rate; Promotion & Increment 2026-12-04): optional,
-    # none = the whole rate is Basic.
+    # A production worker's salary structure (owner 2026-12-05, salary_revision/production_split.py): the Overall Shift
+    # Salary (salaryPerShift) = Per-Day Shift Salary + Others. productionSplit {shiftSalary, others} is optional (none =
+    # the whole rate is the Per-Day Shift Salary); sent without salaryPerShift, the rate is the two parts added up.
     production_parts = None
+    salary_per_shift = parse_decimal(data.get("salaryPerShift"))
     if data.get("productionSplit") not in (None, ""):
         from .salary_revision import production_split
 
-        production_parts, ps_error = production_split.resolve(
-            _rate_or_none(data.get("salaryPerShift")), data.get("productionSplit"), None
-        )
+        rate = _rate_or_none(data.get("salaryPerShift"))
+        if rate is None:
+            sent, ps_error = production_split.parse(data.get("productionSplit"))
+            if ps_error:
+                return None, ps_error, []
+            rate = salary_per_shift = sent[production_split.SHIFT] + sent[production_split.OTHERS_KEY]
+        production_parts, ps_error = production_split.resolve(rate, data.get("productionSplit"), None)
         if ps_error:
             return None, ps_error, []
         production_parts = production_split.to_json(production_parts)
@@ -471,7 +477,7 @@ def _create_employee_from_data(
             salary_type=data.get("salaryType") or "monthly",
             salary_amount=salary_amount,
             **({salary_split.COLUMNS[c]: breakup[c] for c in salary_split.COMPONENTS} if breakup else {}),
-            salary_per_shift=parse_decimal(data.get("salaryPerShift")),
+            salary_per_shift=salary_per_shift,
             production_split=production_parts,
             bank_name=data.get("bankName") or None,
             bank_account=data.get("bankAccount") or None,
@@ -683,8 +689,9 @@ def _employee_update_locked(request: Request, pk: int) -> Response:
             if split_error:
                 return _error(split_error)
             salary_split.apply_to_employee(emp, parts)
-    # The production rate split (Promotion & Increment): the lock above only lets through the split shown now or one for a
-    # rate set for the first time in this save; it is checked against the rate and kept.
+    # The production salary structure, Per-Day Shift Salary + Others (salary_revision/production_split.py): the lock above
+    # only lets through the split shown now or one for a rate set for the first time in this save; it is checked against
+    # the Overall Shift Salary and kept.
     if request.data.get("productionSplit") not in (None, "") and emp.salary_per_shift:
         from .salary_revision import production_split
 

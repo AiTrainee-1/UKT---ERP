@@ -700,6 +700,20 @@ def breakdown_of(slip: SalarySlip | None) -> dict | None:
     return data if isinstance(data, dict) and data else None
 
 
+def emergency_loan_of(slip: SalarySlip | None, bd: dict | None = None) -> Decimal:
+    """A staff slip's Emergency Term Loan deduction (owner 2026-12-05, api/emergency_loan/): its own column
+    (SalarySlip.emergency_loan_deduction), else the breakdown's deductions.emergencyTermLoan (a slip written without the
+    column); 0 for a slip from before the loans, a production slip or no slip. It is a deduction line of its own: never
+    part of the advance or of "Others". `bd`: the slip's breakdown when the caller has it already."""
+    if slip is None:
+        return Decimal("0")
+    amount = dec(getattr(slip, "emergency_loan_deduction", None) or 0)
+    if amount:
+        return amount
+    deductions = ((bd if bd is not None else breakdown_of(slip)) or {}).get("deductions") or {}
+    return dec(deductions.get("emergencyTermLoan") or 0)
+
+
 # Payroll.notes is overwritten by the engine on every generation; a note HR typed replaces the whole text.
 _AUTO_NOTE_PREFIXES = ("Staff monthly:", "Production period (")
 
@@ -1361,14 +1375,15 @@ BASIS_WORDS = {
     "first_portion": "Basic + DA + Retaining Allowance",
     "total": "the full monthly salary",
 }
-# A production worker has no monthly salary: the rules are tested on the period's pay scaled to a month.
+# A production worker has no monthly salary: the rules are tested on the period's pay scaled to a month. Basic and the
+# first portion are both the Per-Day Shift Salary part of it (owner 2026-12-05, pf_esi.production_shares).
 PRODUCTION_BASIS_WORDS = {
-    "basic": "the Basic part of the monthly equivalent pay",
-    "first_portion": "the first 50% of the monthly equivalent pay",
+    "basic": "the Per-Day Shift Salary part of the monthly equivalent pay",
+    "first_portion": "the Per-Day Shift Salary part of the monthly equivalent pay",
     "total": "the monthly equivalent pay",
 }
 WAGES_WORDS = "Basic + DA + Retaining Allowance"  # what a PF / ESI percentage is taken from
-PRODUCTION_WAGES_WORDS = "the first 50% of the period pay"
+PRODUCTION_WAGES_WORDS = "the Per-Day Shift Salary part of the period pay"
 
 
 def basis_words(basis, production: bool = False) -> str:
@@ -1569,14 +1584,36 @@ def money_lines(payroll: Payroll, slip: SalarySlip | None, bd: dict | None) -> t
                 )
             )
     else:
+        from . import production_pay_split as pay_split
+
         shifts = s.get("totalShifts")
         rate = dec(bd.get("salaryPerShift"))
+        # the salary structure (2026-12-05): the Overall Shift Salary = Per-Day Shift Salary + Others; a payroll whose
+        # Others part paid something shows both parts under the pay (pay itself unchanged)
+        split = pay_split.split_of(bd, gross=gross, rate=rate or None) if bd else None
+        both = split is not None and bool(dec(split["othersAmount"]))
+        parts = (
+            f" ({pay_split.SHIFT_LABEL} {inr(split['shiftSalary'])} + {pay_split.OTHERS_LABEL} {inr(split['others'])})"
+            if both and split.get("shiftSalary") is not None and split.get("others") is not None
+            else ""
+        )
         note = (
-            f"{plain(shifts)} shifts x {inr(rate)} per shift"
+            f"{plain(shifts)} shifts x {inr(rate)} per shift{parts}"
             if shifts is not None and rate
             else "Shifts earned x salary per shift"
         )
         earnings.append(_line("gross", "Pay for shifts worked", gross, "earning", note, "salary_per_shift"))
+        if both:
+            for key, label, rate_key, amount_key in (
+                ("shift_salary", pay_split.SHIFT_LABEL, "shiftSalary", "shiftSalaryAmount"),
+                ("others_pay", pay_split.OTHERS_LABEL, "others", "othersAmount"),
+            ):
+                part_note = (
+                    f"{plain(shifts)} shifts x {inr(split[rate_key])}"
+                    if shifts is not None and split.get(rate_key) is not None
+                    else None
+                )
+                earnings.append(_line(key, f"of which {label}", split[amount_key], "info", part_note))
     if bonus != 0:
         earnings.append(_line("bonus", "HR bonus", bonus, "earning", "Added by HR after the payroll was generated"))
     total_earned = gross + ot + bonus
@@ -1621,6 +1658,21 @@ def money_lines(payroll: Payroll, slip: SalarySlip | None, bd: dict | None) -> t
                 f"{plural(len(lines), 'repayment')} due this month" if lines else None,
             )
         )
+
+    # Emergency Term Loan EMIs (2026-12-05): a line of their own, never inside "Advance recovery"
+    emergency = (
+        dec(d.get("emergencyTermLoan"))
+        if d.get("emergencyTermLoan") is not None
+        else (dec(getattr(slip, "emergency_loan_deduction", 0) or 0) if slip is not None else Decimal("0"))
+    )
+    if emergency > 0:
+        emis = d.get("emergencyLoanDetails") or []
+        note = "; ".join(
+            f"{x.get('loanNumber') or 'Loan'}: EMI {x.get('instalment') or '-'} of {x.get('of') or '-'}"
+            for x in emis
+            if isinstance(x, dict)
+        )
+        deductions.append(_line("emergency_term_loan", "Emergency Term Loan", emergency, "deduction", note or None))
 
     penalty = d.get("lateShiftPenalty")
     penalty = dec(penalty if penalty is not None else (slip.other_deductions if slip is not None and staff else 0))

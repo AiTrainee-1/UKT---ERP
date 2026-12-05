@@ -55,6 +55,8 @@ SALARY_VARIABLES = frozenset(
     {
         "fixed_salary",
         "salary_per_shift",
+        "salary_shift_salary",
+        "salary_shift_others",
         "salary_basic",
         "salary_da",
         "salary_retention",
@@ -197,10 +199,12 @@ def _name(emp) -> str:
 def employee_values(emp) -> dict[str, str]:
     """An employee's variables (also used under a resignation)."""
     from ..document_pdf import fmt_date
+    from ..salary_revision import production_split
     from ..unit_labels import unit_label
 
     manager = emp.reporting_manager if emp.reporting_manager_id else None
     monthly = emp.salary_type == "monthly" and emp.salary_amount
+    shift_parts = production_split.effective_split(emp) if emp.employment_type == "production" else None
     return {
         "employee_name": _name(emp),
         "first_name": emp.first_name or "",
@@ -215,6 +219,9 @@ def employee_values(emp) -> dict[str, str]:
         "reporting_manager": _name(manager) if manager else "",
         "fixed_salary": _rupee(emp.salary_amount) if monthly else "",
         "salary_per_shift": _rupee(emp.salary_per_shift) if emp.salary_per_shift else "",
+        # the production salary structure (owner 2026-12-05): Overall Shift Salary = Per-Day Shift Salary + Others
+        "salary_shift_salary": _rupee(shift_parts[production_split.SHIFT]) if shift_parts else "",
+        "salary_shift_others": _rupee(shift_parts[production_split.OTHERS_KEY]) if shift_parts else "",
         "salary_basic": _rupee(emp.salary_basic),
         "salary_da": _rupee(emp.salary_da),
         "salary_retention": _rupee(emp.salary_retaining_allowance),
@@ -316,7 +323,9 @@ EMPLOYEE_CATALOG = [
     ("phone", "Phone", "98765 43210"),
     ("reporting_manager", "Reporting manager", "Suresh Kumar"),
     ("fixed_salary", "Fixed monthly salary", "₹25,000.00"),
-    ("salary_per_shift", "Salary per shift", "₹650.00"),
+    ("salary_per_shift", "Overall Shift Salary", "₹650.00"),
+    ("salary_shift_salary", "Per-Day Shift Salary", "₹500.00"),
+    ("salary_shift_others", "Others (per shift)", "₹150.00"),
     ("salary_basic", "Basic", "₹9,000.00"),
     ("salary_da", "DA", "₹2,500.00"),
     ("salary_retention", "Retention allowance", "₹1,000.00"),

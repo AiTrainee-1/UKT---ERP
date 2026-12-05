@@ -271,6 +271,17 @@ APPROVAL_KINDS: tuple[ApprovalKind, ...] = (
         "settlement",
         replaces="advance",
     ),
+    # Emergency Term Loan (owner 2026-12-05): HR records it and HR approves it (the Normal Method). Its own switch, never
+    # the "advance" alias (Salary Advance / Term Loan stay exactly as they are); a role that never set it keeps "edit on
+    # the Emergency Term Loan page = may approve".
+    ApprovalKind(
+        "advance_emergency",
+        "Emergency term loans",
+        "settlement.emergency",
+        "Approve, reject or reopen an Emergency Term Loan HR recorded (repaid in monthly EMIs).",
+        "settlement",
+        needs_edit=True,
+    ),
     ApprovalKind(
         "payroll_hold",
         "Hold / unhold a salary",
@@ -659,6 +670,7 @@ DECISION_ROUTES: tuple[tuple[str, str, str], ...] = (
     (r"recruitment/resignations/\d+/action", "PATCH", "resignation"),
     (r"offboarding/requests/\d+/decision", "POST", "resignation"),  # Staff Offboarding's HR decision (2026-11-28)
     (r"advances/\d+", "PUT", "advance"),
+    (r"emergency-loans/\d+/(approve|reject|reopen)", "POST", "advance_emergency"),
     (r"compensation/birthday-compensation/uses/\d+/decision", "PATCH", "birthday_compensation"),
     (r"compensation/placements/\d+/decision", "PATCH", "compensation_placement"),
 )

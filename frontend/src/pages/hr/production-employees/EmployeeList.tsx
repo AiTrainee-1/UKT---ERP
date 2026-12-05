@@ -109,7 +109,7 @@ function EmployeeTable({
             {showBranch && <th className="px-3 py-2.5">Unit</th>}
             <th className="px-3 py-2.5">Department</th>
             <th className="px-3 py-2.5">Designation</th>
-            <th className="px-3 py-2.5">Salary per shift</th>
+            <th className="px-3 py-2.5">Overall shift salary</th>
             <th className="px-3 py-2.5">Pay cycle</th>
             <th className="px-3 py-2.5">Last payroll</th>
             <th className="px-3 py-2.5 text-right">Actions</th>
@@ -137,7 +137,7 @@ function EmployeeTable({
               <td className="px-3 py-2.5 align-middle text-gray-700">{row.departmentName ?? dash}</td>
               <td className="px-3 py-2.5 align-middle text-gray-700">{row.designationTitle ?? dash}</td>
               <td className="px-3 py-2.5 align-middle">
-                <RateCell value={row.salaryPerShift} />
+                <RateCell value={row.salaryPerShift} split={row.productionSplit} />
               </td>
               <td className="px-3 py-2.5 align-middle">
                 <CycleChip cycle={row.payCycle} />
@@ -203,7 +203,7 @@ function EmployeeCards({
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 <CycleChip cycle={row.payCycle} />
                 <span className="text-gray-500">Per shift:</span>
-                <RateCell value={row.salaryPerShift} />
+                <RateCell value={row.salaryPerShift} split={row.productionSplit} />
               </div>
               <div className="flex flex-wrap items-center gap-1.5 text-xs">
                 <span className="text-gray-500">Last payroll:</span>

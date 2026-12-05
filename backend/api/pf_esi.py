@@ -435,10 +435,21 @@ def split_shares(emp) -> tuple[Decimal, Decimal]:
     return Decimal(1) / Decimal(6), Decimal("0.5")
 
 
+def production_shares(emp) -> tuple[Decimal, Decimal]:
+    """(Basic share, first-portion share) of a production worker's pay: both are the Per-Day Shift Salary's share of the
+    Overall Shift Salary (owner 2026-12-05, salary_revision/production_split.py): PF / ESI are worked out on that part
+    only, like staff Basic, never on Others. A worker with no split recorded has the whole rate as Per-Day Shift Salary
+    (share 1)."""
+    from .salary_revision.production_split import shift_share
+
+    share = shift_share(emp)
+    return share, share
+
+
 def production_amounts(emp, monthly_equivalent: Decimal) -> dict[str, Decimal]:
-    """A production employee's judged amounts: the monthly-equivalent earnings, and the shares of them that are Basic
-    and the first portion (their split shares)."""
-    basic_share, first_share = split_shares(emp)
+    """A production employee's judged amounts: the monthly-equivalent earnings, and the Per-Day Shift Salary share of them
+    (production_shares) as both the Basic and the first-portion amount."""
+    basic_share, first_share = production_shares(emp)
     return {
         BASIS_BASIC: d2(monthly_equivalent * basic_share),
         BASIS_FIRST_PORTION: d2(monthly_equivalent * first_share),
@@ -581,10 +592,11 @@ def staff_statutory(emp, ps, *, prorate_factor: Decimal, earned_gross: Decimal) 
 
 def production_statutory(emp, ps, *, period_gross: Decimal, monthly_factor: int | Decimal) -> Statutory:
     """PF / ESI / TDS of one production pay period. Eligibility is judged on the monthly-equivalent earnings
-    (period gross x `monthly_factor`); PF / ESI are taken from the period's first-portion share of the gross."""
+    (period gross x `monthly_factor`); PF / ESI are taken from the period's Per-Day Shift Salary share of the gross
+    (production_shares; `emp` carries the period's rate and split, salary_revision.history)."""
     monthly_equivalent = d2(period_gross * Decimal(monthly_factor))
     amounts = production_amounts(emp, monthly_equivalent)
-    _basic_share, first_share = split_shares(emp)
+    _basic_share, first_share = production_shares(emp)
     wages = d2(period_gross * first_share)
     return _statutory(
         emp,

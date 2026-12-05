@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import type { ProductionPaymentBatch, ProductionWeekStatus } from "@/lib/api-client/custom-hooks";
+import type {
+  ProductionPaymentBatch,
+  ProductionPayrollItem,
+  ProductionWeekStatus,
+} from "@/lib/api-client/custom-hooks";
 import {
   PAYROLL_REPORT_COLUMNS,
   batchLabel,
@@ -304,11 +308,27 @@ describe("payment batches", () => {
       "Pay category",
       "Shifts",
       "Gross",
+      "Per-Day Shift Salary",
+      "Others",
       "Excess",
       "Deductions",
       "Net",
       "Cleared",
       "Payment status",
     ]);
+  });
+
+  it("the payroll report splits the gross into Per-Day Shift Salary and Others", () => {
+    const cell = (key: string, row: Partial<ProductionPayrollItem>) =>
+      PAYROLL_REPORT_COLUMNS.find((c) => c.key === key)!.value!(row as ProductionPayrollItem);
+    const split = {
+      grossSalary: 3150,
+      rateSplit: { shiftSalary: 350, others: 100, overall: 450, shiftSalaryAmount: 2450, othersAmount: 700 },
+    };
+    expect(cell("shiftSalaryAmount", split)).toBe(2450);
+    expect(cell("othersAmount", split)).toBe(700);
+    // a row from before the salary structure: the whole gross is Per-Day Shift Salary
+    expect(cell("shiftSalaryAmount", { grossSalary: 3500 })).toBe(3500);
+    expect(cell("othersAmount", { grossSalary: 3500, rateSplit: null })).toBe(0);
   });
 });

@@ -28,11 +28,21 @@ import type {
   PlanResult,
 } from "@/lib/api-client/custom-hooks";
 import {
+  OTHERS_LABEL,
+  SHIFT_SALARY_LABEL,
+  checkProductionSplit,
+  overallOf,
+  productionSplitOrDefault,
+  productionSplitText,
+  toProductionSplitBody,
+} from "@/lib/production-split";
+import {
   EMPTY_SPLIT,
   checkSplit,
   defaultSplit,
   splitFromBreakup,
   splitPayload,
+  toPaise,
   type SplitValues,
 } from "@/lib/salary-split";
 
@@ -307,16 +317,18 @@ export function formatRupees(value: number | null | undefined): string | null {
   return `₹${value.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
 }
 
-/** What the employee is paid, and how often: "₹18,000 a month · Monthly", "₹650 a shift · Weekly". */
+/** What the employee is paid, and how often: "₹18,000 a month · Monthly", "₹450 a shift (350 + 100) · Weekly" (the
+ *  Overall Shift Salary, with its Per-Day Shift Salary + Others when Others is above 0). */
 export function payText(row: FactoryEmployee): string {
   const category = categoryOf(row);
   const rate = formatRupees(row.salaryPerShift);
   const salary = formatRupees(row.salaryAmount);
+  const parts = productionSplitText(row.productionSplit ?? null, row.salaryPerShift);
   const amount =
     category === "production"
       ? rate
-        ? `${rate} a shift`
-        : "No salary per shift"
+        ? `${rate} a shift${parts ? ` (${parts})` : ""}`
+        : "No shift salary"
       : salary
         ? `${salary} a month`
         : "No monthly salary";
@@ -505,10 +517,16 @@ export type PayrollForm = {
   payCycle: "" | FactoryPayCycle;
   salaryAmount: string;
   split: SplitValues;
-  salaryPerShift: string;
+  /** Production (owner 2026-12-05): Per-Day Shift Salary + Others = the Overall Shift Salary one shift pays. */
+  shiftSalary: string;
+  others: string;
 };
 
 export type PayrollField = keyof PayrollForm;
+
+/** The Overall Shift Salary a production form stands for ("450.00"), "" while the parts are not plain amounts. */
+export const formOverall = (form: Pick<PayrollForm, "shiftSalary" | "others">): string =>
+  overallOf({ shiftSalary: form.shiftSalary, others: form.others });
 
 const positive = (v: string) => {
   const n = Number(v);
@@ -518,7 +536,8 @@ const positive = (v: string) => {
 /**
  * The problems of the payroll part. A Production Payroll frequency is always required. The amount is required when
  * `amountRequired` (a new employee, or a payroll being changed); a typed amount must be more than zero, and a staff
- * salary's split (when the form has one) must be a valid 50% + 50%.
+ * salary's split (when the form has one) must be a valid 50% + 50%. Production: the Per-Day Shift Salary more than zero
+ * and Others zero or more (blank = 0), both plain amounts.
  */
 export function payrollProblems(
   form: PayrollForm,
@@ -527,8 +546,17 @@ export function payrollProblems(
   const out: Partial<Record<PayrollField, string>> = {};
   if (form.category === "production") {
     if (!form.payCycle) out.payCycle = FREQUENCY_REQUIRED;
-    if (form.salaryPerShift.trim() ? !positive(form.salaryPerShift) : opts.amountRequired)
-      out.salaryPerShift = "Enter the salary per shift (more than 0)";
+    const typed = form.shiftSalary.trim() !== "" || (form.others.trim() !== "" && toPaise(form.others) !== 0);
+    if (typed || opts.amountRequired) {
+      const check = checkProductionSplit({ shiftSalary: form.shiftSalary, others: form.others });
+      const shiftError = check.fieldErrors.shiftSalary;
+      if (shiftError)
+        out.shiftSalary =
+          !form.shiftSalary.trim() || shiftError === "Must be more than 0"
+            ? `Enter the ${SHIFT_SALARY_LABEL} (more than 0)`
+            : `${SHIFT_SALARY_LABEL}: ${shiftError.toLowerCase()}`;
+      if (check.fieldErrors.others) out.others = `${OTHERS_LABEL}: ${check.fieldErrors.others.toLowerCase()}`;
+    }
   } else if (form.salaryAmount.trim() ? !positive(form.salaryAmount) : opts.amountRequired) {
     out.salaryAmount = "Enter the monthly salary (more than 0)";
   } else if (opts.withSplit && form.salaryAmount.trim()) {
@@ -548,7 +576,11 @@ export function payrollBody(
   const send = opts.sendAmount ?? true;
   if (form.category === "production") {
     if (form.payCycle) body.payCycle = form.payCycle;
-    if (send && positive(form.salaryPerShift)) body.salaryPerShift = Number(form.salaryPerShift);
+    const parts = { shiftSalary: form.shiftSalary, others: form.others };
+    if (send && checkProductionSplit(parts).ok) {
+      body.salaryPerShift = Number(overallOf(parts));
+      body.productionSplit = toProductionSplitBody(parts);
+    }
   } else if (send && positive(form.salaryAmount)) {
     body.salaryAmount = Number(form.salaryAmount);
     if (opts.withSplit) body.salaryBreakup = splitPayload(form.split);
@@ -615,7 +647,8 @@ export function emptyCreateForm(today: string, labelId = ""): CreateForm {
     joinDate: today,
     salaryAmount: "",
     split: EMPTY_SPLIT,
-    salaryPerShift: "",
+    shiftSalary: "",
+    others: "0",
     payCycle: "",
     shiftId: "",
     shiftFrom: today,
@@ -658,7 +691,8 @@ export function firstProblem(problems: Partial<Record<string, string>>): string 
     "payCycle",
     "salaryAmount",
     "split",
-    "salaryPerShift",
+    "shiftSalary",
+    "others",
     "shiftFrom",
   ];
   for (const k of order) if (problems[k]) return problems[k] as string;
@@ -685,7 +719,10 @@ export function createBody(form: CreateForm): Record<string, unknown> {
     salaryType: "monthly",
     salaryAmount: production ? undefined : Number(form.salaryAmount),
     salaryBreakup: production ? undefined : splitPayload(form.split),
-    salaryPerShift: production ? Number(form.salaryPerShift) : undefined,
+    salaryPerShift: production ? Number(formOverall(form)) : undefined,
+    productionSplit: production
+      ? toProductionSplitBody({ shiftSalary: form.shiftSalary, others: form.others })
+      : undefined,
     bankName: orNull(form.bankName),
     bankAccount: orNull(form.bankAccount),
     bankIfsc: orNull(form.bankIfsc)?.toUpperCase(),
@@ -737,6 +774,7 @@ export function storedSplit(record: FactoryEmployeeRecord): { split: SplitValues
 /** The edit form from the employee record, and the production frequency (from their list row). */
 export function editFormFrom(record: FactoryEmployeeRecord, cycle: FactoryPayCycle | null = null): EditForm {
   const category = categoryOf(record);
+  const shiftParts = productionSplitOrDefault(record.productionSplit ?? null, record.salaryPerShift ?? null);
   return {
     firstName: record.firstName ?? "",
     lastName: record.lastName ?? "",
@@ -748,7 +786,8 @@ export function editFormFrom(record: FactoryEmployeeRecord, cycle: FactoryPayCyc
     payCycle: category === "production" && cycle ? cycle : "",
     salaryAmount: amountText(record.salaryAmount),
     split: storedSplit(record).split,
-    salaryPerShift: amountText(record.salaryPerShift),
+    shiftSalary: shiftParts?.shiftSalary ?? "",
+    others: shiftParts?.others ?? "0",
   };
 }
 
@@ -765,6 +804,7 @@ export function recordFromRow(row: FactoryEmployee): FactoryEmployeeRecord {
     salaryAmount: row.salaryAmount,
     salaryBreakup: null,
     salaryPerShift: row.salaryPerShift,
+    productionSplit: row.productionSplit ?? null,
     status: row.status,
     joinDate: row.joinDate,
   };
@@ -775,7 +815,8 @@ const sameSplit = (a: SplitValues, b: SplitValues) =>
 
 const amountChanged = (form: EditForm, before: EditForm, splitRecorded: boolean): boolean =>
   form.category === "production"
-    ? Number(form.salaryPerShift || 0) !== Number(before.salaryPerShift || 0)
+    ? Number(form.shiftSalary || 0) !== Number(before.shiftSalary || 0) ||
+      Number(form.others || 0) !== Number(before.others || 0)
     : Number(form.salaryAmount || 0) !== Number(before.salaryAmount || 0) ||
       (!!form.salaryAmount.trim() && (!sameSplit(form.split, before.split) || !splitRecorded));
 

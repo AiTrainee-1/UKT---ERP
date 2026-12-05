@@ -2,7 +2,16 @@
 // screens so they can be tested on their own. The server decides (and refuses with its own words); these are the same
 // checks done early so the form can say what is missing before anything is sent.
 
-import { checkProductionSplit } from "@/lib/production-split";
+import {
+  EMPTY_PRODUCTION_SPLIT,
+  checkProductionSplit,
+  defaultProductionSplit,
+  overallOf,
+  productionSplitFrom,
+  sameProductionSplit,
+  toProductionSplitBody,
+  type ProductionSplitValues,
+} from "@/lib/production-split";
 import { checkSplit, fromPaise, splitPayload, toPaise, type SplitKey, type SplitValues } from "@/lib/salary-split";
 import type { Tone } from "@/lib/statusTones";
 import { matchesWords } from "../../career/common";
@@ -40,7 +49,7 @@ export const KIND_META: Record<
     path: "/hr/increment/production",
     permission: "increment.production",
     unit: "shift",
-    amountLabel: "Rate per shift",
+    amountLabel: "Overall Shift Salary",
     approverWord: "Factory Manager",
     approverRule: "The Factory Manager approves every production rate change.",
   },
@@ -106,7 +115,7 @@ export const TYPE_OPTIONS: { value: RevisionType; label: string; help: string }[
   {
     value: "correction",
     label: "Salary correction",
-    help: "Fixes a wrong figure (it may lower it) or changes only the split.",
+    help: "Fixes a wrong figure (it may lower it) or changes only the split (production: the Per-Day Shift Salary / Others of the same Overall Shift Salary).",
   },
 ];
 
@@ -182,8 +191,11 @@ export type RaiseForm = {
   by: "amount" | "percent";
   newAmount: string;
   percent: string;
-  /** Null = not set by hand: the server keeps the current proportions (staff) / the current others (production). */
+  /** Staff only. Null = not set by hand: the server keeps the current proportions. */
   split: SplitValues | null;
+  /** Production (owner 2026-12-05): the new Per-Day Shift Salary and Others; their total is the new Overall Shift Salary
+   *  (`newAmount` / `by` / `percent` are not used for production). */
+  production: ProductionSplitValues;
   effectiveDate: string;
   reason: string;
   newDepartmentId: string;
@@ -197,6 +209,7 @@ export const EMPTY_FORM: RaiseForm = {
   newAmount: "",
   percent: "",
   split: null,
+  production: EMPTY_PRODUCTION_SPLIT,
   effectiveDate: "",
   reason: "",
   newDepartmentId: "",
@@ -208,8 +221,10 @@ export type RaiseField = "employeeId" | "approver" | "newAmount" | "split" | "ef
 export type RaiseContext = {
   kind: RevisionKind;
   currentAmount: number | null;
-  /** The current split as form text (to tell a split-only correction from no change at all). */
+  /** The current split as form text (to tell a split-only correction from no change at all). Staff. */
   currentSplit: SplitValues | null;
+  /** Production: the current Per-Day Shift Salary and Others as form text. */
+  currentProduction?: ProductionSplitValues | null;
   currentDepartmentId: number | null;
   currentDesignationId: number | null;
   /** The first date the server accepts (the later of the earliest open period and the last approved change). */
@@ -220,9 +235,14 @@ export type RaiseContext = {
 
 export const REASON_MIN = 3;
 
-/** The new amount the form stands for (typed, or worked out from the percentage), as text. */
-export const formAmount = (form: RaiseForm, current: number | null): string =>
-  form.by === "percent" ? (amountForPercent(current, form.percent) ?? "") : form.newAmount.trim();
+/** The new amount the form stands for (typed, or worked out from the percentage; production: the new Per-Day Shift
+ *  Salary + Others), as text. */
+export const formAmount = (form: RaiseForm, current: number | null, kind: RevisionKind = "staff"): string =>
+  kind === "production"
+    ? overallOf(form.production)
+    : form.by === "percent"
+      ? (amountForPercent(current, form.percent) ?? "")
+      : form.newAmount.trim();
 
 /** The later of two "YYYY-MM-DD" dates (either may be missing). */
 export const laterDate = (a: string | null | undefined, b: string | null | undefined): string | null =>
@@ -239,11 +259,28 @@ export function raiseProblems(form: RaiseForm, ctx: RaiseContext): Partial<Recor
     return out;
   }
   if (ctx.blocked) out.approver = ctx.blocked;
-  const amountText = formAmount(form, ctx.currentAmount);
+  const production = ctx.kind === "production";
+  const amountText = formAmount(form, ctx.currentAmount, ctx.kind);
   const amount = toPaise(amountText);
   const current = ctx.currentAmount == null ? null : Math.round(ctx.currentAmount * 100);
-  const word = ctx.kind === "production" ? "rate" : "salary";
-  if (form.by === "percent" && !amountText) {
+  const word = production ? "Overall Shift Salary" : "salary";
+  const productionCheck = production ? checkProductionSplit(form.production) : null;
+  if (productionCheck && !productionCheck.ok) {
+    out.split = productionCheck.message ?? "Enter the new Per-Day Shift Salary and Others.";
+  } else if (production) {
+    if (form.type === "increment" && current !== null && amount !== null && amount <= current) {
+      out.newAmount = `An increment must raise the ${word}. For a lower figure, or only a new Per-Day Shift Salary / Others split, raise a salary correction.`;
+    } else if (form.type === "promotion" && current !== null && amount === current) {
+      out.newAmount = `The ${word} does not change: a promotion without a salary change is done on the Promotion page.`;
+    } else if (
+      form.type === "correction" &&
+      current !== null &&
+      amount === current &&
+      sameProductionSplit(form.production, ctx.currentProduction ?? defaultProductionSplit(ctx.currentAmount))
+    ) {
+      out.newAmount = "Nothing changes: give a different Per-Day Shift Salary or Others.";
+    }
+  } else if (form.by === "percent" && !amountText) {
     out.newAmount = "Enter the percentage (up to two decimals).";
   } else if (amount === null || amount <= 0) {
     out.newAmount = `Enter the new ${word} (more than 0, up to two decimals).`;
@@ -259,9 +296,8 @@ export function raiseProblems(form: RaiseForm, ctx: RaiseContext): Partial<Recor
   ) {
     out.newAmount = `Nothing changes: give a different ${word}, or set a different split.`;
   }
-  if (form.split && amount !== null && amount > 0 && !out.newAmount) {
-    const check =
-      ctx.kind === "production" ? checkProductionSplit(amountText, form.split) : checkSplit(amountText, form.split);
+  if (!production && form.split && amount !== null && amount > 0 && !out.newAmount) {
+    const check = checkSplit(amountText, form.split);
     if (!check.ok) out.split = check.message ?? "The split is not valid.";
   }
   if (form.type === "promotion") {
@@ -282,10 +318,11 @@ export function raiseProblems(form: RaiseForm, ctx: RaiseContext): Partial<Recor
 /** The request body (POST, or a draft's PATCH without employeeId). */
 export function raisePayload(
   form: RaiseForm,
-  ctx: Pick<RaiseContext, "currentAmount">,
+  ctx: Pick<RaiseContext, "currentAmount"> & { kind?: RevisionKind },
   opts: { submit: boolean; withEmployee: boolean },
 ): RevisionInput {
-  const amount = formAmount(form, ctx.currentAmount);
+  const production = ctx.kind === "production";
+  const amount = formAmount(form, ctx.currentAmount, ctx.kind);
   const paise = toPaise(amount);
   const body: RevisionInput = {
     type: form.type,
@@ -295,7 +332,9 @@ export function raisePayload(
     submit: opts.submit,
   };
   if (opts.withEmployee && form.employeeId != null) body.employeeId = form.employeeId;
-  if (form.split) body.newSplit = splitPayload(form.split);
+  // production: the new Overall Shift Salary always goes with its two parts
+  if (production) body.newSplit = toProductionSplitBody(form.production);
+  else if (form.split) body.newSplit = splitPayload(form.split);
   if (form.type === "promotion") {
     body.newDepartmentId = form.newDepartmentId ? Number(form.newDepartmentId) : null;
     body.newDesignationId = form.newDesignationId ? Number(form.newDesignationId) : null;
@@ -305,9 +344,11 @@ export function raisePayload(
 
 /** A draft back into the form, to edit it. */
 export function formFromRevision(r: Revision): RaiseForm {
-  const split = r.newSplit
+  const production = r.kind === "production";
+  const staffSplit = !production && r.newSplit ? (r.newSplit as Record<SplitKey, number>) : null;
+  const split = staffSplit
     ? (Object.fromEntries(
-        (Object.keys(r.newSplit) as SplitKey[]).map((k) => [k, fromPaise(Math.round(Number(r.newSplit![k]) * 100))]),
+        (Object.keys(staffSplit) as SplitKey[]).map((k) => [k, fromPaise(Math.round(Number(staffSplit[k]) * 100))]),
       ) as SplitValues)
     : null;
   return {
@@ -317,6 +358,9 @@ export function formFromRevision(r: Revision): RaiseForm {
     newAmount: fromPaise(Math.round(r.newAmount * 100)),
     percent: "",
     split,
+    production: production
+      ? (productionSplitFrom(r.newSplit) ?? defaultProductionSplit(r.newAmount) ?? EMPTY_PRODUCTION_SPLIT)
+      : EMPTY_PRODUCTION_SPLIT,
     effectiveDate: r.effectiveDate,
     reason: r.reason,
     newDepartmentId: r.promotion?.newDepartmentId ? String(r.promotion.newDepartmentId) : "",

@@ -30,7 +30,8 @@ from .models import (
 )
 from .payroll_views import _generate_staff_payroll
 from .permission_registry import resolve_module
-from .salary_slip_center import engine
+from .salary_slip_center import engine, pdf
+from .salary_slip_center import statement as slip_statement
 from .tests_payroll_engine import MONTH, WORKING_DAYS, YEAR, _configure, _day, _present_all, _production, _rule, _staff
 
 URL = "/api/salary-slip-center/"
@@ -250,6 +251,88 @@ class EngineRulesTests(_Base):
         self.assertEqual(result["statement"]["shifts"], 9.5)
         self.assertEqual(result["deductionsTotal"], 300.0)
         self.assertEqual(result["net"], 4450.0)
+
+
+class ProductionRateSplitTests(_Base):
+    """The production salary structure (owner 2026-12-05): Overall Shift Salary = Per-Day Shift Salary + Others. The slip
+    shows both parts and what each paid; the pay itself is unchanged (shifts x the overall rate)."""
+
+    def test_a_recorded_split_shows_both_parts_and_the_pay_is_unchanged(self):
+        emp = _production(code="SC_SPLIT", per_shift="450.00", production_split={"shiftSalary": 350, "others": 100})
+        for d in WORKING_DAYS[:6]:
+            _day(emp, d)
+        result = engine.calculate(emp, MONTH, YEAR)
+        self.assertEqual(result["grossTotal"], 2700.0)
+        self.assertEqual(
+            result["rateSplit"],
+            {
+                "shiftSalary": 350.0,
+                "others": 100.0,
+                "overall": 450.0,
+                "shiftSalaryAmount": 2100.0,
+                "othersAmount": 600.0,
+            },
+        )
+        self.assertEqual(
+            [(x["key"], x["label"], x["amount"]) for x in result["earnings"]],
+            [
+                ("shift_salary", "Per-Day Shift Salary (6 shifts x 350.00)", 2100.0),
+                ("others", "Others (6 shifts x 100.00)", 600.0),
+            ],
+        )
+        st = result["statement"]
+        self.assertEqual(
+            (
+                st["salaryPerShift"],
+                st["shiftSalaryRate"],
+                st["othersRate"],
+                st["shiftSalaryAmount"],
+                st["othersAmount"],
+            ),
+            (450.0, 350.0, 100.0, 2100.0, 600.0),
+        )
+        self.assertFalse(any("No salary split recorded" in n for n in result["notes"]))
+        fig = pdf.figures_of(StandaloneSalarySlip(employee=emp, month=MONTH, year=YEAR, figures=result))
+        self.assertIn(("Overall Shift Salary", "450.00 (350.00 + 100.00)"), fig.days)
+        self.assertEqual(sum(amount for _, amount in fig.earnings), Decimal("2700"))
+
+    def test_no_split_recorded_is_the_whole_rate_as_per_day_shift_salary(self):
+        emp = _production(code="SC_NOSPLIT", per_shift="500.00")
+        for d in WORKING_DAYS[:4]:
+            _day(emp, d)
+        result = engine.calculate(emp, MONTH, YEAR)
+        self.assertEqual(
+            [(x["key"], x["amount"]) for x in result["earnings"]], [("shift_salary", 2000.0)]
+        )  # a zero Others line is left out
+        self.assertEqual((result["rateSplit"]["others"], result["rateSplit"]["othersAmount"]), (0.0, 0.0))
+        self.assertIn(
+            "No salary split recorded on the profile: the whole rate is the Per-Day Shift Salary (Others 0).",
+            result["notes"],
+        )
+
+    def test_a_slip_saved_before_the_structure_reads_as_per_day_shift_salary(self):
+        emp = _production(code="SC_OLDSLIP", per_shift="500.00")
+        old = {
+            "kind": "production",
+            "rate": {"salaryPerShift": 500.0},
+            "days": [{"key": "totalShifts", "label": "Shifts earned", "value": 6}],
+            "earnings": [{"key": "wages", "label": "Shift wages (6 shifts x 500.00)", "amount": 3000.0, "note": ""}],
+            "grossTotal": 3000.0,
+            "deductions": [],
+            "deductionsTotal": 0.0,
+            "net": 3000.0,
+            "statement": {"salaryPerShift": 500.0, "shifts": 6, "earned": 3000.0, "net": 3000.0},
+        }
+        saved = StandaloneSalarySlip(employee=emp, month=MONTH, year=YEAR, figures=old)
+        fig = pdf.figures_of(saved)
+        self.assertEqual(fig.earnings, [("Per-Day Shift Salary (6 shifts x 500.00)", Decimal("3000.0"))])
+        self.assertIn(("Overall Shift Salary", "500.00"), fig.days)
+        st = slip_statement.statement_of(saved)
+        self.assertEqual(
+            (st["shiftSalaryRate"], st["othersRate"], st["shiftSalaryAmount"], st["othersAmount"]),
+            (500.0, 0.0, 3000.0, 0.0),
+        )
+        self.assertNotIn("shiftSalaryAmount", old["statement"])  # the saved figures are never changed
 
 
 def _token(user) -> dict:

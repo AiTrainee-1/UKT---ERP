@@ -22,7 +22,8 @@
 //   POST   /api/employees/factory/shifts/apply     (same body) -> the planner result with `applied`; 400 with its errors
 //   POST   /api/employees/factory/shifts/remove    {employeeIds, lastDay?} -> {ended, cancelled}
 //   POST   /api/employees/factory/payroll          {employeeIds, category, payCycle (production), salaryAmount? +
-//                                                  salaryBreakup? | salaryPerShift?, confirm?, reason?} -> {updated, refused,
+//                                                  salaryBreakup? | salaryPerShift? + productionSplit?, confirm?, reason?}
+//                                                  -> {updated, refused,
 //                                                  cleared}; 400 without a production frequency; 409 confirm_cycle_change
 //
 // Staff Payroll is monthly; Production Payroll is paid on the chosen frequency's cycle (Weekly, BiWeekly or Monthly).
@@ -30,7 +31,7 @@
 // go through the existing employee endpoints (their own keys); those two writes are typed here too.
 import { keepPreviousData, useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { customFetch } from "../custom-fetch";
-import type { SalaryBreakup } from "../generated/api.schemas";
+import type { ProductionSplit, ProductionSplitInput, SalaryBreakup } from "../generated/api.schemas";
 import type { PlanResult } from "./shifts";
 
 /** The payroll an employee is in: staff -> Staff Payroll (monthly salary), production -> Production Payroll (per shift). */
@@ -72,13 +73,16 @@ export type FactoryEmployee = {
   joinDate: string | null;
   /** Staff Payroll: the monthly salary. */
   salaryAmount: number | null;
-  /** Production Payroll: the salary per shift. */
+  /** Production Payroll: the Overall Shift Salary (what one shift pays). */
   salaryPerShift: number | null;
+  /** Production Payroll: the Overall Shift Salary's two parts, Per-Day Shift Salary + Others (owner 2026-12-05); null for
+   *  staff or without a rate. */
+  productionSplit?: ProductionSplit | null;
   /** Production Payroll: the pay cycle, null = in no Production Payroll yet. */
   productionPayCycle: FactoryPayCycle | null;
   shift: FactoryShift | null;
   payrollReady: boolean;
-  /** What keeps them out of their payroll: "No monthly salary", "No salary per shift", "No pay cycle ..." (null = ready). */
+  /** What keeps them out of their payroll: "No monthly salary", "No shift salary", "No pay cycle ..." (null = ready). */
   payrollIssue: string | null;
   /** Only on a create: names that could not be used (an unknown branch...). */
   warnings?: string[];
@@ -160,6 +164,7 @@ export type FactoryEmployeeRecord = {
   salaryAmount?: number | null;
   salaryBreakup?: SalaryBreakup | null;
   salaryPerShift?: number | null;
+  productionSplit?: ProductionSplit | null;
   status?: string | null;
   joinDate?: string | null;
 };
@@ -417,7 +422,9 @@ export type FactoryPayrollBody = {
   payCycle?: FactoryPayCycle;
   salaryAmount?: number;
   salaryBreakup?: Record<string, string>;
+  /** Production: the Overall Shift Salary, with its two parts (Per-Day Shift Salary + Others) in productionSplit. */
   salaryPerShift?: number;
+  productionSplit?: ProductionSplitInput;
   confirm?: boolean;
   reason?: string;
 };

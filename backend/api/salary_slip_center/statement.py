@@ -3,7 +3,8 @@
 Staff first, then production, each section grouped by unit and department with a sub total per department, a section
 total and, when both sections are there, a grand total. The staff columns follow the owner's Salary Statement (Basic /
 Other Allowance / Total Salary | Present / CL / HD / Total Days / LOP / Company Days | Earned Salary | PF / ESI / TDS /
-Advance / Others / Total Deduction | NET | Remarks). Remarks: HOLD (this page's Hold), NEW JOINER, INACTIVE.
+Advance / Emergency Term Loan / Others / Total Deduction | NET | Remarks). Remarks: HOLD (this page's Hold), NEW JOINER,
+INACTIVE. Emergency Term Loan (staff, 2026-12-05): a slip saved before it has none (0).
 """
 
 from __future__ import annotations
@@ -39,6 +40,7 @@ STAFF_COLUMNS = [
     ("esi", "ESI", "money"),
     ("tds", "TDS", "money"),
     ("advance", "Advance", "money"),
+    ("emergencyLoan", "Emergency Term Loan", "money"),
     ("others", "Others", "money"),
     ("totalDeduction", "Total Deduction", "money"),
     ("net", "NET", "money"),
@@ -49,10 +51,15 @@ PRODUCTION_COLUMNS = [
     ("code", "Code", "text"),
     ("name", "Name", "text"),
     ("designation", "Designation", "text"),
-    ("salaryPerShift", "Rate / Shift", "money"),
+    # the salary structure (2026-12-05): Overall Shift Salary = Per-Day Shift Salary + Others, then what each part earned
+    ("shiftSalaryRate", "Per-Day Shift Salary", "money"),
+    ("othersRate", "Others / Shift", "money"),
+    ("salaryPerShift", "Overall Shift Salary", "money"),
     ("daysWorked", "Days Worked", "days"),
     ("absent", "Absent", "days"),
     ("shifts", "Shifts", "days"),
+    ("shiftSalaryAmount", "Shift Salary Earned", "money"),
+    ("othersAmount", "Others Earned", "money"),
     ("earned", "Earned Salary", "money"),
     ("pf", "PF", "money"),
     ("esi", "ESI", "money"),
@@ -73,11 +80,24 @@ STAFF_SUMS = {
     "esi",
     "tds",
     "advance",
+    "emergencyLoan",
     "others",
     "totalDeduction",
     "net",
 }
-PRODUCTION_SUMS = {"shifts", "earned", "pf", "esi", "tds", "advance", "others", "totalDeduction", "net"}
+PRODUCTION_SUMS = {
+    "shifts",
+    "shiftSalaryAmount",
+    "othersAmount",
+    "earned",
+    "pf",
+    "esi",
+    "tds",
+    "advance",
+    "others",
+    "totalDeduction",
+    "net",
+}
 
 
 @dataclass
@@ -99,6 +119,22 @@ class Section:
 
 def _dec(value) -> Decimal:
     return Decimal(str(value or 0))
+
+
+def statement_of(slip: StandaloneSalarySlip) -> dict:
+    """A saved slip's statement figures. A production slip saved before the salary structure (2026-12-05) has no
+    Per-Day Shift Salary / Others figures: its whole rate and earned salary are the Per-Day Shift Salary part, 0 Others
+    (exactly what it paid)."""
+    figures = slip.figures or {}
+    statement = dict(figures.get("statement") or {})
+    if figures.get("kind") == engine.KIND_PRODUCTION and "shiftSalaryAmount" not in statement:
+        statement.update(
+            shiftSalaryRate=statement.get("salaryPerShift"),
+            othersRate=0.0,
+            shiftSalaryAmount=statement.get("earned", 0),
+            othersAmount=0.0,
+        )
+    return statement
 
 
 def _section(
@@ -136,7 +172,7 @@ def _section(
             unit, dept = key
             lines.append(Line("heading", f"{dept} ({unit})" if several_units and unit else dept))
         emp = s.employee
-        statement = (s.figures or {}).get("statement") or {}
+        statement = statement_of(s)
         sno += 1
         values = {
             "sno": sno,

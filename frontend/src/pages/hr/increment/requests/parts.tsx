@@ -1,9 +1,16 @@
 import type { ReactNode } from "react";
 import { ArrowRight } from "lucide-react";
+import {
+  OTHERS_LABEL,
+  OVERALL_LABEL,
+  SHIFT_SALARY_LABEL,
+  productionSplitOrDefault,
+  type ProductionSplitValues,
+} from "@/lib/production-split";
 import { SPLIT_FIELDS, type SplitKey } from "@/lib/salary-split";
 import { cn } from "@/lib/utils";
 import { Pill } from "@/pages/hr/settlement/table-kit";
-import type { RevisionStatus, Split } from "./api";
+import type { RevisionKind, RevisionStatus, ShiftSplit, Split } from "./api";
 import { STATUS_TONE, STATUS_WORD, changeText, rupees, unitSuffix } from "./logic";
 
 /** A request's status as the shared pill (lib/statusTones). */
@@ -61,16 +68,89 @@ export function AmountChange({
   );
 }
 
-/** The current split beside the new one, component by component (a row only where either has an amount). */
-export function SplitCompare({
+/** Production (owner 2026-12-05): the Per-Day Shift Salary and Others, now beside new; the total is the Overall Shift
+ *  Salary. A side with no split recorded counts its whole amount as the Per-Day Shift Salary. */
+function ShiftSplitCompare({
   before,
   after,
-  testId = "split-compare",
+  testId,
 }: {
-  before: Split | null;
-  after: Split | null;
-  testId?: string;
+  before: ProductionSplitValues | null;
+  after: ProductionSplitValues | null;
+  testId: string;
 }) {
+  const rows: { key: keyof ProductionSplitValues; label: string }[] = [
+    { key: "shiftSalary", label: SHIFT_SALARY_LABEL },
+    { key: "others", label: OTHERS_LABEL },
+  ];
+  const cell = (s: ProductionSplitValues | null, key: keyof ProductionSplitValues) =>
+    s ? rupees(Number(s[key] || 0)) : "—";
+  const total = (s: ProductionSplitValues | null) =>
+    s ? Math.round((Number(s.shiftSalary || 0) + Number(s.others || 0)) * 100) / 100 : null;
+  return (
+    <div className="overflow-hidden rounded-xl border" data-testid={testId}>
+      <table className="w-full text-sm">
+        <thead className="bg-slate-50 text-xs text-muted-foreground">
+          <tr>
+            <th className="px-3 py-2 text-left font-medium">Component</th>
+            <th className="px-3 py-2 text-right font-medium">Now</th>
+            <th className="px-3 py-2 text-right font-medium">New</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y">
+          {rows.map(({ key, label }) => {
+            const changed = Number(before?.[key] || 0) !== Number(after?.[key] || 0);
+            return (
+              <tr key={key} data-testid={`${testId}-${key}`}>
+                <td className="px-3 py-1.5 text-slate-700">{label}</td>
+                <td className="px-3 py-1.5 text-right tabular-nums text-muted-foreground">{cell(before, key)}</td>
+                <td
+                  className={cn(
+                    "px-3 py-1.5 text-right tabular-nums",
+                    changed ? "font-semibold text-slate-900" : "text-slate-700",
+                  )}
+                >
+                  {cell(after, key)}
+                </td>
+              </tr>
+            );
+          })}
+          <tr className="bg-slate-50/70 font-semibold" data-testid={`${testId}-overall`}>
+            <td className="px-3 py-1.5">{OVERALL_LABEL}</td>
+            <td className="px-3 py-1.5 text-right tabular-nums">{rupees(total(before))}</td>
+            <td className="px-3 py-1.5 text-right tabular-nums">{rupees(total(after))}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/** The current split beside the new one, component by component (a row only where either has an amount). Production:
+ *  the Per-Day Shift Salary and Others (`beforeAmount` / `afterAmount` stand in when a side has no split recorded). */
+export function SplitCompare({
+  before: rawBefore,
+  after: rawAfter,
+  testId = "split-compare",
+  kind = "staff",
+  beforeAmount = null,
+  afterAmount = null,
+}: {
+  before: Split | ShiftSplit | null;
+  after: Split | ShiftSplit | null;
+  testId?: string;
+  kind?: RevisionKind;
+  beforeAmount?: number | null;
+  afterAmount?: number | null;
+}) {
+  if (kind === "production") {
+    const shiftBefore = productionSplitOrDefault(rawBefore, beforeAmount);
+    const shiftAfter = productionSplitOrDefault(rawAfter, afterAmount);
+    if (!shiftBefore && !shiftAfter) return null;
+    return <ShiftSplitCompare before={shiftBefore} after={shiftAfter} testId={testId} />;
+  }
+  const before = rawBefore as Split | null;
+  const after = rawAfter as Split | null;
   if (!before && !after) return null;
   const rows = SPLIT_FIELDS.filter(({ key }) => Number(before?.[key] ?? 0) !== 0 || Number(after?.[key] ?? 0) !== 0);
   const total = (s: Split | null) => (s ? SPLIT_FIELDS.reduce((n, f) => n + Number(s[f.key] ?? 0), 0) : null);

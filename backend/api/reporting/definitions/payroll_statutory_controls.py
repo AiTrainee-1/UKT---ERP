@@ -550,10 +550,12 @@ def _run_recon(ctx) -> ReportResult:
             problems.append(f"net Rs. {dec(s.net_salary):,.2f} != gross + OT - deductions (Rs. {expected_net:,.2f})")
         late = dec(s.other_deductions) if typ == STAFF else dec(s.bd_penalty)
         parts = dec(s.pf_deduction) + dec(s.esi_deduction) + dec(s.tds_deduction) + dec(s.advance_deduction) + late
+        # the staff Emergency Term Loan EMIs (2026-12-05) are a deduction of their own inside the total
+        parts += dec(getattr(s, "emergency_loan_deduction", 0))
         if abs(parts - dec(s.total_deductions)) > _TOL:
             problems.append(
-                f"total deductions Rs. {dec(s.total_deductions):,.2f} != PF + ESI + TDS + advance + late "
-                f"(Rs. {parts:,.2f})"
+                f"total deductions Rs. {dec(s.total_deductions):,.2f} != PF + ESI + TDS + advance + Emergency Term Loan "
+                f"+ late (Rs. {parts:,.2f})"
             )
         if problems:
             text = "; ".join(problems)
@@ -602,7 +604,8 @@ def _run_recon(ctx) -> ReportResult:
         "recomputed without overtime (fixed since; such rows are still found here); a month generated again after its advance "
         "instalments were processed lost the slip's advance deduction before 5 Nov 2026 (fixed since; such slips are still found "
         "here until the month is generated again). Arithmetic checks use a Rs. 0.01 tolerance: total deductions must equal PF + ESI + TDS + advance + "
-        "late (production late penalties sit inside total deductions).",
+        "Emergency Term Loan + late (production late penalties sit inside total deductions; the Emergency Term Loan EMIs are "
+        "staff only).",
         "Variance (payroll - slip) is shown on the 'Net differs' finding only; the other findings of the same slip "
         "repeat its figures without a variance, so the Variance total and the 'Net variance' card count each "
         "difference once.",

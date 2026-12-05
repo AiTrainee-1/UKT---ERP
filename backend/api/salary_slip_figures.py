@@ -8,7 +8,7 @@ the slip. This module builds the slip's figures from that very same row, so the 
 
     Earnings    Basic salary / PTRL / Others Allow (the salary split, they add up to the monthly Total), less the
                 Lop & PS amount (pay not earned), plus OT and Bonus = E salary
-    Deductions  Advance, ESI, PF, TDS, Others = Total Deduction
+    Deductions  Advance, Emergency Term Loan (staff, 2026-12-05), ESI, PF, TDS, Others = Total Deduction
     NET         the payroll's saved net (the statement's NET)
     Days        Present, CL, LOP, HD, Total Days (staff); days worked, absent, late, shifts (production)
 
@@ -60,7 +60,8 @@ def _tds_label(slip, payroll) -> str:
 
 def _deduction_lines(values: dict, slip, payroll) -> list[tuple[str, Decimal]]:
     lines = []
-    for key, label in (("advance", "Advance"), ("esi", "ESI"), ("pf", "PF")):
+    # the Emergency Term Loan EMI(s) (staff, 2026-12-05) are a line of their own, right after the advance
+    for key, label in (("advance", "Advance"), ("emergencyLoan", "Emergency Term Loan"), ("esi", "ESI"), ("pf", "PF")):
         if _dec(values.get(key)):
             lines.append((label, _dec(values.get(key))))
     if _dec(values.get("tds")):
@@ -171,8 +172,21 @@ def _from_row(slip, payroll, v: dict, kind: str) -> SlipFigures:
             ("HD (half days)", _days(v["hd"])),
         ]
     else:
+        from .production_pay_split import earning_lines
+
         shifts = _dec(v.get("shifts"))
-        earnings.append((f"Pay for {_days(shifts)} shifts at {_dec(v.get('rate')):,.2f}", gross))
+        # the salary structure (2026-12-05): the shift pay as its Per-Day Shift Salary and Others parts (the statement
+        # row's split; Others only when it paid anything), adding up to the gross
+        if "shiftSalaryAmount" in v:
+            split = {
+                "shiftSalary": v.get("shiftSalaryRate"),
+                "others": v.get("othersRate"),
+                "shiftSalaryAmount": v["shiftSalaryAmount"],
+                "othersAmount": v.get("othersAmount") or 0,
+            }
+        else:
+            split = {"shiftSalary": v.get("rate"), "others": 0, "shiftSalaryAmount": gross, "othersAmount": 0}
+        earnings.extend((label, amount) for _key, label, amount in earning_lines(shifts, split))
         days = [
             ("Days worked", _days(v["worked"]) if v.get("worked") is not None else "-"),
             ("Absent", _days(v["absent"]) if v.get("absent") is not None else "-"),
@@ -209,7 +223,7 @@ def _bonus_lines(slip, bonus: Decimal) -> list[tuple[str, Decimal]]:
 
 
 def _tiffin_label(slip) -> str:
-    """"Tiffin allowance (3 days x 30.00)" from the slip's breakdown (production_tiffin.py), else just the name."""
+    """ "Tiffin allowance (3 days x 30.00)" from the slip's breakdown (production_tiffin.py), else just the name."""
     block = ((getattr(slip, "breakdown_details", None) or {}).get("tiffin")) or {}
     days, rate = block.get("eligibleDays"), block.get("amountPerDay")
     if days and rate:
@@ -219,6 +233,8 @@ def _tiffin_label(slip) -> str:
 
 def _from_slip(slip) -> SlipFigures:
     """A slip with no payroll behind it (the Settings preview, a legacy row): its own stored figures, zero lines left out."""
+    from .payroll_insights import emergency_loan_of
+
     earnings = [("Basic salary", _dec(slip.basic))]
     for label, value in (
         ("HRA", slip.hra),
@@ -230,6 +246,7 @@ def _from_slip(slip) -> SlipFigures:
             earnings.append((label, _dec(value)))
     values = {
         "advance": slip.advance_deduction,
+        "emergencyLoan": emergency_loan_of(slip),
         "esi": slip.esi_deduction,
         "pf": slip.pf_deduction,
         "tds": slip.tds_deduction,

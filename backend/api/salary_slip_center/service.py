@@ -9,6 +9,7 @@ from django.utils import timezone
 
 from ..compensation_shared import parse_join_date
 from ..models import Department, Designation, Employee, StandaloneSalaryHold, StandaloneSalarySlip
+from ..salary_revision import production_split
 from ..salary_revision.history import staff_salaries_for_month
 from ..unit_labels import unit_label
 from . import engine
@@ -91,6 +92,8 @@ def page_rows(employees, month: int, year: int) -> list[dict]:
                 "salaryPerShift": (
                     float(emp.salary_per_shift) if kind == engine.KIND_PRODUCTION and emp.salary_per_shift else None
                 ),
+                # (2026-12-05) the profile's Overall Shift Salary as Per-Day Shift Salary + Others (production only)
+                "productionSplit": production_split.api_json(emp) if kind == engine.KIND_PRODUCTION else None,
                 "payIssue": engine.pay_issue(emp),
                 "bankAccountMasked": engine.mask_account(emp.bank_account),
                 "bankIssue": engine.bank_issue(emp),

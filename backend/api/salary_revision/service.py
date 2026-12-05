@@ -206,7 +206,7 @@ def approver_for(kind: str, emp) -> Approver:
 
 
 def _amount(raw, kind: str) -> Decimal:
-    label = "The new salary" if kind == R.KIND_STAFF else "The new rate per shift"
+    label = "The new salary" if kind == R.KIND_STAFF else "The new Overall Shift Salary"
     try:
         value = Decimal(str(raw).strip())
     except (InvalidOperation, TypeError, ValueError):
@@ -269,8 +269,15 @@ def clean(kind: str, emp, data: dict, today: date, exclude: int | None = None) -
     if rtype not in TYPE_LABELS:
         raise RevisionError("Choose increment, promotion or salary correction.", field="type")
     current = current_amount(kind, emp)
-    new_amount = _amount(data.get("newAmount"), kind)
-    word = "salary" if kind == R.KIND_STAFF else "rate per shift"
+    raw_amount = data.get("newAmount")
+    if kind == R.KIND_PRODUCTION and raw_amount in (None, "") and data.get("newSplit") not in (None, ""):
+        # the production form may send only the two parts: the new Overall Shift Salary is Per-Day Shift Salary + Others
+        sent, error = production_split.parse(data.get("newSplit"))
+        if error:
+            raise RevisionError(error, field="newSplit")
+        raw_amount = sent[production_split.SHIFT] + sent[production_split.OTHERS_KEY]
+    new_amount = _amount(raw_amount, kind)
+    word = "salary" if kind == R.KIND_STAFF else "Overall Shift Salary"
 
     # the split of the new amount
     if kind == R.KIND_STAFF:

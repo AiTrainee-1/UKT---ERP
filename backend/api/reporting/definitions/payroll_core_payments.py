@@ -535,6 +535,7 @@ DEDUCTION_SUM = (
     "esiDeduction",
     "tdsDeduction",
     "advanceDeduction",
+    "emergencyLoanDeduction",
     "lateDeduction",
     "otherDeductions",
     "totalDeductions",
@@ -545,6 +546,7 @@ HEAD_KEYS = {
     "esi": "esiDeduction",
     "tds": "tdsDeduction",
     "advance": "advanceDeduction",
+    "emergency": "emergencyLoanDeduction",
     "late": "lateDeduction",
     "other": "otherDeductions",
 }
@@ -571,6 +573,8 @@ def _deduction_run(ctx) -> ReportResult:
                 "esiDeduction": d["esi"],
                 "tdsDeduction": d["tds"],
                 "advanceDeduction": d["advance"],
+                # (2026-12-05) the Emergency Term Loan EMI(s): their own column (staff), never in Other / manual
+                "emergencyLoanDeduction": None if d["production"] else d["emergency_loan"],
                 "lateDeduction": d["late"],
                 "otherDeductions": d["other"],
                 "totalDeductions": d["total_deductions"],
@@ -607,6 +611,7 @@ def _deduction_run(ctx) -> ReportResult:
         {"label": "ESI", "value": col("esiDeduction"), "format": "currency"},
         {"label": "TDS", "value": col("tdsDeduction"), "format": "currency"},
         {"label": "Advance recovery", "value": col("advanceDeduction"), "format": "currency"},
+        {"label": "Emergency Term Loan", "value": col("emergencyLoanDeduction"), "format": "currency"},
         {"label": "Late deduction", "value": col("lateDeduction"), "format": "currency"},
         {"label": "Other / manual", "value": col("otherDeductions"), "format": "currency"},
         {"label": "Employees with deductions", "value": with_ded, "format": "integer"},
@@ -616,7 +621,8 @@ def _deduction_run(ctx) -> ReportResult:
         "Deduction % = total deductions / total earnings (gross pay + overtime); the summary card uses every slip of the "
         "selection, including the ones the Deduction head filter hides. Late deduction comes from the slip's "
         "late-detection snapshot (production slips keep it only inside total deductions); Other / manual = total less "
-        "PF, ESI, TDS, advance and late - normally zero, so a value there points to a legacy or manually edited slip.",
+        "PF, ESI, TDS, advance, Emergency Term Loan and late - normally zero, so a value there points to a legacy or "
+        "manually edited slip. Emergency Term Loan is the month's Emergency Term Loan EMI(s) (staff only).",
         "PF and ESI are deducted only from Co Emp employees; TDS only from employees added to TDS (a percentage of their "
         "earned gross). The TDS column is 0 for everyone else.",
         "Absence and unpaid leave are NOT deduction lines: they are already reduced from the pro-rated gross pay.",
@@ -632,6 +638,7 @@ def _deduction_run(ctx) -> ReportResult:
                 ("ESI", "esiDeduction"),
                 ("TDS", "tdsDeduction"),
                 ("Advance", "advanceDeduction"),
+                ("Emergency Term Loan", "emergencyLoanDeduction"),
                 ("Late", "lateDeduction"),
                 ("Other", "otherDeductions"),
             )
@@ -668,6 +675,7 @@ register(
                     ("esi", "ESI"),
                     ("tds", "TDS"),
                     ("advance", "Advance recovery"),
+                    ("emergency", "Emergency Term Loan"),
                     ("late", "Late deduction"),
                     ("other", "Other / manual"),
                     ("all", "All slips"),
@@ -692,6 +700,7 @@ register(
             _cur("esiDeduction", "ESI"),
             _cur("tdsDeduction", "TDS"),
             _cur("advanceDeduction", "Advance"),
+            _cur("emergencyLoanDeduction", "Emergency Term Loan"),
             _cur("lateDeduction", "Late deduction"),
             _cur("otherDeductions", "Other / manual"),
             _cur("totalDeductions", "Total deductions", 1.5),

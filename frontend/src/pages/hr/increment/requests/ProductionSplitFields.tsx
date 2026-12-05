@@ -1,97 +1,102 @@
-import { CheckCircle2, RotateCcw } from "lucide-react";
-import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { PRODUCTION_OTHERS, checkProductionSplit } from "@/lib/production-split";
-import { rupees, type SplitKey, type SplitValues } from "@/lib/salary-split";
+import {
+  OTHERS_LABEL,
+  OVERALL_LABEL,
+  PRODUCTION_PAY_HINT,
+  SHIFT_SALARY_LABEL,
+  checkProductionSplit,
+  type ProductionSplitKey,
+  type ProductionSplitValues,
+} from "@/lib/production-split";
+import { rupees } from "@/lib/salary-split";
 import { cn } from "@/lib/utils";
 
 /**
- * A production rate's split (lib/production-split.ts): Basic and the optional others, which must add up to the rate per
- * shift exactly. Descriptive only: production pay is still shifts worked × the rate.
+ * A production worker's salary structure (lib/production-split.ts, owner 2026-12-05): the Per-Day Shift Salary and Others
+ * typed in, and the Overall Shift Salary they make (= what one shift pays) shown live. Production pay is earned shifts ×
+ * the Overall Shift Salary; PF / ESI are worked out on the Per-Day Shift Salary part only.
  */
 export default function ProductionSplitFields({
-  rate,
   values,
   onChange,
-  onReset,
+  showErrors = false,
+  hint = true,
+  labelPrefix = "",
+  labelClassName = "text-xs",
+  idPrefix = "psplit",
   testId = "production-split",
+  className,
 }: {
-  rate: string;
-  values: SplitValues;
-  onChange: (key: SplitKey, value: string) => void;
-  /** Put the whole rate back in Basic. */
-  onReset: () => void;
+  values: ProductionSplitValues;
+  onChange: (key: ProductionSplitKey, value: string) => void;
+  /** Show every problem (after a Save was tried); otherwise only a box holding something that is not an amount. */
+  showErrors?: boolean;
+  /** The one-line "Pay = earned shifts × ..." note under the boxes. */
+  hint?: boolean;
+  /** Put before each label ("New " on the raise form). */
+  labelPrefix?: string;
+  labelClassName?: string;
+  idPrefix?: string;
   testId?: string;
+  className?: string;
 }) {
-  const check = checkProductionSplit(rate, values);
-  const haveRate = check.ratePaise !== null && check.ratePaise > 0;
-  const field = (key: SplitKey, label: string) => (
-    <div key={key} className="space-y-1">
-      <Label className="text-xs" htmlFor={`psplit-${key}`}>
-        {label} (₹)
-      </Label>
-      <Input
-        id={`psplit-${key}`}
-        type="text"
-        inputMode="decimal"
-        autoComplete="off"
-        value={values[key]}
-        onChange={(e) => onChange(key, e.target.value)}
-        aria-invalid={haveRate && check.fieldErrors[key] ? true : undefined}
-        data-testid={`psplit-input-${key}`}
-      />
-      {haveRate && check.fieldErrors[key] && (
-        <p className="text-[11px] text-red-600" role="alert">
-          {check.fieldErrors[key]}
-        </p>
-      )}
-    </div>
-  );
-  return (
-    <div
-      className={cn(
-        "space-y-3 rounded-xl border p-3.5",
-        haveRate && !check.ok ? "border-red-300 bg-red-50/40" : "border-border bg-muted/20",
-      )}
-      data-testid={testId}
-    >
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <p className="text-xs font-semibold text-muted-foreground">Basic and other components</p>
-        <Button type="button" variant="ghost" size="sm" className="h-7 gap-1 px-2 text-xs" onClick={onReset}>
-          <RotateCcw size={12} aria-hidden /> All in Basic
-        </Button>
-      </div>
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        {field("basic", "Basic")}
-        {PRODUCTION_OTHERS.map((f) => field(f.key, f.label))}
-      </div>
-      <div
-        className={cn(
-          "flex items-center justify-between rounded-lg px-3 py-2 text-xs font-semibold",
-          !haveRate
-            ? "bg-muted text-muted-foreground"
-            : check.ok
-              ? "bg-green-50 text-green-800"
-              : "bg-red-100 text-red-800",
+  const check = checkProductionSplit(values);
+  const errorOf = (key: ProductionSplitKey) => {
+    const e = check.fieldErrors[key];
+    if (!e) return null;
+    return showErrors || String(values[key] ?? "").trim() ? e : null;
+  };
+  const field = (key: ProductionSplitKey, label: string, required: boolean) => {
+    const error = errorOf(key);
+    return (
+      <div className="space-y-1">
+        <Label className={labelClassName} htmlFor={`${idPrefix}-${key}`}>
+          {labelPrefix}
+          {label} (₹){required ? " *" : ""}
+        </Label>
+        <Input
+          id={`${idPrefix}-${key}`}
+          type="text"
+          inputMode="decimal"
+          autoComplete="off"
+          placeholder={key === "others" ? "0" : "e.g. 350"}
+          value={values[key]}
+          onChange={(e) => onChange(key, e.target.value)}
+          aria-invalid={error ? true : undefined}
+          data-testid={`${testId}-${key}`}
+        />
+        {error && (
+          <p className="text-[11px] text-red-600" role="alert">
+            {error}
+          </p>
         )}
-        data-testid={`${testId}-total`}
-      >
-        <span>Total {haveRate ? `(must be ${rupees(check.ratePaise!)})` : ""}</span>
-        <span className="flex items-center gap-1.5 tabular-nums">
-          {rupees(check.sumPaise)}
-          {haveRate &&
-            (check.ok ? (
-              <CheckCircle2 size={13} aria-hidden />
-            ) : (
-              check.difference !== 0 && (
-                <span className="font-medium">
-                  — {rupees(Math.abs(check.difference))} {check.difference < 0 ? "over" : "short"}
-                </span>
-              )
-            ))}
-        </span>
       </div>
+    );
+  };
+  return (
+    <div className={cn("space-y-2", className)} data-testid={testId}>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        {field("shiftSalary", SHIFT_SALARY_LABEL, true)}
+        {field("others", OTHERS_LABEL, false)}
+        <div className="space-y-1">
+          <p className={cn("font-medium leading-none", labelClassName)}>
+            {labelPrefix}
+            {OVERALL_LABEL} (₹)
+          </p>
+          <div
+            className="flex h-9 items-center justify-between gap-2 rounded-md border border-dashed bg-muted/40 px-3 text-sm"
+            aria-live="polite"
+            data-testid={`${testId}-overall`}
+          >
+            <span className="font-semibold tabular-nums text-slate-900">
+              {check.overallPaise !== null ? rupees(check.overallPaise) : "—"}
+            </span>
+            <span className="text-[11px] text-muted-foreground">a shift</span>
+          </div>
+        </div>
+      </div>
+      {hint && <p className="text-[11px] text-muted-foreground">{PRODUCTION_PAY_HINT}</p>}
     </div>
   );
 }

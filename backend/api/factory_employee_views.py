@@ -37,6 +37,7 @@ from .clock import ist_today
 from .compensation_shared import parse_join_date
 from .models import AuditLog, Employee, EmployeeShiftAssignment, FactoryLabel, HRUser
 from .salary_revision import lock as salary_lock
+from .salary_revision import production_split
 from .unit_labels import unit_label
 
 KEY = "employees.factory"
@@ -115,7 +116,7 @@ def payroll_issue(emp: Employee) -> str | None:
     """What keeps this employee out of their payroll (None = nothing)."""
     if emp.employment_type == Employee.EMPLOYMENT_TYPE_PRODUCTION:
         if not emp.salary_per_shift or emp.salary_per_shift <= 0:
-            return "No salary per shift"
+            return "No shift salary"
         if not emp.production_pay_cycle:
             return "No pay cycle (in no Production Payroll yet)"
         return None
@@ -150,6 +151,8 @@ def row_json(emp: Employee, shift: EmployeeShiftAssignment | None) -> dict:
         "joinDate": joined.isoformat() if joined else None,
         "salaryAmount": float(emp.salary_amount) if emp.salary_amount is not None else None,
         "salaryPerShift": float(emp.salary_per_shift) if emp.salary_per_shift is not None else None,
+        # the Overall Shift Salary's two parts, Per-Day Shift Salary + Others (salary_revision/production_split.py)
+        "productionSplit": production_split.api_json(emp) if emp.employment_type == "production" else None,
         "productionPayCycle": emp.production_pay_cycle,
         "shift": (
             {
@@ -650,7 +653,10 @@ def _money(raw, label: str):
 def _salary_body(production: bool, salary, rate, data: dict) -> dict:
     """The salary figures this Set payroll call would write, in the shape salary_revision.lock.refusal reads."""
     if production:
-        return {"salaryPerShift": rate} if rate else {}
+        body = {"salaryPerShift": rate} if rate else {}
+        if rate and data.get("productionSplit") not in (None, ""):
+            body["productionSplit"] = data.get("productionSplit")
+        return body
     body = {}
     if salary is not None:
         body["salaryAmount"] = salary
@@ -663,7 +669,8 @@ def _salary_body(production: bool, salary, rate, data: dict) -> dict:
 @require_hr
 def factory_payroll(request: Request) -> Response:
     """POST employees/factory/payroll {employeeIds, category: staff|production, payCycle (production: weekly | biweekly |
-    monthly), salaryAmount? + salaryBreakup? (staff), salaryPerShift? (production), confirm?, reason?}"""
+    monthly), salaryAmount? + salaryBreakup? (staff), salaryPerShift? + productionSplit? {shiftSalary, others}
+    (production; the Overall Shift Salary and its two parts), confirm?, reason?}"""
     from . import org_category, salary_split
     from .branch_scope import get_branch_scope
     from .production_cycles import CYCLE_LABELS, CYCLES
@@ -686,9 +693,19 @@ def factory_payroll(request: Request) -> Response:
     if not production:
         cycle = None
     salary, problem = _money(data.get("salaryAmount"), "The monthly salary")
-    rate, problem2 = _money(data.get("salaryPerShift"), "The salary per shift")
+    rate, problem2 = _money(data.get("salaryPerShift"), "The Overall Shift Salary")
     if problem or problem2:
         return _error(problem or problem2)
+    rate_parts = None
+    if production and data.get("productionSplit") not in (None, ""):
+        if rate is None:  # only the two parts sent: the Overall Shift Salary is their total
+            sent, problem3 = production_split.parse(data.get("productionSplit"))
+            if problem3:
+                return _error(problem3)
+            rate = sent[production_split.SHIFT] + sent[production_split.OTHERS_KEY]
+        rate_parts, problem3 = production_split.resolve(rate, data.get("productionSplit"), None)
+        if problem3:
+            return _error(problem3)
 
     emps = list(Employee.objects.filter(pk__in=ids).select_related("department", "designation"))
     refused = []
@@ -696,7 +713,7 @@ def factory_payroll(request: Request) -> Response:
     for e in emps:
         if production and not (rate or (e.salary_per_shift and e.salary_per_shift > 0)):
             refused.append({"employeeId": e.id, "code": e.employee_code, "name": _name(e),
-                            "reason": "Enter the salary per shift."})  # fmt: skip
+                            "reason": "Enter the Per-Day Shift Salary."})  # fmt: skip
         elif not production and not (salary or (e.salary_amount and e.salary_amount > 0)):
             refused.append({"employeeId": e.id, "code": e.employee_code, "name": _name(e),
                             "reason": "Enter the monthly salary."})  # fmt: skip
@@ -732,8 +749,10 @@ def factory_payroll(request: Request) -> Response:
             before = (e.employment_type, e.production_pay_cycle)
             e.employment_type = category
             if production:
-                if rate:
+                if rate and not (e.salary_per_shift and e.salary_per_shift > 0):
+                    # a first rate (the lock refused any change of one already set), with its split when one was sent
                     e.salary_per_shift = rate
+                    e.production_split = production_split.to_json(rate_parts)
             elif salary or data.get("salaryBreakup") is not None:
                 stored = salary_split.breakup_of(e)
                 changed = salary is not None and (e.salary_amount is None or salary != e.salary_amount)

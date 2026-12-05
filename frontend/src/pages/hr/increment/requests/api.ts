@@ -4,14 +4,17 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { customFetch } from "@/lib/api-client/custom-fetch";
-import type { SalaryBreakup } from "@/lib/salary-split";
+import type { ProductionSplitBody, ProductionSplitJson } from "@/lib/production-split";
+import type { SalaryBreakup, SplitKey } from "@/lib/salary-split";
 
 export type RevisionKind = "staff" | "production";
 export type RevisionType = "increment" | "promotion" | "correction";
 export type RevisionStatus = "draft" | "pending" | "approved" | "rejected" | "applied" | "cancelled";
 
-/** The eight components (staff: the 50% + 50% split of the monthly salary; production: Basic + others = the rate). */
+/** Staff: the eight components of the 50% + 50% split of the monthly salary. */
 export type Split = SalaryBreakup;
+/** Production (owner 2026-12-05): the Overall Shift Salary's two parts, Per-Day Shift Salary + Others. */
+export type ShiftSplit = ProductionSplitJson;
 
 export type ChannelStatus = {
   status: "sent" | "blocked" | "failed" | "skipped" | "queued";
@@ -62,8 +65,9 @@ export type Revision = {
   changeAmount: number;
   changePercent: number | null;
   amountUnit: "month" | "shift";
-  previousSplit: Split | null;
-  newSplit: Split | null;
+  /** Staff: the eight components; production: {shiftSalary, others}. */
+  previousSplit: Split | ShiftSplit | null;
+  newSplit: Split | ShiftSplit | null;
   effectiveDate: string;
   effectiveFromLabel: string | null;
   reason: string;
@@ -124,7 +128,8 @@ export type CheckEmployee = {
   branchName: string | null;
   employmentType: string | null;
   currentAmount: number | null;
-  currentSplit: Split | null;
+  /** Staff: the eight components; production: {shiftSalary, others}. */
+  currentSplit: Split | ShiftSplit | null;
   status: string | null;
 };
 
@@ -144,7 +149,8 @@ export type RevisionInput = {
   employeeId?: number;
   type: RevisionType;
   newAmount: string;
-  newSplit?: Record<keyof Split, string>;
+  /** Staff: the eight components; production: the new Per-Day Shift Salary and Others (their total = newAmount). */
+  newSplit?: Record<SplitKey, string> | ProductionSplitBody;
   effectiveDate: string;
   reason: string;
   newDepartmentId?: number | null;

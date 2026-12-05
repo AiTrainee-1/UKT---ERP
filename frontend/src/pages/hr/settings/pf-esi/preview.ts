@@ -9,9 +9,11 @@ import { divRoundHalfUp, percentOf, toPaise } from "../payroll/preview";
  *   - the first rule (list order) whose range holds that amount applies, both ends included, a Maximum of 0 meaning no
  *     upper limit; no match means no deduction;
  *   - the deduction is the rule's percentage of the FIRST portion (Basic + DA + Retaining Allowance) of the period's pay,
- *     prorated like Basic: for staff the salary's first half x days paid / working days, for production half of the pay
- *     earned in the period.
- * The example uses the automatic 50% split (Basic, DA and Retaining Allowance share the first half equally); an
+ *     prorated like Basic: for staff the salary's first half x days paid / working days;
+ *   - for production (owner 2026-12-05, pf_esi.production_shares) Basic and the first portion are both the Per-Day Shift
+ *     Salary part of the pay (Overall Shift Salary = Per-Day Shift Salary + Others; Others never counts): the rules test
+ *     that part scaled to a month and the deduction is taken from that part of the period's pay.
+ * The staff example uses the automatic 50% split (Basic, DA and Retaining Allowance share the first half equally); an
  * employee's recorded split can differ. Money is whole paise, rounded half up like the engine.
  */
 
@@ -30,13 +32,16 @@ export function staffAmounts(monthlyPaise: number): SampleAmounts {
   return { basic: paise("basic"), first_portion: first, total: monthlyPaise };
 }
 
-/** A production worker's amounts: the monthly-equivalent earnings, and the automatic split's shares of them (Basic 1/6, first portion 1/2). */
-export function productionAmounts(monthlyEquivalentPaise: number): SampleAmounts {
-  return {
-    basic: divRoundHalfUp(monthlyEquivalentPaise, 6),
-    first_portion: divRoundHalfUp(monthlyEquivalentPaise, 2),
-    total: monthlyEquivalentPaise,
-  };
+/**
+ * A production worker's amounts: the monthly-equivalent earnings (`total`), and the Per-Day Shift Salary part of them as
+ * both Basic and the first portion (all of it when no part is given: a worker with no Others).
+ */
+export function productionAmounts(
+  monthlyEquivalentPaise: number,
+  shiftPartPaise: number = monthlyEquivalentPaise,
+): SampleAmounts {
+  const shift = Math.max(0, Math.min(shiftPartPaise, monthlyEquivalentPaise));
+  return { basic: shift, first_portion: shift, total: monthlyEquivalentPaise };
 }
 
 export type RuleMatch = { index: number; rule: PreviewRule; tested: number };
@@ -105,17 +110,26 @@ export function staffExample(input: {
 export const PERIOD_FACTORS = { weekly: 4, biweekly: 2, monthly: 1 } as const;
 export type ProductionPeriod = keyof typeof PERIOD_FACTORS;
 
-/** A production worker who earned `periodPay` rupees in a pay period on `cycle`. */
+/**
+ * A production worker who earned `periodPay` rupees in a pay period on `cycle`, `shiftPart` rupees of it being the
+ * Per-Day Shift Salary part (the rest is Others); without `shiftPart` all of the pay is shift salary.
+ */
 export function productionExample(input: {
   periodPay: number;
+  shiftPart?: number | null;
   cycle: ProductionPeriod;
   pfRules: PreviewRule[];
   esiRules: PreviewRule[];
 }): Example & { periodPaise: number; monthlyEquivalent: number } {
   const periodPaise = toPaise(input.periodPay);
-  const monthlyEquivalent = periodPaise * PERIOD_FACTORS[input.cycle];
-  const amounts = productionAmounts(monthlyEquivalent);
-  const base = divRoundHalfUp(periodPaise, 2);
+  const factor = PERIOD_FACTORS[input.cycle];
+  const monthlyEquivalent = periodPaise * factor;
+  const shiftPaise =
+    input.shiftPart === null || input.shiftPart === undefined
+      ? periodPaise
+      : Math.max(0, Math.min(toPaise(input.shiftPart), periodPaise));
+  const amounts = productionAmounts(monthlyEquivalent, shiftPaise * factor);
+  const base = shiftPaise;
   const pf = deduct(input.pfRules, amounts, base);
   const esi = deduct(input.esiRules, amounts, base);
   return { amounts, base, pf, esi, total: pf.amount + esi.amount, periodPaise, monthlyEquivalent };

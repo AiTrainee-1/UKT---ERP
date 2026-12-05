@@ -55,6 +55,9 @@ export type SalarySlipItem = {
   /** The percentage the TDS was worked out with (null / absent when the slip has no TDS). */
   tdsPercent?: number | null;
   advanceDeduction: number;
+  /** (2026-12-05) The Emergency Term Loan EMI(s): a deduction of its own, never inside the advance or the others (0 when
+   *  none; absent from an older server). */
+  emergencyLoanDeduction?: number;
   otherDeductions: number;
   totalDeductions: number;
   netSalary: number;
@@ -157,6 +160,40 @@ export type PayrollBreakdownDay = DayCompensationMarker & {
   lastPunch?: string | null;
 };
 
+/**
+ * The production salary structure (owner 2026-12-05): the Overall Shift Salary = Per-Day Shift Salary + Others (e.g. 350 +
+ * 100 = 450). Pay is unchanged (shifts x the overall rate); the block says what each part paid. `shiftSalaryAmount +
+ * othersAmount` = the row's gross wages. A rate is null only on a merged row (a Missed Payroll entry of several parts, a
+ * consolidated line) whose parts had different rates. Read it through `components/payroll/kit/rate-split.ts`, which
+ * falls back for a row worked out before the structure existed.
+ */
+export type RateSplit = {
+  shiftSalary: number | null;
+  others: number | null;
+  overall: number | null;
+  shiftSalaryAmount: number;
+  othersAmount: number;
+};
+
+/** A production worker's split on the profile now (the employee API's `productionSplit`); null without a rate. */
+export type ProductionSplitNow = {
+  shiftSalary: number;
+  others: number;
+  overall: number;
+  /** False: nothing was recorded, so the whole rate is the Per-Day Shift Salary and Others is 0. */
+  recorded: boolean;
+};
+
+/** One Emergency Term Loan EMI a staff payroll deducted (breakdown `deductions.emergencyLoanDetails`, 2026-12-05). */
+export type EmergencyLoanSlipDetail = {
+  loanId: number;
+  loanNumber: string;
+  repaymentId: number;
+  instalment: number;
+  of: number;
+  amount: number;
+};
+
 export type PayrollBreakdown = {
   type: "staff" | "production";
   // Which attendance calculation produced this payroll (strict | simple)
@@ -194,6 +231,8 @@ export type PayrollBreakdown = {
   }[];
   // current shift-based payroll only
   salaryPerShift?: number;
+  // production (2026-12-05): Per-Day Shift Salary + Others and what each paid; absent on rows generated before
+  rateSplit?: RateSplit | null;
   days: PayrollBreakdownDay[];
   summary: {
     // staff
@@ -230,6 +269,11 @@ export type PayrollBreakdown = {
     totalSessions?: number;
     totalShifts?: number;
     salaryPerShift?: number;
+    // production (2026-12-05): the two parts of the rate and what each paid (absent on older rows)
+    shiftSalaryRate?: number | null;
+    othersRate?: number | null;
+    shiftSalaryAmount?: number;
+    othersAmount?: number;
   };
   deductions: {
     pf?: number;
@@ -246,6 +290,10 @@ export type PayrollBreakdown = {
     statutory?: PayrollStatutory | null;
     advances: number;
     advanceDetails: { advanceId: number; repaymentId: number; amount: number; notes?: string | null }[];
+    /** (2026-12-05, staff) The month's Emergency Term Loan EMI(s): their own line (0 when none; absent on a payroll
+     *  generated before them and on production). */
+    emergencyTermLoan?: number;
+    emergencyLoanDetails?: EmergencyLoanSlipDetail[];
     lateShiftPenalty?: number;
     // Staff: combined Morning Late-In / Evening Early-Out / excess-Permission
     // pool — see PayrollSettings.late_free_allowance / late_deduction_slabs.

@@ -270,6 +270,9 @@ export type PayrollDay = DayCompensationMarker & {
   /** The attendance categories of the day (permission, On-Duty, missed punch ...). Older servers do not send it. */
   marks?: DayMark[];
   note: string | null;
+  /** Production (2026-12-05): how the shift engine counted the day's punches ("worked 08:30-12:45 and 13:25-22:33 ...; the
+   *  punch 17:56 has no pair and is ignored"). Only on the details page; absent from an older server. */
+  shiftWorking?: string | null;
   /** Late In and Early Out, apart (Late In = arrived after the shift start and grace; Early Out = left before the shift end). */
   isLate?: boolean;
   isEarlyOut?: boolean;
@@ -419,10 +422,16 @@ export type PayrollLoanItem = {
   /** The next instalment after the month ("Jan 2027"). */
   nextDue: string | null;
   state: PayrollLoanState;
+  /** Emergency Term Loan items only (2026-12-05): "ETL/2026/0001", its tenure and the EMIs repaid / left. */
+  loanNumber?: string;
+  tenureMonths?: number;
+  repaidEmis?: number;
+  remainingEmis?: number;
 };
 
 export type PayrollLoanCard = {
-  type: "general" | "term";
+  /** "emergency" = the Emergency Term Loan card (2026-12-05), `emergencyLoan` below. */
+  type: "general" | "term" | "emergency";
   label: string;
   amount: number;
   monthDue: number;
@@ -578,6 +587,9 @@ export type PayrollDetails = {
   casualLeave?: PayrollCasualLeave | null;
   /** Staff (2026-12-02): the Salary Advance / Term Loan cards (a type with nothing for the month is null). */
   loans?: { salaryAdvance: PayrollLoanCard | null; termLoan: PayrollLoanCard | null } | null;
+  /** Staff (2026-12-05): the Emergency Term Loan card (its own deduction line); null when none matters to the month or
+   *  for production. Absent from an older server. */
+  emergencyLoan?: PayrollLoanCard | null;
   /** Staff (2026-12-02): the month's overtime days, claims and approvals; null for production. */
   overtime?: PayrollOvertime | null;
   /** Notes HR typed when adjusting (Payroll.notes). */

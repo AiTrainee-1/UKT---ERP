@@ -55,8 +55,8 @@ W1_QS = {"cycle": "weekly", "dateFrom": "2026-02-02", "dateTo": "2026-02-08"}
 # The printed Wages Statement (owner 2026-12-05): one column per day of the period, the shifts that day earned
 HEAD = ["S.NO", "EmpName", "Designation", "EmpId", "Wages / Shift"]
 TAIL = [
-    "T.Shift", "Tiffin Expenses", "Incentive Amount", "Gross Wages", "ESI", "PF", "Advance", "Others", "Total Deduct",
-    "Net Salary", "Remarks", "Sign", "Unit",
+    "T.Shift", "Shift Salary", "Others", "Tiffin Expenses", "Incentive Amount", "Gross Wages", "ESI", "PF", "Advance",
+    "Others", "Total Deduct", "Net Salary", "Remarks", "Sign", "Unit",
 ]  # fmt: skip
 CATALOG_DAYS = ["26\nThu", "27\nFri", "28\nSat", "29\nSun", "30\nMon", "1\nTue", "2\nWed"]  # a Thursday week
 W1_DAYS = ["2\nMon", "3\nTue", "4\nWed", "5\nThu", "6\nFri", "7\nSat", "8\nSun"]
@@ -64,11 +64,11 @@ LABELS = HEAD + CATALOG_DAYS + TAIL
 W1_LABELS = HEAD + W1_DAYS + TAIL
 DAY_KEYS = [f"d{i}" for i in range(1, 8)]
 KEYS = [
-    "sno", "name", "designation", "code", "rate", *DAY_KEYS, "shifts", "tiffin", "incentive", "eSalary", "esi", "pf",
-    "advance", "others", "totalDeduction", "net", "remarks", "sign", "unit",
+    "sno", "name", "designation", "code", "rate", *DAY_KEYS, "shifts", "shiftSalary", "othersWages", "tiffin",
+    "incentive", "eSalary", "esi", "pf", "advance", "others", "totalDeduction", "net", "remarks", "sign", "unit",
 ]  # fmt: skip
-SUMMED = [*DAY_KEYS, "shifts", "tiffin", "incentive", "eSalary", "esi", "pf", "advance", "others", "totalDeduction"]
-SUMMED += ["net"]
+SUMMED = [*DAY_KEYS, "shifts", "shiftSalary", "othersWages", "tiffin", "incentive", "eSalary", "esi", "pf", "advance"]
+SUMMED += ["others", "totalDeduction", "net"]
 # taken straight from Production Payroll > Salary's statement row (ESI, NET and Total Deduction are rounded; Others adds TDS)
 SAME_KEYS = ["code", "name", "designation", "rate", "shifts", "eSalary", "pf", "advance", "remarks"]
 
@@ -346,10 +346,12 @@ class ContentTests(_World):
         self.assertEqual([raja[k] for k in DAY_KEYS], [1, 1, 1, 1, 1, 1, 0])  # absent on the Sunday
         self.assertEqual([velu[k] for k in DAY_KEYS], [1, 1, 1, 0.5, 1.5, 1, 0])
         self.assertEqual(raja["eSalary"], 3000)
-        self.assertEqual((raja["pf"], raja["esi"]), (180, 12))  # ESI 11.25 rounded up
-        # 180 + 12; NET 3,000 - 192 = 2,808 (owner 2026-11-10: the engine rounds the ESI up BEFORE taking the deductions
-        # off, so the net no longer comes out of 2,808.75 as 2,809)
-        self.assertEqual((raja["totalDeduction"], raja["net"]), (192, 2808))
+        # no split recorded: the whole 3,000 is Per-Day Shift Salary (2026-12-05), so PF / ESI are on all of it
+        self.assertEqual((raja["shiftSalary"], raja["othersWages"]), (3000, 0))
+        self.assertEqual((raja["pf"], raja["esi"]), (360, 23))  # ESI 22.50 rounded up
+        # 360 + 23; NET 3,000 - 383 = 2,617 (owner 2026-11-10: the engine rounds the ESI up BEFORE taking the deductions
+        # off)
+        self.assertEqual((raja["totalDeduction"], raja["net"]), (383, 2617))
         self.assertEqual((mani["advance"], mani["net"]), (1000, 2000))
         self.assertEqual((kala["eSalary"], kala["others"], kala["net"]), (2500, 250, 2250))  # TDS 250 in Others
         self.assertEqual((velu["others"], velu["eSalary"], velu["net"]), (250, 3000, 2750))
@@ -387,7 +389,7 @@ class ContentTests(_World):
         packing = next(r for r in body["rows"] if r["name"] == "Packing Sub total")
         self.assertEqual(packing["net"], 2250 + 2750)
         unit = next(r for r in body["rows"] if r["name"] == "HO – Head Office total")
-        self.assertEqual(unit["net"], 2250 + 2750 + 2808 + 2000)  # Raja's NET 2,808 (owner 2026-11-10)
+        self.assertEqual(unit["net"], 2250 + 2750 + 2617 + 2000)  # Raja's NET 2,617
 
     def test_only_active_workers_of_the_cycle_and_the_notes_count_who_has_no_payroll(self):
         body = self.get()
@@ -511,6 +513,7 @@ class ExportTests(_World):
         # two header rows: the group headings Allowance / Deductions over their columns, every other label merged down
         top, sub = [c.value for c in ws[HEADER_ROW]], [c.value for c in ws[HEADER_ROW + 1]]
         self.assertEqual([b if b is not None else a for a, b in zip(top, sub)], W1_LABELS)
+        self.assertEqual(top[W1_LABELS.index("Shift Salary")], "Wages")
         self.assertEqual(top[W1_LABELS.index("Tiffin Expenses")], "Allowance")
         self.assertEqual(top[W1_LABELS.index("ESI")], "Deductions")
         cells = [[c.value for c in row] for row in ws.iter_rows(min_row=HEADER_ROW + 2)]
@@ -556,9 +559,9 @@ class ExportTests(_World):
         rows = {r[1]: dict(zip(cols, r)) for r in values[header + 1 :] if isinstance(r[0], int)}
         self.assertEqual(sorted(rows), ["P101", "P103"])
         raja = rows["P101"]
-        self.assertEqual((raja["Covered by"], raja["PF"], raja["ESI"]), ("Co Emp", 180, 12))
-        self.assertEqual(raja["PF / ESI wages"], 1500)  # the first half of the 3,000 period pay
-        self.assertIn("PF 12% of the first-portion share of the period pay", raja["How it was worked out"])
+        self.assertEqual((raja["Covered by"], raja["PF"], raja["ESI"]), ("Co Emp", 360, 23))
+        self.assertEqual(raja["PF / ESI wages"], 3000)  # the Per-Day Shift Salary part: all of it, no split recorded
+        self.assertIn("PF 12% of the Per-Day Shift Salary part of the period pay", raja["How it was worked out"])
         self.assertEqual((rows["P103"]["Covered by"], rows["P103"]["TDS"]), ("TDS list", 250))
 
     def test_the_pdf_is_the_printed_statement_unit_by_unit(self):
@@ -577,8 +580,8 @@ class ExportTests(_World):
         self.assertTrue(any(p.startswith("U-1 – Unit 1") or "U-1 – Unit 1 1 employee" in p for p in pages[1:]))
         self.assertNotIn("U-1 – Unit 1 1 employee", pages[0])
         self.assertIn("TOTAL 6 employees in 3", text)
-        for words in ("Allowance", "Deductions", "T.Shift", "Gross Wages", "Tiffin Expenses", "Net Salary", "Sign",
-                      "Net Pay", "Prepared By", "Auditor"):  # fmt: skip
+        for words in ("Wages", "Allowance", "Deductions", "T.Shift", "Gross Wages", "Tiffin Expenses",
+                      "Net Salary", "Sign", "Net Pay", "Prepared By", "Auditor"):  # fmt: skip
             self.assertIn(words, text)
         self.assertIn("PF, ESI & TDS DETAILS", pages[-1])
         self.assertNotIn("PF, ESI & TDS DETAILS", pages[0])
@@ -601,3 +604,83 @@ class StatementColumnTests(_World):
         labels = [c["label"] for c in r.json()["columns"]]
         self.assertEqual(labels[4:6], ["Rate / shift", "Days paid"])
         self.assertEqual(self.statement()["P101"]["days"], 7.0)
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# The salary structure (owner 2026-12-05): Overall Shift Salary = Per-Day Shift Salary + Others
+# ═════════════════════════════════════════════════════════════════════════════
+
+
+class RateSplitTests(_World):
+    def _split_raja(self, shift=350, others=150):
+        """Raja's 500 a shift recorded as 350 + 150 and his week generated again (pay is unchanged: 6 x 500)."""
+        Employee.objects.filter(pk=self.raja.pk).update(production_split={"shiftSalary": shift, "others": others})
+        _generate_production_payroll(Employee.objects.get(pk=self.raja.pk), *W1, pay_cycle="weekly")
+
+    def test_a_recorded_split_prints_both_wages_amounts(self):
+        self._split_raja()
+        body = self.get()
+        raja = by_code(body)["P101"]
+        self.assertEqual((raja["rate"], raja["shifts"], raja["eSalary"]), (500, 6, 3000))
+        self.assertEqual((raja["shiftSalary"], raja["othersWages"]), (2100, 900))  # 6 x 350, 6 x 150
+        self.assertEqual((raja["pf"], raja["esi"]), (252, 16))  # on the 2,100 Per-Day Shift Salary part only
+        rows = data_rows(body)
+        for key in ("shiftSalary", "othersWages"):
+            self.assertAlmostEqual(body["totals"][key], sum(r[key] for r in rows), 2, key)
+        v = self.statement()["P101"]  # Production Payroll > Salary's statement row
+        self.assertEqual(
+            (v["shiftSalaryRate"], v["othersRate"], v["shiftSalaryAmount"], v["othersAmount"]), (350, 150, 2100, 900)
+        )
+
+    def test_the_payslip_prints_the_two_parts_instead_of_one_wages_line(self):
+        from .salary_slip_figures import figures
+
+        self._split_raja()
+        fig = figures(SalarySlip.objects.get(employee=self.raja, period_start=W1[0]))
+        self.assertEqual(
+            fig.earnings[:2],
+            [
+                ("Per-Day Shift Salary (6 shifts x 350.00)", Decimal("2100")),
+                ("Others (6 shifts x 150.00)", Decimal("900")),
+            ],
+        )
+        self.assertEqual(fig.earnings_total, Decimal("3000"))
+        # no split recorded: the whole rate is the Per-Day Shift Salary and a 0 Others line is left out
+        mani = figures(SalarySlip.objects.get(employee=self.mani, period_start=W1[0]))
+        self.assertEqual(mani.earnings, [("Per-Day Shift Salary (6 shifts x 500.00)", Decimal("3000"))])
+
+    def test_a_payroll_from_before_the_structure_prints_it_all_as_shift_salary(self):
+        slip = SalarySlip.objects.get(employee=self.mani, period_start=W1[0])
+        bd = dict(slip.breakdown_details)
+        bd.pop("rateSplit", None)
+        bd["earnings"] = {
+            k: v
+            for k, v in bd["earnings"].items()
+            if k not in ("shiftSalaryRate", "othersRate", "shiftSalaryAmount", "othersAmount")
+        }
+        SalarySlip.objects.filter(pk=slip.pk).update(breakdown_details=bd)
+        mani = by_code(self.get())["P102"]
+        self.assertEqual((mani["shiftSalary"], mani["othersWages"], mani["eSalary"]), (3000, 0, 3000))
+        v = self.statement()["P102"]
+        self.assertEqual(
+            (v["shiftSalaryRate"], v["othersRate"], v["shiftSalaryAmount"], v["othersAmount"]), (500, 0, 3000, 0)
+        )
+
+    def test_a_window_adds_up_the_weeks_and_keeps_a_rate_only_when_every_week_had_it(self):
+        from types import SimpleNamespace
+
+        from .production_consolidation import combine_values
+
+        weeks = [
+            SimpleNamespace(pk=i, id=i, employee_id=7, period_start=a, period_end=b) for i, (a, b) in ((1, W1), (2, W2))
+        ]
+        values = {
+            1: {"shiftSalaryRate": 350.0, "othersRate": 150.0, "shiftSalaryAmount": 2100.0, "othersAmount": 900.0},
+            2: {"shiftSalaryRate": 400.0, "othersRate": 150.0, "shiftSalaryAmount": 2400.0, "othersAmount": 900.0},
+        }
+        _reps, combined, _weekly = combine_values(weeks, values)
+        line = combined[2]
+        self.assertEqual((line["shiftSalaryAmount"], line["othersAmount"]), (4500.0, 1800.0))
+        self.assertEqual((line["shiftSalaryRate"], line["othersRate"]), (None, 150.0))  # the shift salary changed
+        printed = P.wages_values(line, {})
+        self.assertEqual((printed["shiftSalary"], printed["othersWages"]), (4500.0, 1800.0))

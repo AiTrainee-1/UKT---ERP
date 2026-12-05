@@ -26,12 +26,14 @@ from datetime import date
 
 from django.db.models import Q
 
+from . import production_pay_split as pay_split
 from . import production_period_workflow as wf
 from .branch_scope import scope_to_branch
 from .compensation_shared import parse_join_date
 from .models import Employee, MissedPayroll, Payroll, ProductionMissedMove, SalarySlip
 from .production_coverage import day_count, fmt_range, parse_ranges
 from .production_cycles import CATEGORY_LABELS, WEEKLY, category_of
+from .salary_revision import production_split
 from .unit_labels import unit_label
 
 DRY_RUN_LIMIT = 40
@@ -169,9 +171,21 @@ def move_problem(ctx: _Ctx, emp, payroll: Payroll | None, entry: MissedPayroll |
     return None
 
 
-def _row(ctx: _Ctx, emp, payroll: Payroll | None, entry: MissedPayroll | None, moved_here: bool, **extra) -> dict:
+def _row(
+    ctx: _Ctx,
+    emp,
+    payroll: Payroll | None,
+    entry: MissedPayroll | None,
+    moved_here: bool,
+    rate_split: dict | None = None,
+    **extra,
+) -> dict:
     joined = parse_join_date(emp.join_date)
     problem = move_problem(ctx, emp, payroll, entry, moved_here)
+    pay = payroll_json(payroll)
+    if pay is not None:
+        # (2026-12-05) what the payslip's Per-Day Shift Salary and Others parts paid (its slip's rateSplit)
+        pay["rateSplit"] = rate_split
     return {
         "employeeId": emp.id,
         "code": emp.employee_code,
@@ -187,8 +201,10 @@ def _row(ctx: _Ctx, emp, payroll: Payroll | None, entry: MissedPayroll | None, m
         "unit": (unit_label(emp.branch) or emp.branch.name) if emp.branch_id and emp.branch else "",
         "joinDate": joined.isoformat() if joined else None,
         "salaryPerShift": _money(emp.salary_per_shift) if emp.salary_per_shift else None,
+        # (2026-12-05) the profile's Overall Shift Salary as Per-Day Shift Salary + Others (null without a rate)
+        "productionSplit": production_split.api_json(emp),
         "bankIssue": _bank_issue(emp),
-        "payroll": payroll_json(payroll),
+        "payroll": pay,
         "missed": missed_json(entry, moved_here),
         "canMove": problem is None,
         "moveProblem": problem,
@@ -223,8 +239,17 @@ def _build(ctx: _Ctx, emps, rows: dict[int, Payroll], per_emp: dict[int, dict]) 
     ids = [e.id for e in emps]
     entries = ctx.entries(ids)
     moved = ctx.moved_here(ids)
+    splits = pay_split.for_payrolls(rows.values())
     return [
-        _row(ctx, emp, rows.get(emp.id), entries.get(emp.id), emp.id in moved, **per_emp.get(emp.id, {}))
+        _row(
+            ctx,
+            emp,
+            rows.get(emp.id),
+            entries.get(emp.id),
+            emp.id in moved,
+            splits.get(rows[emp.id].id) if emp.id in rows else None,
+            **per_emp.get(emp.id, {}),
+        )
         for emp in emps
     ]
 

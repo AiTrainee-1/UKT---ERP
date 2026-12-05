@@ -207,18 +207,33 @@ describe("explaining how PF, ESI and TDS were worked out", () => {
   it("a Production payroll says the rules were tested on the monthly equivalent of the period's pay", () => {
     const view = explainStatutory(CO_EMP, { pf: 1500, esi: 0 }, true)!;
     expect(view.lines[0].notes[0]).toBe(
-      'Rule "PF below 25,000": Basic part of the monthly equivalent pay of ₹10,000.00 is in its range (₹0 to ₹25,000).',
+      'Rule "PF below 25,000": Per-Day Shift Salary part of the monthly equivalent pay of ₹10,000.00 is in its range (₹0 to ₹25,000).',
     );
     expect(view.lines[1].notes[0]).toBe(
-      "No ESI rule covers this employee's basic part of the monthly equivalent pay ₹10,000.00, first 50% of the monthly equivalent pay ₹15,000.00 or monthly equivalent pay ₹30,000.00.",
+      "No ESI rule covers this employee's Per-Day Shift Salary part of the monthly equivalent pay ₹10,000.00, Per-Day Shift Salary part of the monthly equivalent pay ₹15,000.00 or monthly equivalent pay ₹30,000.00.",
     );
     expect(view.eligibility.map((e) => e.label)).toEqual([
-      "Basic part of the monthly equivalent pay",
-      "First 50% of the monthly equivalent pay",
+      "Per-Day Shift Salary part of the monthly equivalent pay",
+      "Per-Day Shift Salary part of the monthly equivalent pay",
       "Monthly equivalent pay",
     ]);
+    expect(basisLabel("basic", true)).toBe("Per-Day Shift Salary part of the monthly equivalent pay");
+    expect(basisLabel("first_portion", true)).toBe("Per-Day Shift Salary part of the monthly equivalent pay");
+    expect(basisLabel("first_portion")).toBe("Basic + DA + Retaining Allowance");
     expect(basisLabel("total", true)).toBe("Monthly equivalent pay");
     expect(basisLabel("unknown", true)).toBe("Salary");
+  });
+
+  it("a Production payroll whose two part bases are the same amount names it once", () => {
+    const same = { ...CO_EMP, eligibility: { basic: 10000, firstPortion: 10000, total: 30000 } };
+    const view = explainStatutory(same, { pf: 1500, esi: 0 }, true)!;
+    expect(view.lines[1].notes[0]).toBe(
+      "No ESI rule covers this employee's Per-Day Shift Salary part of the monthly equivalent pay ₹10,000.00 or monthly equivalent pay ₹30,000.00.",
+    );
+    expect(view.eligibility.map((e) => [e.label, e.amount])).toEqual([
+      ["Per-Day Shift Salary part of the monthly equivalent pay", 10000],
+      ["Monthly equivalent pay", 30000],
+    ]);
   });
 
   it("both PF and ESI: ESI is worked out on the same base as PF", () => {

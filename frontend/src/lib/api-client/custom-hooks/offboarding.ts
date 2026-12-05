@@ -67,6 +67,7 @@ export type SettlementItemCode =
   | "bonus"
   | "advance_recovery"
   | "loan_recovery"
+  | "emergency_loan_recovery"
   | "pf"
   | "esi"
   | "professional_tax"

@@ -459,21 +459,47 @@ class ProductionWorkedExampleTests(Base):
             self.assertEqual(
                 (deductions["monthlyEquivalent"], deductions["monthlyEquivalentFactor"]), (3500.0 * factor, factor)
             )
-            # first portion of 3,500 = 1,750: PF 12% = 210.00 whatever the cycle (all three are inside the PF range)
-            self.assertEqual(slip.pf_deduction, Decimal("210.00"))
+            # no split recorded: the whole rate is the Per-Day Shift Salary (owner 2026-12-05), so PF is on all of the
+            # 3,500: 12% = 420.00 whatever the cycle (all three are inside the PF range)
+            self.assertEqual(slip.pf_deduction, Decimal("420.00"))
         # ESI covers monthly earnings up to 12,000: weekly (14,000) is out, the other two are in
         self.assertEqual(weekly.esi_deduction, Decimal("0.00"))
-        # 1% of 1,750 = 17.50, rounded up to the next rupee (owner 2026-11-10)
-        self.assertEqual(biweekly.esi_deduction, Decimal("18.00"))
-        self.assertEqual(monthly.esi_deduction, Decimal("18.00"))
+        # 1% of 3,500 = 35.00 (rounded up to the next rupee, owner 2026-11-10)
+        self.assertEqual(biweekly.esi_deduction, Decimal("35.00"))
+        self.assertEqual(monthly.esi_deduction, Decimal("35.00"))
 
-    def test_the_first_portion_basis_is_half_of_the_monthly_equivalent(self):
-        # 7 shifts x 1,000 = 7,000 for a week -> monthly equivalent 28,000, first portion 14,000
+    def test_pf_and_esi_are_on_the_per_day_shift_salary_part_only(self):
+        # Overall Shift Salary 450 = Per-Day Shift Salary 350 + Others 100 (owner 2026-12-05): 7 shifts pay 3,150 (pay is
+        # still shifts x the overall rate); PF / ESI are taken from the shift salary part, 7 x 350 = 2,450
+        slip = self.run_cycle(
+            "monthly", 7, "SS1", per_shift="450.00", co_emp_enabled=True,
+            production_split={"shiftSalary": 350, "others": 100},
+        )  # fmt: skip
+        self.assertEqual(slip.gross_salary, Decimal("3150.00"))
+        self.assertEqual(slip.breakdown_details["deductions"]["statutory"]["pfWages"], 2450.0)
+        self.assertEqual(slip.pf_deduction, Decimal("294.00"))  # 12% of 2,450
+        self.assertEqual(slip.esi_deduction, Decimal("25.00"))  # 1% of 2,450 = 24.50, rounded up
+        self.assertEqual(
+            slip.breakdown_details["rateSplit"],
+            {
+                "shiftSalary": 350.0,
+                "others": 100.0,
+                "overall": 450.0,
+                "shiftSalaryAmount": 2450.0,
+                "othersAmount": 700.0,
+            },
+        )
+
+    def test_the_first_portion_basis_is_the_shift_salary_share_of_the_monthly_equivalent(self):
+        # 7 shifts x 1,000 = 7,000 for a week -> monthly equivalent 28,000; with 500 + 500 the shift salary part is 14,000
+        split = {"shiftSalary": 500, "others": 500}
         _configure(prod_pf_rules=[_rule("fp", 0, 14000, 12, "first_portion")], prod_esi_rules=[])
-        inside = self.run_cycle("weekly", 7, "FP1", per_shift="1000.00", co_emp_enabled=True)
-        self.assertEqual(inside.pf_deduction, Decimal("420.00"))  # 12% of the period's first portion (3,500)
+        inside = self.run_cycle("weekly", 7, "FP1", per_shift="1000.00", co_emp_enabled=True, production_split=split)
+        self.assertEqual(inside.pf_deduction, Decimal("420.00"))  # 12% of the period's shift salary part (3,500)
+        plain = self.run_cycle("weekly", 7, "FP3", per_shift="1000.00", co_emp_enabled=True)
+        self.assertEqual(plain.pf_deduction, Decimal("0.00"))  # nothing recorded: 28,000 is all shift salary, outside
         _configure(prod_pf_rules=[_rule("fp", 0, "13999.99", 12, "first_portion")])
-        outside = self.run_cycle("weekly", 7, "FP2", per_shift="1000.00", co_emp_enabled=True)
+        outside = self.run_cycle("weekly", 7, "FP2", per_shift="1000.00", co_emp_enabled=True, production_split=split)
         self.assertEqual(outside.pf_deduction, Decimal("0.00"))
 
     def test_a_branch_override_applies_to_the_workers_of_that_branch(self):
@@ -487,8 +513,8 @@ class ProductionWorkedExampleTests(Base):
         north = self.run_cycle("biweekly", 7, "BN", branch=self.north, co_emp_enabled=True)
         south = self.run_cycle("biweekly", 7, "BS", branch=self.south, co_emp_enabled=True)
         self.assertEqual(
-            (north.pf_deduction, south.pf_deduction), (Decimal("105.00"), Decimal("210.00"))
-        )  # 6% / 12% of 1,750
+            (north.pf_deduction, south.pf_deduction), (Decimal("210.00"), Decimal("420.00"))
+        )  # 6% / 12% of 3,500 (no split recorded: all of it is Per-Day Shift Salary)
 
     def test_a_non_co_emp_worker_gets_nothing_in_any_cycle(self):
         for cycle in ("weekly", "biweekly", "monthly"):

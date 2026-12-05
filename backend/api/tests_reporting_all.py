@@ -174,11 +174,18 @@ class AllReportsTests(TestCase):
                 self.assertTrue(x.content.startswith(b"PK"))
                 ws = load_workbook(io.BytesIO(x.content)).active
                 header = [c.value for c in ws[HEADER_ROW]]
+                # a two-line header (group headings over their columns, every other label merged down both lines, e.g.
+                # the production Wages Statement): a grouped column's label is on the second line
+                two_line = any(r.min_row == HEADER_ROW and r.max_row == HEADER_ROW + 1 for r in ws.merged_cells.ranges)
+                if two_line:
+                    below = [c.value for c in ws[HEADER_ROW + 1]]
+                    header = [b if b is not None else a for a, b in zip(header, below)]
                 self.assertEqual(header[: len(screen["columns"])], [c["label"] for c in screen["columns"]])
                 # the sheet holds exactly the screen's rows, in order (compared on the first column when it is text)
                 first = screen["columns"][0]
+                body = HEADER_ROW + (2 if two_line else 1)
                 if first["type"] == "text":
-                    got = [ws.cell(row=HEADER_ROW + 1 + i, column=1).value for i in range(len(screen["rows"]))]
+                    got = [ws.cell(row=body + i, column=1).value for i in range(len(screen["rows"]))]
                     want = [r.get(first["key"]) for r in screen["rows"]]
                     self.assertEqual([str(g or "") for g in got], [str(w or "") for w in want])
                 p = self.client.get(

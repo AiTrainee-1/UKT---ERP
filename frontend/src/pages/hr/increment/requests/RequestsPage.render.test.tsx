@@ -325,4 +325,64 @@ describe("the Production increments page", () => {
     await mount("production");
     expect(q("no-factory-manager")).toBeNull();
   });
+
+  it("raises the Per-Day Shift Salary and Others; their total is the new Overall Shift Salary", async () => {
+    const base = check();
+    h.check = check({
+      employee: {
+        ...base.employee,
+        employmentType: "production",
+        currentAmount: 450,
+        currentSplit: { shiftSalary: 350, others: 100, overall: 450, recorded: true },
+      },
+    });
+    await mount("production", "?employee=12");
+    expect(text(q("raise-current-split"))).toBe("Per-Day Shift Salary ₹350.00 + Others ₹100.00");
+    // no amount / percentage choice for production: the two parts start from the current ones
+    expect(q("raise-by")).toBeNull();
+    expect(q("raise-amount")).toBeNull();
+    expect((q("raise-psplit-shiftSalary") as HTMLInputElement).value).toBe("350.00");
+    expect((q("raise-psplit-others") as HTMLInputElement).value).toBe("100.00");
+    expect(text(q("raise-change"))).toBe("No change in the Overall Shift Salary");
+    type(q("raise-psplit-shiftSalary"), "380");
+    type(q("raise-psplit-others"), "120");
+    expect(text(q("raise-psplit-overall"))).toContain("₹500.00");
+    expect(text(q("raise-change"))).toContain("+₹50.00");
+    expect(text(q("raise-change"))).toContain("on ₹450.00");
+    type(q("raise-date"), "2026-12-15");
+    type(q("raise-reason"), "Annual review");
+    click(q("raise-send"));
+    await flush();
+    const post = h.calls.find((c) => c.url === "/api/increments/production/requests" && c.init?.method === "POST");
+    expect(post).toBeDefined();
+    expect(JSON.parse(String(post!.init!.body))).toEqual({
+      employeeId: 12,
+      type: "increment",
+      newAmount: "500.00",
+      newSplit: { shiftSalary: "380.00", others: "120.00" },
+      effectiveDate: "2026-12-15",
+      reason: "Annual review",
+      submit: true,
+    });
+  });
+
+  it("stops a production increment that does not raise the Overall Shift Salary", async () => {
+    const base = check();
+    h.check = check({
+      employee: { ...base.employee, employmentType: "production", currentAmount: 450, currentSplit: null },
+    });
+    await mount("production", "?employee=12");
+    // nothing recorded: the whole rate is the Per-Day Shift Salary
+    expect(text(q("raise-current-split"))).toBe("Per-Day Shift Salary ₹450.00 + Others ₹0.00");
+    type(q("raise-psplit-shiftSalary"), "400");
+    type(q("raise-psplit-others"), "50");
+    type(q("raise-date"), "2026-12-15");
+    type(q("raise-reason"), "Annual review");
+    click(q("raise-send"));
+    await flush();
+    expect(text(q("raise-amount-error"))).toContain("An increment must raise the Overall Shift Salary");
+    expect(h.calls.some((c) => c.url === "/api/increments/production/requests" && c.init?.method === "POST")).toBe(
+      false,
+    );
+  });
 });

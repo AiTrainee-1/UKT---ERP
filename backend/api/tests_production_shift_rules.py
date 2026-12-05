@@ -305,10 +305,20 @@ class OwnersTableTests(SimpleTestCase):
         self.assertEqual(shifts(["08:30", "12:45", "16:00", "20:00"]), D("1.22"))
         self.assertEqual(shifts(["08:30", "12:45", "13:30", "20:00"]), D("1.50"))
 
-    def test_odd_counts_ignore_the_open_last_punch(self):
-        self.assertEqual(shifts(["08:30", "12:45", "13:30"]), D("0.50"))
-        self.assertEqual(shifts(["08:30", "12:45", "13:30", "20:00", "21:00"]), D("1.50"))
-        self.assertEqual(shifts(["08:30", "10:30", "12:45"]), D("0.25"))
+    def test_odd_counts_keep_the_first_and_last_punch(self):
+        # owner 2026-12-05 (payroll 31307): the first and last punch always count; the punch left without a partner is the
+        # one in between whose removal leaves the least working time unpaid (a break punch with no return)
+        self.assertEqual(shifts(["08:30", "12:45", "13:30"]), D("0.50"))  # 08:30-13:30, the lunch is unpaid
+        self.assertEqual(shifts(["08:30", "12:45", "13:30", "20:00", "21:00"]), D("1.50"))  # 20:00 dropped: dinner
+        self.assertEqual(shifts(["08:30", "10:30", "12:45"]), D("0.50"))  # was 0.25 when 12:45 was dropped
+        fri = day(["08:30", "12:45", "13:25", "17:56", "22:33"])
+        # was 1.00 (08:30-17:56 with the 22:33 exit dropped); 2.01 in this fixture's 0.01 steps, 2.00 in quarters
+        self.assertEqual(fri["shifts_earned"], D("2.01"))
+        self.assertIn("the punch 17:56 has no pair and is ignored", fri["rule_note"])
+        self.assertEqual(
+            psr.explain_day(ruleset(), WED, [S(t) for t in ("08:30", "12:45", "13:25", "17:56", "22:33")])["unpaired"],
+            "17:56",
+        )
 
     def test_one_punch_is_present_but_unpaid_and_none_is_absent(self):
         one = day(["08:30"])
@@ -723,6 +733,24 @@ def indep_shifts(cfg: dict, punches_s: list) -> Decimal:
                 return (v1 - v0) / (hi - lo)
         return Fraction(0)
 
+    if len(mins) % 2 and len(mins) >= 3:
+        # an odd day keeps its first and last punch (owner 2026-12-05); the middle punch left out is the one leaving the
+        # fewest working (non-break, after-start) minutes in the gaps between the pairs, the later one on a tie
+        def gap_minutes(rest):
+            return sum(
+                1
+                for j in range(1, len(rest) // 2)
+                for m in range(rest[2 * j - 1], rest[2 * j])
+                if m >= start and not in_break(m)
+            )
+
+        best = None
+        for k in range(1, len(mins) - 1):
+            g = gap_minutes(mins[:k] + mins[k + 1 :])
+            if best is None or g <= best[0]:
+                best = (g, k)
+        mins = mins[: best[1]] + mins[best[1] + 1 :]
+
     total = Fraction(0)
     for i in range(pairs):
         a, b = mins[2 * i], mins[2 * i + 1]
@@ -1098,8 +1126,9 @@ class NightMorningSettingsTests(SimpleTestCase):
     def test_the_double_tap_follows_its_minutes_and_switch(self):
         punches = [S("08:30"), S("08:33"), S("12:45"), S("13:30"), S("20:00")]
         self.assertEqual(psr.evaluate_day(ruleset(), WED, punches)["shifts_earned"], D("1.50"))  # 08:33 is a tap
-        two = ruleset(rules_double_tap_minutes=2)  # a 3-minute gap is no longer a tap: the pairs shift
-        self.assertNotEqual(psr.evaluate_day(two, WED, punches)["shifts_earned"], D("1.50"))
+        two = ruleset(rules_double_tap_minutes=2)  # a 3-minute gap is no longer a tap: 08:33 is a punch of its own
+        self.assertIsNone(psr.explain_day(ruleset(), WED, punches)["unpaired"])
+        self.assertEqual(psr.explain_day(two, WED, punches)["unpaired"], "08:33")  # the odd day's unpaired punch
         off = ruleset(rules_double_tap_enabled=False)
         self.assertEqual(off.tap_gap_s, 0)
         self.assertEqual(psr.collapse_taps([1, 2, 3], off.tap_gap_s), [1, 2, 3])
@@ -2129,20 +2158,25 @@ class ClosingGuardTests(SimpleTestCase):
         self.assertEqual(mon, [S("08:30"), S("12:45"), S("20:00")])
         self.assertEqual(tue, [S("07:55"), S("12:45"), S("13:30"), S("20:00")])
         rs = ruleset()
-        self.assertEqual(psr.evaluate_day(rs, MON, mon)["shifts_earned"], D("0.50"))  # the odd rule: 20:00 is ignored
+        # the odd rule keeps the first and the last punch: 08:30-20:00 (the lunch unpaid), 12:45 is the unpaired one
+        self.assertEqual(psr.evaluate_day(rs, MON, mon)["shifts_earned"], D("1.50"))
         self.assertEqual(psr.evaluate_day(rs, TUE, tue)["shifts_earned"], D("1.50"))  # Tuesday on its own punches
 
     def test_a_late_leaver_with_a_forgotten_punch_and_an_ordinary_arrival(self):
         mon, tue = self._mon(["08:30", "12:45", "22:30"], ["08:25", "12:45", "13:30", "20:00"])
         self.assertEqual(mon, [S("08:30"), S("12:45"), S("22:30")])
         self.assertEqual(tue[0], S("08:25"))
-        self.assertEqual(psr.evaluate_day(ruleset(), MON, mon)["shifts_earned"], D("0.50"))
+        self.assertEqual(
+            psr.evaluate_day(ruleset(), MON, mon)["shifts_earned"], D("2.00")
+        )  # 08:30-22:30, 12:45 unpaired
 
     def test_a_forgotten_lunch_out_punch_and_an_arrival_at_eight(self):
         mon, tue = self._mon(["08:30", "13:30", "20:00"], ["08:00", "12:45"])
         self.assertEqual(mon, [S("08:30"), S("13:30"), S("20:00")])
         self.assertEqual(tue, [S("08:00"), S("12:45")])
-        self.assertEqual(psr.evaluate_day(ruleset(), MON, mon)["shifts_earned"], D("0.50"))
+        self.assertEqual(
+            psr.evaluate_day(ruleset(), MON, mon)["shifts_earned"], D("1.50")
+        )  # 08:30-20:00, 13:30 unpaired
 
     def test_a_forgotten_exit_closed_at_three_in_the_morning_pays_up_to_that_punch(self):
         mon, tue = self._mon(["08:30", "12:45", "13:30"], ["03:00"])

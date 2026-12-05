@@ -178,6 +178,31 @@ describe("a staff payroll", () => {
     await open(staff({ tds: 1250, statutory: { category: "tds", tds: { percent: 12.5, base: 10000, amount: 1250 } } }));
     expect(tds()!.textContent).toContain("TDS (12.5%) of gross");
   });
+
+  it("shows the Emergency Term Loan EMI as a line of its own, apart from the advance", async () => {
+    await open(
+      staff({
+        advances: 1000,
+        advanceDetails: [{ advanceId: 3, repaymentId: 9, amount: 1000 }],
+        emergencyTermLoan: 3334,
+        emergencyLoanDetails: [
+          { loanId: 1, loanNumber: "ETL/2026/0001", repaymentId: 4, instalment: 2, of: 3, amount: 3334 },
+        ],
+      }),
+    );
+    const line = document.body.querySelector<HTMLElement>('[data-testid="breakdown-emergency-loan"]');
+    expect(line!.textContent).toContain("Emergency Term Loan");
+    expect(line!.textContent).toContain("ETL/2026/0001: EMI 2 of 3");
+    expect(line!.textContent).toContain("- ₹3,334");
+    expect(text()).toContain("Advance Recovery (1 advance)");
+    expect(text()).toContain("- ₹1,000");
+  });
+
+  it("of a payroll from before the loans has no Emergency Term Loan line", async () => {
+    await open(staff({ pf: 1800, pfRate: 12 }));
+    expect(document.body.querySelector('[data-testid="breakdown-emergency-loan"]')).toBeNull();
+    expect(text()).not.toContain("Emergency Term Loan");
+  });
 });
 
 describe("a production payroll", () => {
@@ -205,6 +230,44 @@ describe("a production payroll", () => {
     expect(text()).toContain("ESI (0.75% of ₹1,750.00)");
     expect(text()).not.toContain("EF (");
     expect(tds()).toBeNull();
+  });
+
+  it("shows the Per-Day Shift Salary and Others the rate split paid", async () => {
+    const answer = production({});
+    answer.breakdown!.salaryPerShift = 450;
+    answer.breakdown!.earnings = {
+      totalShifts: 7,
+      salaryPerShift: 450,
+      grossSalary: 3150,
+      shiftSalaryRate: 350,
+      othersRate: 100,
+      shiftSalaryAmount: 2450,
+      othersAmount: 700,
+    };
+    answer.breakdown!.rateSplit = {
+      shiftSalary: 350,
+      others: 100,
+      overall: 450,
+      shiftSalaryAmount: 2450,
+      othersAmount: 700,
+    };
+    await open(answer);
+    const cell = (id: string) => document.body.querySelector(`[data-testid="${id}"]`)?.textContent ?? "";
+    expect(cell("breakdown-overall-rate")).toContain("₹450 / shift (350 + 100)");
+    expect(cell("breakdown-shift-salary")).toContain("7 × ₹350");
+    expect(cell("breakdown-shift-salary")).toContain("₹2,450");
+    expect(cell("breakdown-others")).toContain("7 × ₹100");
+    expect(cell("breakdown-others")).toContain("₹700");
+  });
+
+  it("of a row worked out before the salary structure shows the whole rate as Per-Day Shift Salary", async () => {
+    await open(production({}));
+    const cell = (id: string) => document.body.querySelector(`[data-testid="${id}"]`)?.textContent ?? "";
+    expect(cell("breakdown-overall-rate")).toContain("₹500 / shift");
+    expect(cell("breakdown-overall-rate")).not.toContain("+");
+    expect(cell("breakdown-shift-salary")).toContain("7 × ₹500");
+    expect(cell("breakdown-shift-salary")).toContain("₹3,500");
+    expect(cell("breakdown-others")).toContain("₹0");
   });
 
   it("of a TDS employee has a Deductions block with just the TDS", async () => {

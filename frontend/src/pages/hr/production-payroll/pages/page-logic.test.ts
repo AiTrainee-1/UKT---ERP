@@ -244,6 +244,29 @@ describe("the exports", () => {
     );
   });
 
+  it("carries the Per-Day Shift Salary and Others: the profile's rates and what the payslip paid", () => {
+    const cols = holdColumns();
+    const cell = (key: string, row: ReturnType<typeof holdRow>) => cols.find((c) => c.key === key)!.value!(row);
+    const split = holdRow(1, "Asha", "PC-W1", {
+      productionSplit: { shiftSalary: 400, others: 100, overall: 500, recorded: true },
+      payroll: pagePayroll(11, {
+        gross: 3500,
+        rateSplit: { shiftSalary: 400, others: 100, overall: 500, shiftSalaryAmount: 2800, othersAmount: 700 },
+      }),
+    });
+    expect(cell("shiftSalaryRate", split)).toBe(400);
+    expect(cell("othersRate", split)).toBe(100);
+    expect(cell("shiftSalaryAmount", split)).toBe(2800);
+    expect(cell("othersAmount", split)).toBe(700);
+    // nothing recorded / a payslip from before: the whole rate and gross are Per-Day Shift Salary, Others 0
+    const old = holdRow(1, "Asha", "PC-W1", { payroll: pagePayroll(11, { gross: 3500 }) });
+    expect(cell("shiftSalaryRate", old)).toBe(500);
+    expect(cell("othersRate", old)).toBe(0);
+    expect(cell("shiftSalaryAmount", old)).toBe(3500);
+    expect(cell("othersAmount", old)).toBe(0);
+    expect(cell("shiftSalaryAmount", holdRow(1, "Asha", "PC-W1", { payroll: null }))).toBeNull();
+  });
+
   it("each page has the shared head, the payroll figures and the Missed Payroll tail", () => {
     for (const cols of [holdColumns(), newJoinerColumns(), notIncludedColumns()]) {
       const keys = cols.map((c) => c.key);

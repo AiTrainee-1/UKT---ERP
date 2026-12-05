@@ -20,6 +20,18 @@ import {
 } from "@/lib/departments";
 import { OrgNativeOptions } from "@/lib/org-select";
 import {
+  EMPTY_PRODUCTION_SPLIT,
+  OTHERS_LABEL,
+  OVERALL_LABEL,
+  PRODUCTION_PAY_HINT,
+  SHIFT_SALARY_LABEL,
+  checkProductionSplit,
+  productionSplitOrDefault,
+  toProductionSplitBody,
+  type ProductionSplitJson,
+  type ProductionSplitValues,
+} from "@/lib/production-split";
+import {
   EMPTY_SPLIT,
   checkSplit,
   defaultSplit,
@@ -579,7 +591,8 @@ export function ListEditDialog({
 
 /**
  * Edit the salary: a staff salary with its mandatory 50% + 50% split (the Edit Employee page's own SalarySplitFields and
- * rules), or a production employee's pay per shift. Saves the Salary section only.
+ * rules), or a production employee's shift salary in two parts, Per-Day Shift Salary + Others = the Overall Shift Salary
+ * (owner 2026-12-05). Saves the Salary section only.
  *
  * A salary already on record is fixed (owner 2026-12-04): it is shown read-only with the way to Promotion & Increment,
  * where a change is raised and approved; only the salary type stays editable here. A salary still empty can be entered.
@@ -603,9 +616,17 @@ export function SalaryEditDialog({
   // the salary type is fixed when the employee is created (owner 2026-12-04): it is sent back as stored, never changed
   const salaryType = String(data?.salaryType ?? "monthly");
   const [amount, setAmount] = useState(startAmount);
-  const [perShift, setPerShift] = useState(
-    data?.salaryPerShift != null && !isMasked(data.salaryPerShift) ? String(data.salaryPerShift) : "",
+  const storedProduction = (data?.productionSplit ?? null) as ProductionSplitJson | null;
+  const [shiftParts, setShiftParts] = useState<ProductionSplitValues>(
+    () =>
+      productionSplitOrDefault(
+        storedProduction,
+        data?.salaryPerShift != null && !isMasked(data.salaryPerShift) ? (data.salaryPerShift as number) : null,
+      ) ?? EMPTY_PRODUCTION_SPLIT,
   );
+  const shiftCheck = checkProductionSplit(shiftParts);
+  const setShiftPart = (key: keyof ProductionSplitValues, value: string) =>
+    setShiftParts((v) => ({ ...v, [key]: value }));
   const [split, setSplit] = useState<SplitValues>(() => stored ?? defaultSplit(startAmount) ?? EMPTY_SPLIT);
   const [show, setShow] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
@@ -614,7 +635,12 @@ export function SalaryEditDialog({
 
   const check = checkSplit(amount, split);
   const body: Record<string, unknown> = production
-    ? { salaryPerShift: perShift ? Number(perShift) : null }
+    ? locked
+      ? {}
+      : {
+          salaryPerShift: shiftCheck.overallPaise !== null ? shiftCheck.overallPaise / 100 : null,
+          productionSplit: toProductionSplitBody(shiftParts),
+        }
     : locked
       ? { salaryType }
       : {
@@ -624,7 +650,10 @@ export function SalaryEditDialog({
         };
   const errors: Record<string, string> = {};
   if (production) {
-    if (!locked && (!perShift || !(Number(perShift) > 0))) errors.salaryPerShift = "Enter the pay per shift.";
+    if (!locked) {
+      if (shiftCheck.fieldErrors.shiftSalary) errors.shiftSalary = shiftCheck.fieldErrors.shiftSalary;
+      if (shiftCheck.fieldErrors.others) errors.others = shiftCheck.fieldErrors.others;
+    }
   } else if (!locked) {
     if (!amount || !(Number(amount) > 0)) errors.salaryAmount = "Enter the salary.";
     else if (!check.ok) errors.split = check.message ?? "The salary split is not valid.";
@@ -657,29 +686,67 @@ export function SalaryEditDialog({
           </DialogTitle>
           <DialogDescription>
             {production
-              ? "Production pay = shifts worked × pay per shift."
+              ? `${PRODUCTION_PAY_HINT}.`
               : "A salary is always split 50% + 50% (Basic, DA, Retaining | Other, Petrol, HRA, Special, CA)."}
           </DialogDescription>
         </DialogHeader>
         {production && locked ? (
-          <LockedSalary kind="production" employeeId={employeeId} amount={data?.salaryPerShift as never} />
+          <LockedSalary
+            kind="production"
+            employeeId={employeeId}
+            amount={data?.salaryPerShift as never}
+            productionSplit={storedProduction}
+          />
         ) : production ? (
-          <FormRow
-            label="Salary per shift (₹)"
-            htmlFor="ep-salaryPerShift"
-            required
-            error={show ? (errors.salaryPerShift ?? null) : null}
-          >
-            <Input
-              id="ep-salaryPerShift"
-              type="number"
-              step="0.01"
-              value={perShift}
-              onChange={(e) => setPerShift(e.target.value)}
-              className={INPUT}
-              data-testid="input-salaryPerShift"
-            />
-          </FormRow>
+          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3" data-testid="ep-production-split">
+            <FormRow
+              label={`${SHIFT_SALARY_LABEL} (₹)`}
+              htmlFor="ep-shiftSalary"
+              required
+              error={show ? (errors.shiftSalary ?? null) : null}
+            >
+              <Input
+                id="ep-shiftSalary"
+                type="text"
+                inputMode="decimal"
+                autoComplete="off"
+                placeholder="e.g. 350"
+                value={shiftParts.shiftSalary}
+                onChange={(e) => setShiftPart("shiftSalary", e.target.value)}
+                className={INPUT}
+                data-testid="input-shiftSalary"
+              />
+            </FormRow>
+            <FormRow
+              label={`${OTHERS_LABEL} (₹)`}
+              htmlFor="ep-others"
+              hint="0 if none"
+              error={show ? (errors.others ?? null) : null}
+            >
+              <Input
+                id="ep-others"
+                type="text"
+                inputMode="decimal"
+                autoComplete="off"
+                placeholder="0"
+                value={shiftParts.others}
+                onChange={(e) => setShiftPart("others", e.target.value)}
+                className={INPUT}
+                data-testid="input-others"
+              />
+            </FormRow>
+            <FormRow label={`${OVERALL_LABEL} (₹)`} hint="What one shift pays">
+              <p
+                className="flex h-9 items-center rounded-xl border border-dashed bg-slate-50 px-3 text-sm font-semibold tabular-nums text-slate-900"
+                aria-live="polite"
+                data-testid="ep-overall"
+              >
+                {shiftCheck.overallPaise !== null
+                  ? `₹${(shiftCheck.overallPaise / 100).toLocaleString("en-IN", { minimumFractionDigits: 2 })}`
+                  : "—"}
+              </p>
+            </FormRow>
+          </div>
         ) : (
           <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
             {/* fixed when the employee is created (owner 2026-12-04): shown, never edited */}
