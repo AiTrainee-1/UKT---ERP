@@ -180,10 +180,15 @@ def wages_title(start: date | None, end: date | None) -> str:
     return f"Wages Statement From {ddmmyyyy(start)} To {ddmmyyyy(end)}"
 
 
-def layout_for(heads, start: date | None, end: date | None) -> StatementLayout:
-    """The files' layout for a period: its sums (the shift columns included), cards, title, band and header groups."""
-    from api.reporting.branding import company
+def layout_for(heads, start: date | None, end: date | None, *, company_name: str | None = None) -> StatementLayout:
+    """The files' layout for a period: its sums (the shift columns included), cards, title, band and header groups. The
+    company's name is read from the settings only when a run asks for it (`company_name=None`): never while the module is
+    imported, because Django imports it (via the URLs) for every manage.py command, `migrate` included, before a new
+    column of the settings table exists (2026-12-05: reading it at import stopped the server and `migrate` on deploy)."""
+    if company_name is None:
+        from api.reporting.branding import company
 
+        company_name = company().name
     return StatementLayout(
         sum_keys=sum_keys_of(heads),
         statutory_sum_keys=STATUTORY_SUM_KEYS,
@@ -191,14 +196,15 @@ def layout_for(heads, start: date | None, end: date | None) -> StatementLayout:
         final_figures=FINAL_FIGURES,
         highlight="Net Salary",
         title=wages_title(start, end),
-        band_prefix=company().name,
+        band_prefix=company_name,
         header_groups=HEADER_GROUPS,
         roomy_rows=True,
     )
 
 
-# The Thursday-to-Wednesday week's layout (the catalog's; a run builds its own with layout_for)
-LAYOUT = layout_for(period_heads(date(2026, 11, 26), date(2026, 12, 2)), None, None)
+# The Thursday-to-Wednesday week's layout (the catalog's; a run builds its own with layout_for). Built WITHOUT touching
+# the database: this line runs when the module is imported.
+LAYOUT = layout_for(period_heads(date(2026, 11, 26), date(2026, 12, 2)), None, None, company_name="")
 
 CYCLE_OPTIONS = tuple((c, CYCLE_LABELS[c]) for c in CYCLES)
 PERIOD_FILTER = FilterSpec(
