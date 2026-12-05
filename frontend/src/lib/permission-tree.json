@@ -88,7 +88,9 @@
           "label": "Analytics",
           "type": "page",
           "help": "Attendance patterns and recurring issues per employee, month by month, with drill-down and exports. Read only.",
-          "routes": ["/hr/analytics"],
+          "routes": [
+            "/hr/analytics"
+          ],
           "inherits": "attendance",
           "enforce": "server",
           "children": [
@@ -97,7 +99,9 @@
               "label": "Staff Analytics",
               "type": "page",
               "help": "Staff checks for a month (only employees with records in it), including the Department Head view.",
-              "routes": ["/hr/analytics/staff"],
+              "routes": [
+                "/hr/analytics/staff"
+              ],
               "enforce": "server"
             },
             {
@@ -105,7 +109,9 @@
               "label": "Production Analytics",
               "type": "page",
               "help": "Production checks for a month (only employees with records in it): days off, late, night work, continuous leave.",
-              "routes": ["/hr/analytics/production"],
+              "routes": [
+                "/hr/analytics/production"
+              ],
               "enforce": "server"
             }
           ]
@@ -159,7 +165,9 @@
               "label": "Investigation",
               "type": "page",
               "help": "Employees away 15 / 30+ days in a row: their leave, Keep active, Mark inactive, and the nightly Auto Trigger.",
-              "routes": ["/hr/employees/investigation"],
+              "routes": [
+                "/hr/employees/investigation"
+              ],
               "inherits": "employees.status",
               "enforce": "server"
             },
@@ -168,7 +176,9 @@
               "label": "Employee profile",
               "type": "page",
               "help": "One employee's full details page.",
-              "routePatterns": ["/hr/employees/\\d+"],
+              "routePatterns": [
+                "/hr/employees/\\d+"
+              ],
               "enforce": "parts",
               "children": [
                 {
@@ -256,7 +266,9 @@
               "label": "Add employee",
               "type": "page",
               "help": "The new-employee form.",
-              "routes": ["/hr/employees/new"],
+              "routes": [
+                "/hr/employees/new"
+              ],
               "enforce": "screen"
             },
             {
@@ -264,7 +276,9 @@
               "label": "Edit employee",
               "type": "page",
               "help": "The edit form of an employee.",
-              "routePatterns": ["/hr/employees/\\d+/edit"],
+              "routePatterns": [
+                "/hr/employees/\\d+/edit"
+              ],
               "enforce": "screen"
             },
             {
@@ -272,7 +286,9 @@
               "label": "Bulk upload",
               "type": "page",
               "help": "Add or update many employees from an Excel file.",
-              "routes": ["/hr/employees/bulk-upload"],
+              "routes": [
+                "/hr/employees/bulk-upload"
+              ],
               "enforce": "server",
               "children": [
                 {
@@ -303,7 +319,9 @@
               "label": "Production Employees",
               "type": "page",
               "help": "Which production employees are paid Weekly, BiWeekly or Monthly.",
-              "routes": ["/hr/employees/productionEmployee"],
+              "routes": [
+                "/hr/employees/productionEmployee"
+              ],
               "enforce": "server"
             },
             {
@@ -311,7 +329,9 @@
               "label": "Factory Employees",
               "type": "page",
               "help": "Drivers, housekeeping, chefs, security and other factory support staff: their labels, and the list. Editing, departments, designations, shifts and pay cycles there still need their own rights.",
-              "routes": ["/hr/employees/factory-emp"],
+              "routes": [
+                "/hr/employees/factory-emp"
+              ],
               "enforce": "server"
             },
             {
@@ -319,7 +339,10 @@
               "label": "Contractor Employees",
               "type": "page",
               "help": "Contractors and their workers: the device user ID each worker is enrolled under and the daily present / absent headcount. Contract workers are not employees (no payroll, leave or attendance rules).",
-              "routes": ["/hr/Contracters-emp", "/hr/contractor-employees"],
+              "routes": [
+                "/hr/Contracters-emp",
+                "/hr/contractor-employees"
+              ],
               "enforce": "server",
               "children": [
                 {
@@ -451,7 +474,9 @@
               "label": "Staff Attendance",
               "type": "page",
               "help": "Today's staff attendance and the month panel.",
-              "routes": ["/hr/attendance/staff"],
+              "routes": [
+                "/hr/attendance/staff"
+              ],
               "enforce": "screen"
             },
             {
@@ -459,7 +484,9 @@
               "label": "Production Attendance",
               "type": "page",
               "help": "Today's production attendance and the month panel.",
-              "routes": ["/hr/attendance/production"],
+              "routes": [
+                "/hr/attendance/production"
+              ],
               "enforce": "screen"
             },
             {
@@ -495,7 +522,9 @@
               "label": "Attendance Search",
               "type": "page",
               "help": "Search punches by employee and period.",
-              "routes": ["/hr/attendance/search"],
+              "routes": [
+                "/hr/attendance/search"
+              ],
               "enforce": "server"
             },
             {
@@ -503,7 +532,9 @@
               "label": "Report Log",
               "type": "page",
               "help": "Monthly attendance sheet and the daily leave / late reports.",
-              "routes": ["/hr/attendance/report-log"],
+              "routes": [
+                "/hr/attendance/report-log"
+              ],
               "enforce": "server",
               "children": [
                 {
@@ -534,7 +565,9 @@
               "label": "Production Report Log",
               "type": "page",
               "help": "The same monthly sheet and daily leave / late reports for production employees.",
-              "routes": ["/hr/attendance/production-report-log"],
+              "routes": [
+                "/hr/attendance/production-report-log"
+              ],
               "inherits": "attendance.report_log",
               "enforce": "server",
               "children": [
@@ -566,7 +599,9 @@
               "label": "Attendance Notify",
               "type": "page",
               "help": "Attendance reports (Absent, CL, On Leave, Permission, Compensation) sent on a schedule through WhatsApp, Gmail and the internal chat.",
-              "routes": ["/hr/attendance/attendance-notify"],
+              "routes": [
+                "/hr/attendance/attendance-notify"
+              ],
               "enforce": "server",
               "children": [
                 {
@@ -611,7 +646,9 @@
               "label": "Punch View",
               "type": "page",
               "help": "Every punch, with filters.",
-              "routes": ["/hr/attendance/punch-view"],
+              "routes": [
+                "/hr/attendance/punch-view"
+              ],
               "enforce": "server",
               "children": [
                 {
@@ -619,7 +656,9 @@
                   "label": "Punch View history",
                   "type": "page",
                   "help": "Who changed which punch and when.",
-                  "routes": ["/hr/attendance/punch-view/history"],
+                  "routes": [
+                    "/hr/attendance/punch-view/history"
+                  ],
                   "enforce": "server"
                 },
                 {
@@ -650,7 +689,9 @@
               "label": "Manual punch import",
               "type": "page",
               "help": "Download / upload punching data (kept for sites without device access; no menu entry).",
-              "routes": ["/hr/attendance/manual-import"],
+              "routes": [
+                "/hr/attendance/manual-import"
+              ],
               "enforce": "server"
             },
             {
@@ -658,7 +699,9 @@
               "label": "Edit a day's attendance",
               "type": "page",
               "help": "Propose a change to one day's attendance (the Department Head and HR then approve it).",
-              "routes": ["/hr/attendance/edit"],
+              "routes": [
+                "/hr/attendance/edit"
+              ],
               "enforce": "server"
             },
             {
@@ -683,7 +726,9 @@
               "label": "On-Duty Approvals",
               "type": "tab",
               "help": "On-Duty requests.",
-              "routes": ["/hr/geo-attendance/approvals"],
+              "routes": [
+                "/hr/geo-attendance/approvals"
+              ],
               "enforce": "server"
             },
             {
@@ -691,7 +736,9 @@
               "label": "Punch Verifications",
               "type": "tab",
               "help": "Punches made On-Duty, with photos and place.",
-              "routes": ["/hr/geo-attendance/verifications"],
+              "routes": [
+                "/hr/geo-attendance/verifications"
+              ],
               "enforce": "server"
             },
             {
@@ -699,7 +746,9 @@
               "label": "Live Map",
               "type": "tab",
               "help": "Where tracked employees are now.",
-              "routes": ["/hr/geo-attendance/live-map"],
+              "routes": [
+                "/hr/geo-attendance/live-map"
+              ],
               "enforce": "server"
             },
             {
@@ -707,7 +756,9 @@
               "label": "Journey History",
               "type": "tab",
               "help": "Past journeys and their maps.",
-              "routes": ["/hr/geo-attendance/journeys"],
+              "routes": [
+                "/hr/geo-attendance/journeys"
+              ],
               "enforce": "server",
               "children": [
                 {
@@ -715,7 +766,9 @@
                   "label": "Simulate a journey",
                   "type": "subtab",
                   "help": "Replay a journey on the map.",
-                  "routePatterns": ["/hr/geo-attendance/journeys/\\d+/simulate"],
+                  "routePatterns": [
+                    "/hr/geo-attendance/journeys/\\d+/simulate"
+                  ],
                   "enforce": "screen"
                 },
                 {
@@ -732,7 +785,9 @@
               "label": "On-Duty Map",
               "type": "tab",
               "help": "A day's On-Duty places on one map.",
-              "routes": ["/hr/geo-attendance/on-duty-map"],
+              "routes": [
+                "/hr/geo-attendance/on-duty-map"
+              ],
               "enforce": "server",
               "children": [
                 {
@@ -756,7 +811,9 @@
               "label": "Tracking Settings",
               "type": "tab",
               "help": "Who is tracked, and the tracking rules (the rules also need Settings -> Attendance).",
-              "routes": ["/hr/geo-attendance/settings"],
+              "routes": [
+                "/hr/geo-attendance/settings"
+              ],
               "enforce": "screen"
             }
           ]
@@ -773,7 +830,9 @@
               "label": "Outpass",
               "type": "page",
               "help": "Employees going out during work hours.",
-              "routes": ["/hr/outpass-visitors/outpass"],
+              "routes": [
+                "/hr/outpass-visitors/outpass"
+              ],
               "enforce": "server",
               "children": [
                 {
@@ -781,7 +840,9 @@
                   "label": "Overview",
                   "type": "tab",
                   "help": "Today's passes, the gate QR and its submissions.",
-                  "routes": ["/hr/outpass-visitors/outpass/overview"],
+                  "routes": [
+                    "/hr/outpass-visitors/outpass/overview"
+                  ],
                   "enforce": "server",
                   "children": [
                     {
@@ -789,7 +850,9 @@
                       "label": "Passes",
                       "type": "subtab",
                       "help": "The passes list.",
-                      "routes": ["/hr/outpass-visitors/outpass/overview/passes"],
+                      "routes": [
+                        "/hr/outpass-visitors/outpass/overview/passes"
+                      ],
                       "enforce": "screen"
                     },
                     {
@@ -797,7 +860,9 @@
                       "label": "Gate QR submissions",
                       "type": "subtab",
                       "help": "What was submitted at the gate QR.",
-                      "routes": ["/hr/outpass-visitors/outpass/overview/qr-submissions"],
+                      "routes": [
+                        "/hr/outpass-visitors/outpass/overview/qr-submissions"
+                      ],
                       "enforce": "screen"
                     }
                   ]
@@ -807,7 +872,9 @@
                   "label": "Requests",
                   "type": "tab",
                   "help": "Outpass requests waiting for HR.",
-                  "routes": ["/hr/outpass-visitors/outpass/requests"],
+                  "routes": [
+                    "/hr/outpass-visitors/outpass/requests"
+                  ],
                   "enforce": "screen"
                 },
                 {
@@ -815,7 +882,9 @@
                   "label": "In/Out",
                   "type": "tab",
                   "help": "Who went out and came back.",
-                  "routes": ["/hr/outpass-visitors/outpass/in-out"],
+                  "routes": [
+                    "/hr/outpass-visitors/outpass/in-out"
+                  ],
                   "enforce": "server"
                 },
                 {
@@ -823,7 +892,9 @@
                   "label": "Manage Gates",
                   "type": "tab",
                   "help": "Every gate, its login, its records and its switches.",
-                  "routes": ["/hr/outpass-visitors/outpass/gates"],
+                  "routes": [
+                    "/hr/outpass-visitors/outpass/gates"
+                  ],
                   "inherits": "outpass_visitors.outpass.gate_devices",
                   "enforce": "screen"
                 },
@@ -851,7 +922,9 @@
               "label": "Visitors",
               "type": "page",
               "help": "Visitors at reception.",
-              "routes": ["/hr/outpass-visitors/visitors"],
+              "routes": [
+                "/hr/outpass-visitors/visitors"
+              ],
               "enforce": "server",
               "children": [
                 {
@@ -859,7 +932,9 @@
                   "label": "Visitors",
                   "type": "tab",
                   "help": "Who is on the premises, registering visitors and checking them out.",
-                  "routes": ["/hr/outpass-visitors/visitors/visits"],
+                  "routes": [
+                    "/hr/outpass-visitors/visitors/visits"
+                  ],
                   "enforce": "screen"
                 },
                 {
@@ -867,7 +942,9 @@
                   "label": "Manage Reception",
                   "type": "tab",
                   "help": "Every reception desk, its login, its records and its switch.",
-                  "routes": ["/hr/outpass-visitors/visitors/desks"],
+                  "routes": [
+                    "/hr/outpass-visitors/visitors/desks"
+                  ],
                   "inherits": "outpass_visitors.visitors.reception_devices",
                   "enforce": "screen"
                 },
@@ -895,7 +972,9 @@
               "label": "Tea Break",
               "type": "page",
               "help": "Tea break records and the tea break rule.",
-              "routes": ["/hr/outpass-visitors/tea-break"],
+              "routes": [
+                "/hr/outpass-visitors/tea-break"
+              ],
               "enforce": "server",
               "children": [
                 {
@@ -903,7 +982,9 @@
                   "label": "Records",
                   "type": "tab",
                   "help": "Who took a tea break and for how long.",
-                  "routes": ["/hr/outpass-visitors/tea-break/records"],
+                  "routes": [
+                    "/hr/outpass-visitors/tea-break/records"
+                  ],
                   "enforce": "server"
                 },
                 {
@@ -911,7 +992,9 @@
                   "label": "Rule",
                   "type": "tab",
                   "help": "How long a tea break may be.",
-                  "routes": ["/hr/outpass-visitors/tea-break/rule"],
+                  "routes": [
+                    "/hr/outpass-visitors/tea-break/rule"
+                  ],
                   "enforce": "server"
                 }
               ]
@@ -1274,7 +1357,9 @@
               "label": "Staff",
               "type": "page",
               "help": "Staff salary change requests, approved by the employee's Department Head.",
-              "routes": ["/hr/increment/staff"],
+              "routes": [
+                "/hr/increment/staff"
+              ],
               "enforce": "server"
             },
             {
@@ -1282,7 +1367,9 @@
               "label": "Production",
               "type": "page",
               "help": "Production rate change requests, approved by the Factory Manager.",
-              "routes": ["/hr/increment/production"],
+              "routes": [
+                "/hr/increment/production"
+              ],
               "enforce": "server"
             },
             {
@@ -1320,7 +1407,9 @@
               "label": "Staff Bonus",
               "type": "page",
               "help": "The staff bonus register: preview, generate, approve, paid and its history.",
-              "routes": ["/hr/bonus/staff"],
+              "routes": [
+                "/hr/bonus/staff"
+              ],
               "enforce": "server",
               "children": [
                 {
@@ -1346,7 +1435,9 @@
               "label": "Production Bonus",
               "type": "page",
               "help": "The production bonus register: preview, generate, approve, paid and its history.",
-              "routes": ["/hr/bonus/production"],
+              "routes": [
+                "/hr/bonus/production"
+              ],
               "enforce": "server",
               "children": [
                 {
@@ -1487,7 +1578,9 @@
               "label": "Payroll details",
               "type": "page",
               "help": "One employee's payroll page: days, issues, pay and deductions.",
-              "routes": ["/hr/payroll/details"],
+              "routes": [
+                "/hr/payroll/details"
+              ],
               "enforce": "server"
             },
             {
@@ -1529,7 +1622,9 @@
               "label": "Weekly",
               "type": "page",
               "help": "The weekly cycle.",
-              "routes": ["/hr/production-payroll/weekly"],
+              "routes": [
+                "/hr/production-payroll/weekly"
+              ],
               "enforce": "screen"
             },
             {
@@ -1537,7 +1632,9 @@
               "label": "BiWeekly",
               "type": "page",
               "help": "The fortnightly cycle.",
-              "routes": ["/hr/production-payroll/biweekly"],
+              "routes": [
+                "/hr/production-payroll/biweekly"
+              ],
               "enforce": "screen"
             },
             {
@@ -1545,7 +1642,9 @@
               "label": "Monthly",
               "type": "page",
               "help": "The monthly cycle.",
-              "routes": ["/hr/production-payroll/monthly"],
+              "routes": [
+                "/hr/production-payroll/monthly"
+              ],
               "enforce": "screen"
             },
             {
@@ -1670,6 +1769,13 @@
               "enforce": "server"
             },
             {
+              "key": "production_payroll.tiffin",
+              "label": "Tiffin Allowance tab (every cycle)",
+              "type": "tab",
+              "help": "Each worker's shifts day by day, the days that earn the Tiffin Allowance and what the payroll holds, with exports.",
+              "enforce": "server"
+            },
+            {
               "key": "production_payroll.payslip",
               "label": "Payslip tab (every cycle)",
               "type": "tab",
@@ -1688,7 +1794,9 @@
               "label": "Payroll details",
               "type": "page",
               "help": "One employee's production payroll page.",
-              "routes": ["/hr/production-payroll/details"],
+              "routes": [
+                "/hr/production-payroll/details"
+              ],
               "enforce": "server"
             }
           ]
@@ -1705,7 +1813,9 @@
               "label": "CTC Breakdown",
               "type": "page",
               "help": "Each employee's cost to company.",
-              "routes": ["/hr/compensation/ctc-breakdown"],
+              "routes": [
+                "/hr/compensation/ctc-breakdown"
+              ],
               "enforce": "screen"
             },
             {
@@ -1713,7 +1823,9 @@
               "label": "OT Detection",
               "type": "page",
               "help": "Overtime found in the punches.",
-              "routes": ["/hr/compensation/ot-detection"],
+              "routes": [
+                "/hr/compensation/ot-detection"
+              ],
               "enforce": "server",
               "children": [
                 {
@@ -1721,7 +1833,9 @@
                   "label": "Type 1 - Late-in allowance",
                   "type": "subtab",
                   "help": "Next-day late-in allowance earned by staying late.",
-                  "routes": ["/hr/compensation/ot-detection/type-1"],
+                  "routes": [
+                    "/hr/compensation/ot-detection/type-1"
+                  ],
                   "enforce": "screen",
                   "children": [
                     {
@@ -1729,7 +1843,9 @@
                       "label": "Late-in allowance",
                       "type": "subtab",
                       "help": "Who earned it.",
-                      "routes": ["/hr/compensation/ot-detection/type-1/allowance"],
+                      "routes": [
+                        "/hr/compensation/ot-detection/type-1/allowance"
+                      ],
                       "enforce": "screen"
                     },
                     {
@@ -1737,7 +1853,9 @@
                       "label": "How it is worked out",
                       "type": "subtab",
                       "help": "The rule, explained.",
-                      "routes": ["/hr/compensation/ot-detection/type-1/how"],
+                      "routes": [
+                        "/hr/compensation/ot-detection/type-1/how"
+                      ],
                       "enforce": "screen"
                     }
                   ]
@@ -1747,7 +1865,9 @@
                   "label": "Type 2 - Shift compensation",
                   "type": "subtab",
                   "help": "Extra shifts worked, for HR to compensate.",
-                  "routes": ["/hr/compensation/ot-detection/type-2"],
+                  "routes": [
+                    "/hr/compensation/ot-detection/type-2"
+                  ],
                   "enforce": "server",
                   "children": [
                     {
@@ -1755,7 +1875,9 @@
                       "label": "Waiting for HR",
                       "type": "subtab",
                       "help": "Not decided yet.",
-                      "routes": ["/hr/compensation/ot-detection/type-2/waiting"],
+                      "routes": [
+                        "/hr/compensation/ot-detection/type-2/waiting"
+                      ],
                       "enforce": "screen"
                     },
                     {
@@ -1763,7 +1885,9 @@
                       "label": "Assigned and rejected",
                       "type": "subtab",
                       "help": "Already decided.",
-                      "routes": ["/hr/compensation/ot-detection/type-2/assigned"],
+                      "routes": [
+                        "/hr/compensation/ot-detection/type-2/assigned"
+                      ],
                       "enforce": "screen"
                     },
                     {
@@ -1771,7 +1895,9 @@
                       "label": "How the suggested shifts are worked out",
                       "type": "subtab",
                       "help": "The rule, explained.",
-                      "routes": ["/hr/compensation/ot-detection/type-2/how"],
+                      "routes": [
+                        "/hr/compensation/ot-detection/type-2/how"
+                      ],
                       "enforce": "screen"
                     }
                   ]
@@ -1781,7 +1907,9 @@
                   "label": "Earlier records",
                   "type": "subtab",
                   "help": "Overtime records from before the two types.",
-                  "routes": ["/hr/compensation/ot-detection/earlier"],
+                  "routes": [
+                    "/hr/compensation/ot-detection/earlier"
+                  ],
                   "enforce": "server"
                 }
               ]
@@ -1791,7 +1919,9 @@
               "label": "Compensation Leave",
               "type": "page",
               "help": "Announced windows, Sunday / holiday work and birthdays.",
-              "routes": ["/hr/compensation/compensation-leave"],
+              "routes": [
+                "/hr/compensation/compensation-leave"
+              ],
               "enforce": "parts",
               "children": [
                 {
@@ -1799,7 +1929,9 @@
                   "label": "A. Announce late-in / early-out",
                   "type": "subtab",
                   "help": "Company-wide late-in / early-out windows.",
-                  "routes": ["/hr/compensation/compensation-leave/announcements"],
+                  "routes": [
+                    "/hr/compensation/compensation-leave/announcements"
+                  ],
                   "enforce": "server",
                   "children": [
                     {
@@ -1807,7 +1939,9 @@
                       "label": "Announce",
                       "type": "subtab",
                       "help": "Announce a window.",
-                      "routes": ["/hr/compensation/compensation-leave/announcements/announce"],
+                      "routes": [
+                        "/hr/compensation/compensation-leave/announcements/announce"
+                      ],
                       "enforce": "screen"
                     },
                     {
@@ -1815,7 +1949,9 @@
                       "label": "Announcements",
                       "type": "subtab",
                       "help": "Windows announced.",
-                      "routes": ["/hr/compensation/compensation-leave/announcements/list"],
+                      "routes": [
+                        "/hr/compensation/compensation-leave/announcements/list"
+                      ],
                       "enforce": "screen"
                     }
                   ]
@@ -1825,7 +1961,9 @@
                   "label": "B. Sunday & holiday work",
                   "type": "subtab",
                   "help": "Work on Sundays and holidays, and the leave it earns.",
-                  "routes": ["/hr/compensation/compensation-leave/holiday-work"],
+                  "routes": [
+                    "/hr/compensation/compensation-leave/holiday-work"
+                  ],
                   "enforce": "server",
                   "children": [
                     {
@@ -1833,7 +1971,9 @@
                       "label": "Raise a claim",
                       "type": "subtab",
                       "help": "Claim a day worked.",
-                      "routes": ["/hr/compensation/compensation-leave/holiday-work/raise"],
+                      "routes": [
+                        "/hr/compensation/compensation-leave/holiday-work/raise"
+                      ],
                       "enforce": "server"
                     },
                     {
@@ -1841,7 +1981,9 @@
                       "label": "Claims",
                       "type": "subtab",
                       "help": "Claims raised.",
-                      "routes": ["/hr/compensation/compensation-leave/holiday-work/claims"],
+                      "routes": [
+                        "/hr/compensation/compensation-leave/holiday-work/claims"
+                      ],
                       "enforce": "server"
                     },
                     {
@@ -1849,7 +1991,9 @@
                       "label": "Balance",
                       "type": "subtab",
                       "help": "Leave earned and redeeming it.",
-                      "routes": ["/hr/compensation/compensation-leave/holiday-work/balance"],
+                      "routes": [
+                        "/hr/compensation/compensation-leave/holiday-work/balance"
+                      ],
                       "enforce": "server"
                     },
                     {
@@ -1857,7 +2001,9 @@
                       "label": "Credits",
                       "type": "subtab",
                       "help": "Credits from the old system.",
-                      "routes": ["/hr/compensation/compensation-leave/holiday-work/credits"],
+                      "routes": [
+                        "/hr/compensation/compensation-leave/holiday-work/credits"
+                      ],
                       "enforce": "server"
                     }
                   ]
@@ -1867,7 +2013,9 @@
                   "label": "C. Birthdays",
                   "type": "subtab",
                   "help": "Birthday leave.",
-                  "routes": ["/hr/compensation/compensation-leave/birthdays"],
+                  "routes": [
+                    "/hr/compensation/compensation-leave/birthdays"
+                  ],
                   "enforce": "server",
                   "children": [
                     {
@@ -1875,7 +2023,9 @@
                       "label": "Who has a birthday",
                       "type": "subtab",
                       "help": "Birthdays in a period.",
-                      "routes": ["/hr/compensation/compensation-leave/birthdays/list"],
+                      "routes": [
+                        "/hr/compensation/compensation-leave/birthdays/list"
+                      ],
                       "enforce": "screen"
                     },
                     {
@@ -1883,7 +2033,9 @@
                       "label": "How it works",
                       "type": "subtab",
                       "help": "The rule, explained.",
-                      "routes": ["/hr/compensation/compensation-leave/birthdays/how"],
+                      "routes": [
+                        "/hr/compensation/compensation-leave/birthdays/how"
+                      ],
                       "enforce": "screen"
                     }
                   ]
@@ -1895,7 +2047,9 @@
               "label": "History",
               "type": "page",
               "help": "Every compensation record by kind.",
-              "routes": ["/hr/compensation/history"],
+              "routes": [
+                "/hr/compensation/history"
+              ],
               "enforce": "screen",
               "children": [
                 {
@@ -1903,7 +2057,9 @@
                   "label": "OT allowance",
                   "type": "subtab",
                   "help": "Late-in allowances given.",
-                  "routes": ["/hr/compensation/history/ot-allowance"],
+                  "routes": [
+                    "/hr/compensation/history/ot-allowance"
+                  ],
                   "enforce": "screen"
                 },
                 {
@@ -1911,7 +2067,9 @@
                   "label": "OT relaxation",
                   "type": "subtab",
                   "help": "Shift relaxations given.",
-                  "routes": ["/hr/compensation/history/ot-relaxation"],
+                  "routes": [
+                    "/hr/compensation/history/ot-relaxation"
+                  ],
                   "enforce": "screen"
                 },
                 {
@@ -1919,7 +2077,9 @@
                   "label": "OT pay",
                   "type": "subtab",
                   "help": "Overtime paid.",
-                  "routes": ["/hr/compensation/history/ot-pay"],
+                  "routes": [
+                    "/hr/compensation/history/ot-pay"
+                  ],
                   "enforce": "screen"
                 },
                 {
@@ -1927,7 +2087,9 @@
                   "label": "Company windows",
                   "type": "subtab",
                   "help": "Announced windows used.",
-                  "routes": ["/hr/compensation/history/company-windows"],
+                  "routes": [
+                    "/hr/compensation/history/company-windows"
+                  ],
                   "enforce": "screen",
                   "children": [
                     {
@@ -1935,7 +2097,9 @@
                       "label": "Late-in window",
                       "type": "subtab",
                       "help": "Late-in windows used.",
-                      "routes": ["/hr/compensation/history/company-windows/late-in"],
+                      "routes": [
+                        "/hr/compensation/history/company-windows/late-in"
+                      ],
                       "enforce": "screen"
                     },
                     {
@@ -1943,7 +2107,9 @@
                       "label": "Early-out window",
                       "type": "subtab",
                       "help": "Early-out windows used.",
-                      "routes": ["/hr/compensation/history/company-windows/early-out"],
+                      "routes": [
+                        "/hr/compensation/history/company-windows/early-out"
+                      ],
                       "enforce": "screen"
                     }
                   ]
@@ -1953,7 +2119,9 @@
                   "label": "Holiday / Sunday work",
                   "type": "subtab",
                   "help": "Days worked and balance redeemed.",
-                  "routes": ["/hr/compensation/history/holiday-work"],
+                  "routes": [
+                    "/hr/compensation/history/holiday-work"
+                  ],
                   "enforce": "screen",
                   "children": [
                     {
@@ -1961,7 +2129,9 @@
                       "label": "Sunday / holiday work",
                       "type": "subtab",
                       "help": "Days worked.",
-                      "routes": ["/hr/compensation/history/holiday-work/work"],
+                      "routes": [
+                        "/hr/compensation/history/holiday-work/work"
+                      ],
                       "enforce": "screen"
                     },
                     {
@@ -1969,7 +2139,9 @@
                       "label": "Balance redeemed",
                       "type": "subtab",
                       "help": "Leave taken from the balance.",
-                      "routes": ["/hr/compensation/history/holiday-work/redeemed"],
+                      "routes": [
+                        "/hr/compensation/history/holiday-work/redeemed"
+                      ],
                       "enforce": "screen"
                     }
                   ]
@@ -1979,7 +2151,9 @@
                   "label": "Birthday leave",
                   "type": "subtab",
                   "help": "Birthday leave given.",
-                  "routes": ["/hr/compensation/history/birthday-leave"],
+                  "routes": [
+                    "/hr/compensation/history/birthday-leave"
+                  ],
                   "enforce": "screen"
                 }
               ]
@@ -1989,7 +2163,9 @@
               "label": "Reports",
               "type": "page",
               "help": "Compensation summaries and their export.",
-              "routes": ["/hr/compensation/reports"],
+              "routes": [
+                "/hr/compensation/reports"
+              ],
               "enforce": "screen"
             }
           ]
@@ -2006,7 +2182,9 @@
           "label": "Salary Slip",
           "type": "page",
           "help": "Salary slips, salary statements and bank files for any employee from attendance and salary, without payroll. Edit = Generate and Hold.",
-          "routes": ["/hr/salary-slip"],
+          "routes": [
+            "/hr/salary-slip"
+          ],
           "inherits": "salary_slip",
           "enforce": "server"
         },
@@ -2015,7 +2193,9 @@
           "label": "Missed Payroll",
           "type": "page",
           "help": "Employees the regular payroll missed for a month (staff and production): generate, Clear, Done (adds them to the month's payroll), Paid, reports and bank file. Edit = generate and change status; Done and Paid also need a login for all units.",
-          "routes": ["/hr/missed-payroll"],
+          "routes": [
+            "/hr/missed-payroll"
+          ],
           "inherits": "payroll",
           "enforce": "server"
         },
@@ -2066,7 +2246,9 @@
               "label": "Customise",
               "type": "tab",
               "help": "The report builder: view opens saved custom reports, edit also creates, changes and deletes them.",
-              "routes": ["/hr/reports/customise"],
+              "routes": [
+                "/hr/reports/customise"
+              ],
               "enforce": "server"
             },
             {
@@ -2074,7 +2256,10 @@
               "label": "Forms",
               "type": "page",
               "help": "Employee data collection forms: build them, share the link, review the answers and apply approved ones to profiles.",
-              "routes": ["/hr/Forms-creation", "/hr/forms"],
+              "routes": [
+                "/hr/Forms-creation",
+                "/hr/forms"
+              ],
               "enforce": "server"
             },
             {
@@ -2104,7 +2289,9 @@
               "label": "Recruitment Dashboard",
               "type": "page",
               "help": "Hiring figures at a glance.",
-              "routes": ["/hr/recruitment/dashboard"],
+              "routes": [
+                "/hr/recruitment/dashboard"
+              ],
               "enforce": "server"
             },
             {
@@ -2112,7 +2299,9 @@
               "label": "Staff Onboarding",
               "type": "page",
               "help": "Selected staff candidates from registration to Insert into HRMS: portal, verification, letters, approval.",
-              "routes": ["/hr/recruitment/onboarding"],
+              "routes": [
+                "/hr/recruitment/onboarding"
+              ],
               "enforce": "server",
               "children": [
                 {
@@ -2120,7 +2309,9 @@
                   "label": "Candidates",
                   "type": "tab",
                   "help": "Register and manage candidates: details, employment configuration, salary confirmation and tasks.",
-                  "routes": ["/hr/recruitment/onboarding/candidates"],
+                  "routes": [
+                    "/hr/recruitment/onboarding/candidates"
+                  ],
                   "enforce": "server"
                 },
                 {
@@ -2128,7 +2319,9 @@
                   "label": "Verification",
                   "type": "tab",
                   "help": "Verify sections and documents, send corrections, ask for documents, view the masked numbers in full.",
-                  "routes": ["/hr/recruitment/onboarding/verification"],
+                  "routes": [
+                    "/hr/recruitment/onboarding/verification"
+                  ],
                   "enforce": "server"
                 },
                 {
@@ -2136,7 +2329,9 @@
                   "label": "Company letters",
                   "type": "tab",
                   "help": "Issue, send and revoke the candidates' company letters.",
-                  "routes": ["/hr/recruitment/onboarding/letters"],
+                  "routes": [
+                    "/hr/recruitment/onboarding/letters"
+                  ],
                   "enforce": "server"
                 },
                 {
@@ -2144,7 +2339,9 @@
                   "label": "Final approval",
                   "type": "tab",
                   "help": "Confirm joining, the final checklist and Insert into HRMS (inserting also needs its approval right).",
-                  "routes": ["/hr/recruitment/onboarding/approval"],
+                  "routes": [
+                    "/hr/recruitment/onboarding/approval"
+                  ],
                   "enforce": "server"
                 },
                 {
@@ -2152,7 +2349,9 @@
                   "label": "Email automation",
                   "type": "tab",
                   "help": "The onboarding emails: switches, queue and log (their data is Emails & letters').",
-                  "routes": ["/hr/recruitment/onboarding/email"],
+                  "routes": [
+                    "/hr/recruitment/onboarding/email"
+                  ],
                   "enforce": "screen"
                 },
                 {
@@ -2160,7 +2359,9 @@
                   "label": "History",
                   "type": "tab",
                   "help": "Inserted, cancelled and did-not-join candidates.",
-                  "routes": ["/hr/recruitment/onboarding/history"],
+                  "routes": [
+                    "/hr/recruitment/onboarding/history"
+                  ],
                   "enforce": "server"
                 }
               ]
@@ -2177,7 +2378,9 @@
               "label": "Resignations",
               "type": "page",
               "help": "Resignations and the whole exit: approvals, notice period, clearance, exit interview, settlement, documents.",
-              "routes": ["/hr/resignation"],
+              "routes": [
+                "/hr/resignation"
+              ],
               "enforce": "server",
               "children": [
                 {
@@ -2185,7 +2388,9 @@
                   "label": "Requests",
                   "type": "tab",
                   "help": "The resignations, HR's approve / reject, management's decision, offline registration and withdrawals.",
-                  "routes": ["/hr/resignation/requests"],
+                  "routes": [
+                    "/hr/resignation/requests"
+                  ],
                   "enforce": "server"
                 },
                 {
@@ -2193,7 +2398,9 @@
                   "label": "Notice period",
                   "type": "tab",
                   "help": "Last working days, early release, notice waivers and the handover.",
-                  "routes": ["/hr/resignation/notice-period"],
+                  "routes": [
+                    "/hr/resignation/notice-period"
+                  ],
                   "enforce": "server"
                 },
                 {
@@ -2201,7 +2408,9 @@
                   "label": "Clearance",
                   "type": "tab",
                   "help": "Department clearances: create, send, resend links and record a department's answer on its behalf.",
-                  "routes": ["/hr/resignation/clearance"],
+                  "routes": [
+                    "/hr/resignation/clearance"
+                  ],
                   "enforce": "server"
                 },
                 {
@@ -2209,7 +2418,9 @@
                   "label": "Exit interview",
                   "type": "tab",
                   "help": "Who submitted the exit interview and the aggregate analytics (the answers need their approval right).",
-                  "routes": ["/hr/resignation/exit-interview"],
+                  "routes": [
+                    "/hr/resignation/exit-interview"
+                  ],
                   "enforce": "server"
                 },
                 {
@@ -2217,7 +2428,9 @@
                   "label": "Settlement",
                   "type": "tab",
                   "help": "The full & final settlement: prepare, edit, the approval chain, payment and the bank file (salary access needed for the figures).",
-                  "routes": ["/hr/resignation/settlement"],
+                  "routes": [
+                    "/hr/resignation/settlement"
+                  ],
                   "enforce": "server"
                 },
                 {
@@ -2225,7 +2438,9 @@
                   "label": "Exit documents",
                   "type": "tab",
                   "help": "Issue and track the exit letters and send a new exit portal link.",
-                  "routes": ["/hr/resignation/documents"],
+                  "routes": [
+                    "/hr/resignation/documents"
+                  ],
                   "enforce": "server"
                 },
                 {
@@ -2233,7 +2448,9 @@
                   "label": "Final approval",
                   "type": "tab",
                   "help": "The separation checklist, Confirm Employee Separation (also needs its approval right), completion and the follow-up tasks.",
-                  "routes": ["/hr/resignation/approvals"],
+                  "routes": [
+                    "/hr/resignation/approvals"
+                  ],
                   "enforce": "server"
                 },
                 {
@@ -2241,7 +2458,9 @@
                   "label": "Email automation",
                   "type": "tab",
                   "help": "The offboarding emails: switches, queue and log (their data is Emails & letters').",
-                  "routes": ["/hr/resignation/email-automation"],
+                  "routes": [
+                    "/hr/resignation/email-automation"
+                  ],
                   "enforce": "screen"
                 },
                 {
@@ -2249,7 +2468,9 @@
                   "label": "History",
                   "type": "tab",
                   "help": "Separated, completed, rejected and withdrawn resignations.",
-                  "routes": ["/hr/resignation/history"],
+                  "routes": [
+                    "/hr/resignation/history"
+                  ],
                   "enforce": "server"
                 }
               ]
@@ -2273,7 +2494,9 @@
               "label": "Hiring Requirements",
               "type": "page",
               "help": "Raise, approve and track hiring requirements (approving also needs its approval right).",
-              "routes": ["/hr/recruitment/requirements"],
+              "routes": [
+                "/hr/recruitment/requirements"
+              ],
               "enforce": "server"
             },
             {
@@ -2281,7 +2504,9 @@
               "label": "Job Openings",
               "type": "page",
               "help": "Create, publish, pause and close job openings and their careers page.",
-              "routes": ["/hr/recruitment/openings"],
+              "routes": [
+                "/hr/recruitment/openings"
+              ],
               "enforce": "server"
             },
             {
@@ -2289,7 +2514,9 @@
               "label": "Applicants",
               "type": "page",
               "help": "The applicants of the job openings: board, profile, resume, AI screening, scheduling interviews, stages, Start onboarding (also needs Staff Onboarding -> Candidates).",
-              "routes": ["/hr/recruitment/applicants"],
+              "routes": [
+                "/hr/recruitment/applicants"
+              ],
               "enforce": "server"
             },
             {
@@ -2424,7 +2651,9 @@
               "label": "Settings",
               "type": "page",
               "help": "Recruitment settings: letter templates, email templates, automation (queue, sending hours, portal links), onboarding (timelines, documents, letters), offboarding (notice, clearance, settlement, letters), recruitment (MD step, careers page, AI screening, interviews) and the email log.",
-              "routes": ["/hr/recruitment/settings"],
+              "routes": [
+                "/hr/recruitment/settings"
+              ],
               "enforce": "server"
             }
           ]
@@ -2434,7 +2663,9 @@
           "label": "Company Vehicle",
           "type": "page",
           "help": "The company's vehicles: which are available or in use, who has them (temporarily or permanently), service and maintenance, drivers, reports and settings.",
-          "routes": ["/hr/vehicles"],
+          "routes": [
+            "/hr/vehicles"
+          ],
           "inherits": "recruitment",
           "enforce": "server",
           "children": [
@@ -2443,7 +2674,9 @@
               "label": "Dashboard",
               "type": "tab",
               "help": "The live board: counts, every vehicle as a card, today's timeline, charts and alerts.",
-              "routes": ["/hr/vehicles/dashboard"],
+              "routes": [
+                "/hr/vehicles/dashboard"
+              ],
               "enforce": "server"
             },
             {
@@ -2451,7 +2684,9 @@
               "label": "Vehicles",
               "type": "tab",
               "help": "The vehicle list and each vehicle's profile: add, edit, photo, status (service, maintenance, inactive, retire).",
-              "routes": ["/hr/vehicles/fleet"],
+              "routes": [
+                "/hr/vehicles/fleet"
+              ],
               "enforce": "server"
             },
             {
@@ -2459,7 +2694,9 @@
               "label": "Assignments",
               "type": "tab",
               "help": "Temporary trips (book, return, extend, cancel; free vehicles for a time) and permanent assignments.",
-              "routes": ["/hr/vehicles/assignments"],
+              "routes": [
+                "/hr/vehicles/assignments"
+              ],
               "enforce": "server"
             },
             {
@@ -2467,7 +2704,9 @@
               "label": "Service & maintenance",
               "type": "tab",
               "help": "Service, maintenance, repair, accident and inspection records with costs and invoices; service due.",
-              "routes": ["/hr/vehicles/service"],
+              "routes": [
+                "/hr/vehicles/service"
+              ],
               "enforce": "server"
             },
             {
@@ -2475,7 +2714,9 @@
               "label": "Drivers",
               "type": "tab",
               "help": "The drivers (employees or external) and their driving licences.",
-              "routes": ["/hr/vehicles/drivers"],
+              "routes": [
+                "/hr/vehicles/drivers"
+              ],
               "enforce": "server"
             },
             {
@@ -2483,7 +2724,9 @@
               "label": "Reports",
               "type": "tab",
               "help": "Availability, usage, assignment, service and expense reports with Excel and PDF.",
-              "routes": ["/hr/vehicles/reports"],
+              "routes": [
+                "/hr/vehicles/reports"
+              ],
               "enforce": "server"
             },
             {
@@ -2491,7 +2734,9 @@
               "label": "Settings",
               "type": "tab",
               "help": "Vehicle categories, assignment rules, alert days, service intervals and the overdue email.",
-              "routes": ["/hr/vehicles/settings"],
+              "routes": [
+                "/hr/vehicles/settings"
+              ],
               "enforce": "server"
             }
           ]
@@ -2593,7 +2838,9 @@
                   "label": "Department Head details",
                   "type": "page",
                   "help": "One Department Head's departments, people and approval rights.",
-                  "routePatterns": ["/hr/user-management/\\d+"],
+                  "routePatterns": [
+                    "/hr/user-management/\\d+"
+                  ],
                   "enforce": "screen"
                 }
               ]
@@ -2790,7 +3037,9 @@
               "label": "Overview",
               "type": "tab",
               "help": "Status, the account balance and this month's codes.",
-              "routes": ["/hr/sms-control/overview"],
+              "routes": [
+                "/hr/sms-control/overview"
+              ],
               "enforce": "screen"
             },
             {
@@ -2798,7 +3047,9 @@
               "label": "Usage & Cost",
               "type": "tab",
               "help": "Codes by day and purpose, delivery and use, estimated and projected monthly cost.",
-              "routes": ["/hr/sms-control/usage"],
+              "routes": [
+                "/hr/sms-control/usage"
+              ],
               "enforce": "server"
             },
             {
@@ -2806,7 +3057,9 @@
               "label": "Settings",
               "type": "tab",
               "help": "How codes are sent.",
-              "routes": ["/hr/sms-control/settings"],
+              "routes": [
+                "/hr/sms-control/settings"
+              ],
               "enforce": "server",
               "children": [
                 {
@@ -2814,7 +3067,9 @@
                   "label": "OTP Switches",
                   "type": "subtab",
                   "help": "SMS codes on or off, and for which sign-ins.",
-                  "routes": ["/hr/sms-control/settings/switches"],
+                  "routes": [
+                    "/hr/sms-control/settings/switches"
+                  ],
                   "enforce": "screen"
                 },
                 {
@@ -2822,7 +3077,9 @@
                   "label": "Limits",
                   "type": "subtab",
                   "help": "How many codes may be sent.",
-                  "routes": ["/hr/sms-control/settings/limits"],
+                  "routes": [
+                    "/hr/sms-control/settings/limits"
+                  ],
                   "enforce": "screen"
                 },
                 {
@@ -2830,7 +3087,9 @@
                   "label": "Cost",
                   "type": "subtab",
                   "help": "Price per SMS and the monthly budget.",
-                  "routes": ["/hr/sms-control/settings/cost"],
+                  "routes": [
+                    "/hr/sms-control/settings/cost"
+                  ],
                   "enforce": "screen"
                 }
               ]
@@ -2840,7 +3099,9 @@
               "label": "Messages",
               "type": "tab",
               "help": "Every SMS sent.",
-              "routes": ["/hr/sms-control/messages"],
+              "routes": [
+                "/hr/sms-control/messages"
+              ],
               "enforce": "server"
             },
             {
@@ -2848,7 +3109,9 @@
               "label": "Test",
               "type": "tab",
               "help": "Send a test code.",
-              "routes": ["/hr/sms-control/test"],
+              "routes": [
+                "/hr/sms-control/test"
+              ],
               "enforce": "server"
             },
             {
@@ -2856,7 +3119,9 @@
               "label": "Setup",
               "type": "tab",
               "help": "The 2Factor account set-up check.",
-              "routes": ["/hr/sms-control/setup"],
+              "routes": [
+                "/hr/sms-control/setup"
+              ],
               "enforce": "screen"
             }
           ]
@@ -2926,7 +3191,9 @@
           "label": "Phone Notify Control",
           "type": "page",
           "help": "Every phone (push) notification the HRMS sends: switches, mutes, history and health.",
-          "routes": ["/hr/phone-notify-control"],
+          "routes": [
+            "/hr/phone-notify-control"
+          ],
           "inherits": "mobile_app_login",
           "enforce": "server",
           "children": [
@@ -2935,7 +3202,9 @@
               "label": "Overview",
               "type": "tab",
               "help": "What was pushed and delivered, phones registered.",
-              "routes": ["/hr/phone-notify-control/overview"],
+              "routes": [
+                "/hr/phone-notify-control/overview"
+              ],
               "enforce": "server"
             },
             {
@@ -2943,7 +3212,9 @@
               "label": "Messages",
               "type": "tab",
               "help": "Every notification and what happened to its push; push one again.",
-              "routes": ["/hr/phone-notify-control/messages"],
+              "routes": [
+                "/hr/phone-notify-control/messages"
+              ],
               "enforce": "server"
             },
             {
@@ -2951,7 +3222,9 @@
               "label": "Employees",
               "type": "tab",
               "help": "Who has a phone registered; mute an employee; remove a phone.",
-              "routes": ["/hr/phone-notify-control/employees"],
+              "routes": [
+                "/hr/phone-notify-control/employees"
+              ],
               "enforce": "server"
             },
             {
@@ -2959,7 +3232,9 @@
               "label": "Controls",
               "type": "tab",
               "help": "The master switch and a switch for every kind of notification.",
-              "routes": ["/hr/phone-notify-control/controls"],
+              "routes": [
+                "/hr/phone-notify-control/controls"
+              ],
               "enforce": "server"
             },
             {
@@ -2967,7 +3242,9 @@
               "label": "Send a message",
               "type": "tab",
               "help": "Send a message to one employee's phone.",
-              "routes": ["/hr/phone-notify-control/send"],
+              "routes": [
+                "/hr/phone-notify-control/send"
+              ],
               "enforce": "server"
             },
             {
@@ -2975,7 +3252,9 @@
               "label": "Configuration",
               "type": "tab",
               "help": "How delivery works (Expo, Firebase) and its health.",
-              "routes": ["/hr/phone-notify-control/configuration"],
+              "routes": [
+                "/hr/phone-notify-control/configuration"
+              ],
               "enforce": "server"
             },
             {
@@ -2983,7 +3262,9 @@
               "label": "Message Text",
               "type": "tab",
               "help": "The title and wording of every kind of phone notification, with placeholders and a preview.",
-              "routes": ["/hr/phone-notify-control/message-text"],
+              "routes": [
+                "/hr/phone-notify-control/message-text"
+              ],
               "enforce": "server"
             },
             {
@@ -2991,7 +3272,9 @@
               "label": "Settings",
               "type": "tab",
               "help": "Who receives phone notifications (everybody, staff only, production only or selected employees) and the timing of the phone attendance alerts.",
-              "routes": ["/hr/phone-notify-control/settings"],
+              "routes": [
+                "/hr/phone-notify-control/settings"
+              ],
               "enforce": "server"
             }
           ]
@@ -3001,7 +3284,9 @@
           "label": "Biometric Connectors",
           "type": "section",
           "help": "The biometric devices: their status and direct control (followed Attendance before it had its own setting).",
-          "routes": ["/hr/Biometric-Connectors"],
+          "routes": [
+            "/hr/Biometric-Connectors"
+          ],
           "inherits": "attendance",
           "enforce": "parts",
           "children": [
@@ -3010,7 +3295,9 @@
               "label": "Biometric Device Status",
               "type": "page",
               "help": "Is each device reachable and sending punches.",
-              "routes": ["/hr/Biometric-Connectors/device-status"],
+              "routes": [
+                "/hr/Biometric-Connectors/device-status"
+              ],
               "enforce": "server"
             },
             {
@@ -3018,7 +3305,9 @@
               "label": "Device Control",
               "type": "page",
               "help": "Read and change the devices directly.",
-              "routes": ["/hr/Biometric-Connectors/DeviceControl"],
+              "routes": [
+                "/hr/Biometric-Connectors/DeviceControl"
+              ],
               "enforce": "server",
               "children": [
                 {
@@ -3033,7 +3322,9 @@
                   "label": "Data Fetch",
                   "type": "tab",
                   "help": "Pull punches from a device.",
-                  "routes": ["/hr/Biometric-Connectors/DeviceControl/fetch"],
+                  "routes": [
+                    "/hr/Biometric-Connectors/DeviceControl/fetch"
+                  ],
                   "enforce": "server"
                 },
                 {
@@ -3041,7 +3332,9 @@
                   "label": "Data Push",
                   "type": "tab",
                   "help": "Add, change and delete people on the devices.",
-                  "routes": ["/hr/Biometric-Connectors/DeviceControl/push"],
+                  "routes": [
+                    "/hr/Biometric-Connectors/DeviceControl/push"
+                  ],
                   "enforce": "server"
                 },
                 {
@@ -3049,7 +3342,9 @@
                   "label": "Link / Unlink",
                   "type": "tab",
                   "help": "Which devices an employee may punch on.",
-                  "routes": ["/hr/Biometric-Connectors/DeviceControl/link-unlink"],
+                  "routes": [
+                    "/hr/Biometric-Connectors/DeviceControl/link-unlink"
+                  ],
                   "enforce": "server"
                 },
                 {
@@ -3057,7 +3352,9 @@
                   "label": "Site connectors",
                   "type": "tab",
                   "help": "The connector programs at the factories.",
-                  "routes": ["/hr/Biometric-Connectors/DeviceControl/connectors"],
+                  "routes": [
+                    "/hr/Biometric-Connectors/DeviceControl/connectors"
+                  ],
                   "enforce": "server"
                 }
               ]
@@ -3290,6 +3587,13 @@
                   "label": "Pay & Bonus",
                   "type": "subtab",
                   "help": "Salary per shift (the production bonus moved to Settings -> Bonus, whose Production bonus settings follow it until set).",
+                  "enforce": "server"
+                },
+                {
+                  "key": "settings.production_payroll.tiffin",
+                  "label": "Tiffin Allowance",
+                  "type": "subtab",
+                  "help": "The Tiffin Allowance rule: on / off, the minimum shifts in a day, the amount per day and the pay categories.",
                   "enforce": "server"
                 }
               ]

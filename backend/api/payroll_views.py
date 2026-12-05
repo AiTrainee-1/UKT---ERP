@@ -1296,12 +1296,6 @@ def _generate_production_payroll(
 
     excess = _excess_for_period(emp, period_start, period_end)
     bonus_amount = excess.net
-    # NET rounded UP to the next whole rupee, as on staff payroll (owner 2026-11-10)
-    net_salary = round_up_rupee(gross_amount + bonus_amount - total_deductions)
-
-    # The days this row pays: the whole period on an ordinary run; after a pay-cycle change the period's unpaid days plus
-    # any catch-up days (production_coverage.py). `periodDays` is always the period's own length.
-    total_days = plan.paid_days
 
     # Weekly source of truth (owner 2026-12-04, production_consolidation.py): a row of the weekly grid is stamped with the
     # worker's pay category NOW (weekly / biweekly / monthly / unassigned), which decides the page that pays it; generating
@@ -1309,6 +1303,23 @@ def _generate_production_payroll(
     from .production_cycles import WEEKLY as _WEEKLY, category_of as _category_of
 
     pay_category = _category_of(emp) if pay_cycle == _WEEKLY else None
+
+    # Tiffin Allowance (owner 2026-12-05, production_tiffin.py): the rate for every day of THIS row that earned at least the
+    # minimum shifts, when the rule covers the row's pay category. Judged on the very days and shifts the wages pay (a day
+    # in progress earns nothing), so a day is never paid twice; added to the NET, outside the gross (PF / ESI / bonus stay
+    # on the wages).
+    from .production_tiffin import TiffinRule, mark_days as _mark_tiffin_days
+
+    tiffin = TiffinRule.current().work_out(days_detail, pay_category or pay_cycle or emp.production_pay_cycle)
+    _mark_tiffin_days(days_detail, tiffin)
+    tiffin_amount = tiffin.amount
+
+    # NET rounded UP to the next whole rupee, as on staff payroll (owner 2026-11-10)
+    net_salary = round_up_rupee(gross_amount + bonus_amount + tiffin_amount - total_deductions)
+
+    # The days this row pays: the whole period on an ordinary run; after a pay-cycle change the period's unpaid days plus
+    # any catch-up days (production_coverage.py). `periodDays` is always the period's own length.
+    total_days = plan.paid_days
 
     breakdown = {
         "type": "production",
@@ -1341,6 +1352,8 @@ def _generate_production_payroll(
             "totalShifts": float(total_shifts),
             "salaryPerShift": float(salary_per_shift),
             "grossSalary": float(gross_amount),
+            # added to the NET, not part of the gross (production_tiffin.py)
+            "tiffinAllowance": float(tiffin_amount),
         },
         "deductions": {
             "pf": float(pf_deduction),
@@ -1360,6 +1373,8 @@ def _generate_production_payroll(
         },
         # HR's Excess / Detection of the period (payroll_excess.py): their net is the payroll's bonus, inside netSalary
         "excess": _excess_json(excess),
+        # the Tiffin Allowance rule this row was worked out with, its eligible dates and amount (inside netSalary)
+        "tiffin": tiffin.json(),
         "netSalary": float(net_salary),
     }
 
@@ -1392,11 +1407,18 @@ def _generate_production_payroll(
             tds_deduction=tds_deduction,
             tds_percent=statutory.tds_percent,
             bonus=bonus_amount,
+            tiffin_allowance=tiffin_amount,
             final_salary=net_salary,
             status=Payroll.STATUS_PAID if cleared else Payroll.STATUS_PENDING,
             notes=(
                 f"Production period ({date_from} to {date_to}): "
                 f"{total_shifts} shifts x Rs{salary_per_shift} = Rs{gross_amount}."
+                + (
+                    f" Tiffin allowance {tiffin.days} day{'' if tiffin.days == 1 else 's'} x "
+                    f"Rs{tiffin.rule.amount_per_day} = Rs{tiffin_amount}."
+                    if tiffin_amount
+                    else ""
+                )
                 + (f" {coverage_note}" if coverage_note else "")
             ),
         ),
@@ -1412,7 +1434,7 @@ def _generate_production_payroll(
             slip_number=slip_number,
             basic=gross_amount,
             hra=Decimal("0"),
-            allowances=Decimal("0"),
+            allowances=tiffin_amount,  # the Tiffin Allowance (production_tiffin.py); added to the net, not the gross
             incentives=Decimal("0"),
             bonuses=bonus_amount,
             ot_amount=Decimal("0"),
@@ -2136,7 +2158,8 @@ def patch_production_payroll(request: Request, p: Payroll) -> Response:
     p.deductions = deductions
     if "notes" in d:
         p.notes = d["notes"]
-    p.final_salary = round_up_rupee(p.gross_salary + p.ot_amount + p.bonus - p.deductions)
+    # the Tiffin Allowance (production_tiffin.py) stays in the NET: it is worked out by the engine, never typed here
+    p.final_salary = round_up_rupee(p.gross_salary + p.ot_amount + p.bonus + (p.tiffin_allowance or 0) - p.deductions)
     with transaction.atomic():
         p.save()
         if slip is not None and ("bonus" in d or "deductions" in d):

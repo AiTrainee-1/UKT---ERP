@@ -510,7 +510,21 @@ def _row_status(p, standing_held: bool) -> str:
     return "in_payroll"
 
 
-SUM_KEYS = ("days", "shifts", "gross", "bonus", "pf", "esi", "tds", "advance", "late", "others", "deductions", "net")
+SUM_KEYS = (
+    "days",
+    "shifts",
+    "gross",
+    "bonus",
+    "tiffin",
+    "pf",
+    "esi",
+    "tds",
+    "advance",
+    "late",
+    "others",
+    "deductions",
+    "net",
+)
 
 
 def _week_figures(p, values: dict, bd: dict | None) -> dict:
@@ -523,6 +537,7 @@ def _week_figures(p, values: dict, bd: dict | None) -> dict:
         "shifts": _num(values.get("shifts")),
         "gross": _num(p.gross_salary),
         "bonus": _num(p.bonus),
+        "tiffin": _num(getattr(p, "tiffin_allowance", 0)),  # production_tiffin.py, inside eSalary and net
         "eSalary": _num(values.get("eSalary")),
         "pf": _num(values.get("pf")),
         "esi": _num(values.get("esi")),
@@ -1087,6 +1102,9 @@ STATEMENT_SUM_KEYS = (
     "absent",
     "late",
     "shifts",
+    "wages",
+    "bonus",
+    "tiffin",
     "eSalary",
     "advance",
     "esi",

@@ -382,6 +382,12 @@ class Payroll(models.Model):
     )
     tds_percent = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True, db_column="tds_percent")
     bonus = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    # Production Tiffin Allowance (owner 2026-12-05, production_tiffin.py): the amount added to the NET for the days of the
+    # row that earned at least the minimum shifts (Settings -> Production Payroll -> Tiffin Allowance), outside the gross
+    # (wages) so PF / ESI / bonus are worked out as before. 0 for every staff row and every row from before the feature.
+    tiffin_allowance = models.DecimalField(
+        max_digits=10, decimal_places=2, default=0, db_default=0, db_column="tiffin_allowance"
+    )
     final_salary = models.DecimalField(max_digits=10, decimal_places=2, db_column="final_salary")
     status = models.TextField(choices=STATUS_CHOICES, default=STATUS_PENDING)
     notes = models.TextField(null=True, blank=True)
@@ -750,6 +756,10 @@ class PayrollSettings(models.Model):
     # above for production payroll (they are no longer read by it); a cycle with no late rules of its own uses the
     # shared prod_late_* values below. NULL = nothing configured yet.
     prod_cycles = models.JSONField(null=True, blank=True, db_column="prod_cycles")
+    # Settings -> Production Payroll -> Tiffin Allowance (owner 2026-12-05, production_tiffin.py): {"enabled", "minShifts",
+    # "amountPerDay", "categories", "updatedAt", "updatedBy"} on the company row. NULL = the built-in default (the company's
+    # rule when it was added: on, 2.00 shifts in a day, Rs 30 a day, Weekly / BiWeekly / Monthly).
+    prod_tiffin = models.JSONField(null=True, blank=True, db_column="prod_tiffin")
 
     # ── Production attendance mode + Late Detection (Settings → Payroll →
     # Production) ─────────────────────────────────────────────────────────

@@ -190,6 +190,8 @@ NEW_SINCE_SNAPSHOT: tuple[tuple[str, str], ...] = (
     # (Staff Payroll -> Bonus, Production Payroll -> Pay & Bonus) until a role sets it
     (r"bonus-settings/staff", "settings.payroll"),
     (r"bonus-settings/production", "settings.production_payroll"),
+    # Production Tiffin Allowance rule (Settings -> Production Payroll -> Tiffin Allowance), 2026-12-05
+    (r"production-tiffin-settings", "settings.production_payroll"),
     # User Management -> Approval Workflow Control -> Factory Manager (Promotion & Increment), 2026-12-04: follows the
     # Approval Workflow Control tab until a role sets it
     (r"salary-approval-settings", "user_management.approval_workflow"),

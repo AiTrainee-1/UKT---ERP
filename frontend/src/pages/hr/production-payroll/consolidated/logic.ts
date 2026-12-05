@@ -26,12 +26,13 @@ import { WORKFLOW_KEY } from "../this-period/logic";
 
 // ── the page's sub-tabs (one row) ─────────────────────────────────────────────
 
-export type ConsolidatedView = "window" | "hold" | "moved" | "history";
-export const CONSOLIDATED_VIEWS: readonly ConsolidatedView[] = ["window", "hold", "moved", "history"];
+export type ConsolidatedView = "window" | "hold" | "tiffin" | "moved" | "history";
+export const CONSOLIDATED_VIEWS: readonly ConsolidatedView[] = ["window", "hold", "tiffin", "moved", "history"];
 
 export const CONSOLIDATED_VIEW_LABEL: Record<ConsolidatedView, string> = {
   window: "This Window",
   hold: "Hold",
+  tiffin: "Tiffin Allowance",
   moved: "Moved out",
   history: "History",
 };
@@ -40,6 +41,7 @@ export const CONSOLIDATED_VIEW_LABEL: Record<ConsolidatedView, string> = {
 export const CONSOLIDATED_VIEW_KEY: Record<ConsolidatedView, string> = {
   window: "production_payroll.payroll.records",
   hold: "production_payroll.hold",
+  tiffin: "production_payroll.tiffin",
   moved: "production_payroll.payroll.moved_out",
   history: "production_payroll.payroll.records",
 };
@@ -54,9 +56,14 @@ export function resolveConsolidatedView(raw: string | undefined): ConsolidatedVi
  * payment batch shown and the old period open on History.
  */
 export const CONSOLIDATED_URL_DEFAULTS: Record<
-  "view" | "window" | "cq" | "cdept" | "cshow" | "hq" | "batch" | "hist" | "layout",
+  "view" | "window" | "cq" | "cdept" | "cshow" | "hq" | "batch" | "hist" | "layout" | "tq" | "tdept" | "tunit" | "tstate",
   string
 > = {
+  // the Tiffin Allowance sub-tab's filters (../tiffin/logic.ts)
+  tq: "",
+  tdept: "",
+  tunit: "",
+  tstate: "",
   view: "window",
   window: "",
   cq: "",

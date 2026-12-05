@@ -157,8 +157,9 @@ export function unassignedNotice(unassigned: number): string | null {
 
 // ── the state of the page, in its address ──────────────────────────────────────
 
-// "salary" is the Excess tab since 2026-11-20 (same value and permission key, so old links and roles keep working)
-export type ProductionTab = "payroll" | "employees" | "salary" | "payslip";
+// "salary" is the Excess tab since 2026-11-20 (same value and permission key, so old links and roles keep working);
+// "tiffin" is the Tiffin Allowance tab (owner 2026-12-05)
+export type ProductionTab = "payroll" | "employees" | "salary" | "tiffin" | "payslip";
 /**
  * The Payroll tab's sub-pages (owner 2026-12-03, as Staff Payroll's): This Period (the period's regular payroll, the old
  * Records), Hold, New Joiners, Skipped, Not Included, Moved out (the workers who moved from this cycle to another, owner
@@ -166,7 +167,7 @@ export type ProductionTab = "payroll" | "employees" | "salary" | "payslip";
  */
 export type ProductionView = "this_period" | "hold" | "new_joiners" | "skipped" | "not_included" | "moved" | "rules";
 
-export const PRODUCTION_TABS: readonly ProductionTab[] = ["payroll", "employees", "salary", "payslip"];
+export const PRODUCTION_TABS: readonly ProductionTab[] = ["payroll", "employees", "salary", "tiffin", "payslip"];
 export const PRODUCTION_VIEWS: readonly ProductionView[] = [
   "this_period",
   "hold",

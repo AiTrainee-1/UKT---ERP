@@ -650,6 +650,7 @@ REPORT_HEADERS = [
     "Shifts",
     "Gross",
     "Excess / bonus",
+    "Tiffin",
     "PF",
     "ESI",
     "TDS",
@@ -711,6 +712,7 @@ def build_report_xlsx(batch: ProductionPaymentBatch, payrolls: list[Payroll]) ->
                 float(p.present_days),
                 float(p.gross_salary),
                 float(p.bonus),
+                float(p.tiffin_allowance or 0),  # production_tiffin.py: inside the NET
                 float(pf),
                 float(esi),
                 float(tds),
@@ -725,7 +727,7 @@ def build_report_xlsx(batch: ProductionPaymentBatch, payrolls: list[Payroll]) ->
         )
     for i, h in enumerate(headers, start=1):
         ws.column_dimensions[ws.cell(row=4, column=i).column_letter].width = 26 if h == "Name" else 14
-    for row in ws.iter_rows(min_row=5, min_col=8, max_col=16):
+    for row in ws.iter_rows(min_row=5, min_col=8, max_col=17):
         for c in row:
             c.number_format = "#,##0.00"
     out = io.BytesIO()

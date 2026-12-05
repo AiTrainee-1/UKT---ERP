@@ -58,6 +58,7 @@ PAYROLL_FIELDS = (
     "tds_deduction",
     "tds_percent",
     "bonus",
+    "tiffin_allowance",
     "final_salary",
     "notes",
     "period_start",
@@ -167,6 +168,8 @@ def _capture(payroll: Payroll, slip: SalarySlip, kind: str) -> dict:
     p = _dump(payroll, PAYROLL_FIELDS)
     s = _dump(slip, SLIP_FIELDS)
     extra = Decimal(str(payroll.ot_amount or 0)) if kind == KIND_STAFF else Decimal("0")
+    # a production row's Tiffin Allowance (production_tiffin.py) is earned pay too: E salary = NET + deductions holds
+    extra += Decimal(str(getattr(payroll, "tiffin_allowance", 0) or 0)) if kind != KIND_STAFF else Decimal("0")
     return {
         "kind": kind,
         "payroll": p,
@@ -484,6 +487,7 @@ _PAYROLL_SUMS = (
     "deductions",
     "tds_deduction",
     "bonus",
+    "tiffin_allowance",
     "final_salary",
 )
 _SLIP_SUMS = (

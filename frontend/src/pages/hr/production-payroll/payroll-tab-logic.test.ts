@@ -15,7 +15,9 @@ describe("the Payroll tab's address keys", () => {
   });
 
   it("keep every other key of the cycle page as it was", () => {
-    const { layout: _layout, pdept: _pdept, ...rest } = PRODUCTION_PAGE_URL_DEFAULTS;
+    // the page's own keys: the table layout, the department, and the Tiffin Allowance tab's filters (2026-12-05)
+    const { layout: _layout, pdept: _pdept, tq: _tq, tdept: _td, tunit: _tu, tstate: _ts, ...rest } =
+      PRODUCTION_PAGE_URL_DEFAULTS;
     const { layout: _old, ...before } = PRODUCTION_URL_DEFAULTS;
     expect(rest).toEqual(before);
   });

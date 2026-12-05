@@ -374,6 +374,7 @@ REPORT_HEADERS = [
     "Gross",
     "OT",
     "Excess / bonus",
+    "Tiffin",
     "PF",
     "ESI",
     "TDS",
@@ -447,6 +448,7 @@ def build_report_xlsx(entries: list[MissedPayroll], kind: str, month: int, year:
                 float(payroll.gross_salary),
                 float(payroll.ot_amount),
                 float(payroll.bonus),
+                float(payroll.tiffin_allowance or 0),  # production_tiffin.py (0 for staff): inside the NET
                 float(slip.pf_deduction),
                 float(slip.esi_deduction),
                 float(payroll.tds_deduction),
@@ -465,7 +467,7 @@ def build_report_xlsx(entries: list[MissedPayroll], kind: str, month: int, year:
         ws.column_dimensions[ws.cell(row=4, column=i).column_letter].width = (
             26 if h in ("Name", "Why missed", "Moved from") else 14
         )
-    for row in ws.iter_rows(min_row=5, min_col=12, max_col=21):
+    for row in ws.iter_rows(min_row=5, min_col=12, max_col=22):
         for c in row:
             c.number_format = "#,##0.00"
     out = io.BytesIO()

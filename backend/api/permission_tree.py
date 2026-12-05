@@ -1268,6 +1268,14 @@ PRODUCTION_PAYROLL = N(
         ],
     ),
     N(
+        "production_payroll.tiffin",
+        "Tiffin Allowance tab (every cycle)",
+        "tab",
+        "Each worker's shifts day by day, the days that earn the Tiffin Allowance and what the payroll holds, with "
+        "exports.",
+        api=["payroll/production/tiffin"],
+    ),
+    N(
         "production_payroll.payslip",
         "Payslip tab (every cycle)",
         "tab",
@@ -2606,6 +2614,13 @@ SETTINGS = N(
             "Salary per shift (the production bonus moved to Settings -> Bonus, whose Production bonus settings follow "
             "it until set).",
             viewCheck=True,
+        ),
+        N(
+            "settings.production_payroll.tiffin",
+            "Tiffin Allowance",
+            "subtab",
+            "The Tiffin Allowance rule: on / off, the minimum shifts in a day, the amount per day and the pay categories.",
+            api=["production-tiffin-settings"],
         ),
         viewCheck=True,
     ),

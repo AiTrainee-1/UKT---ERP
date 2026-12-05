@@ -475,6 +475,22 @@ async function open(
         return { ...base, prodCycles: respond() };
       },
       "/api/payroll/production/next-period": (params) => NEXT[params.get("cycle") ?? ""] as object,
+      // the Tiffin Allowance sub-tab (2026-12-05): its own rule, never saved yet
+      "/api/production-tiffin-settings": () => ({
+        rule: {
+          enabled: true,
+          minShifts: 2,
+          amountPerDay: 30,
+          categories: ["weekly", "biweekly", "monthly"],
+          updatedAt: null,
+          updatedBy: null,
+          isDefault: true,
+          summary: "On: Rs 30.00 a day with 2.00 shifts or more (Weekly, BiWeekly, Monthly)",
+          categoryLabels: {},
+        },
+        companyWide: true,
+        canEdit: true,
+      }),
       // the schedule (2026-12-03): the saved rule's periods, the server's preview of what is typed, Reset and Remove
       "/api/payroll/production/schedule": (params) => {
         const cycle = params.get("cycle") ?? "";
@@ -643,12 +659,12 @@ async function choose(selector: string, value: string) {
   await page!.settle();
 }
 
-const SUB_TABS = ["Overview", "Weekly", "BiWeekly", "Monthly", "Pay & Bonus"];
+const SUB_TABS = ["Overview", "Weekly", "BiWeekly", "Monthly", "Pay & Bonus", "Tiffin Allowance"];
 
 describe("Settings -> Production Payroll", () => {
-  it("opens on the Overview with the five sub-tabs: the chain, each cycle's rule in a line, and nothing to edit", async () => {
+  it("opens on the Overview with the six sub-tabs: the chain, each cycle's rule in a line, and nothing to edit", async () => {
     await open();
-    expect(SUB_TABS.map((n) => !!tabNamed(n))).toEqual([true, true, true, true, true]);
+    expect(SUB_TABS.map((n) => !!tabNamed(n))).toEqual([true, true, true, true, true, true]);
     expect(tabNamed("Late Detection")).toBeUndefined();
     expect(tabNamed("Attendance & Shift")).toBeUndefined();
     expect(tabNamed("Overview")?.getAttribute("aria-selected")).toBe("true");

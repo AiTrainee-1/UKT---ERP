@@ -115,6 +115,7 @@ def production_columns() -> list[dict]:
         _column("absent", "Absent", "days", 1, "attendance"),
         _column("late", "Late", "int", 0.8, "attendance"),
         _column("shifts", "Shifts", "days", 1, "attendance"),
+        _column("tiffin", "Tiffin", "money", 1.1, "earnings"),
         _column("eSalary", "E salary", "money", 1.3, "earnings"),
         _column("advance", "Advance", "money", 1.1, "deductions"),
         _column("esi", "ESI / EF", "money", 1.25, "deductions"),
@@ -240,6 +241,7 @@ def _workflow_remarks(payroll: Payroll, remarks: str) -> str:
 def _production_values(payroll: Payroll, slip, bd, start, end) -> dict:
     emp = payroll.employee
     gross, bonus = dec(payroll.gross_salary), dec(payroll.bonus)
+    tiffin = dec(getattr(payroll, "tiffin_allowance", 0))  # production_tiffin.py; part of E salary and the NET
     pf = dec(slip.pf_deduction) if slip is not None else Decimal("0")
     esi = dec(slip.esi_deduction) if slip is not None else Decimal("0")
     advance = dec(slip.advance_deduction) if slip is not None else Decimal("0")
@@ -283,7 +285,12 @@ def _production_values(payroll: Payroll, slip, bd, start, end) -> dict:
         "absent": absent,
         "late": late,
         "shifts": shifts,
-        "eSalary": money(gross + bonus),
+        # (2026-12-05) the parts of E salary, for the printed Wages Statement (hr-production-salary-statement): the shift
+        # wages, HR's Excess - Detection ("Incentive Amount") and the Tiffin Allowance
+        "wages": money(gross),
+        "bonus": money(bonus),
+        "tiffin": money(tiffin),
+        "eSalary": money(gross + bonus + tiffin),
         "advance": money(advance),
         "esi": money(esi),
         "pf": money(pf),
@@ -390,7 +397,9 @@ def _production_notes() -> list[str]:
         "says PART PERIOD or INCL. CATCH-UP); Shifts is the total shifts "
         "earned in the period (a day earns 0.25 to 1.5); Days worked and Absent count the days of the period; Late counts "
         "the days marked late.",
-        "E salary is the pay for the shifts earned (Shifts x Rate / shift) plus any HR bonus.",
+        "Tiffin is the Tiffin Allowance: the amount per day for every day that earned the minimum shifts (Settings > "
+        "Production Payroll > Tiffin Allowance). E salary is the pay for the shifts earned (Shifts x Rate / shift) plus "
+        "any HR bonus plus Tiffin; PF and ESI are worked out on the shift pay only.",
         "Advance is the advance recovered from this period's pay (an advance balance still owed is not listed).",
         "ESI / EF is the ESI deduction. ESI and PF are deducted only from Co Emp workers (Employees > Co Emp), by the rules "
         "of Settings > PF & ESI, from the first 50% of the period pay. TDS is deducted only from workers on the TDS list: "

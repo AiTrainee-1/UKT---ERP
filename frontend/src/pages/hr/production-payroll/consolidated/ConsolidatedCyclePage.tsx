@@ -25,6 +25,7 @@ import { Pill } from "@/pages/hr/settlement/table-kit";
 import { PeriodError, SetupNeeded, cycleSettingsHref, errorText } from "../CycleNotices";
 import { cycleBlurb, formatPeriod } from "../logic";
 import { MovedOutView } from "../MovedOutView";
+import { TiffinTab } from "../tiffin/TiffinTab";
 import { HistoryView } from "./HistoryView";
 import {
   CONSOLIDATED_URL_DEFAULTS,
@@ -93,6 +94,8 @@ export default function ConsolidatedCyclePage({ cycle }: { cycle: ConsolidatedCy
   }, [urlWindow, around, windows.data, windows.isFetching, list, setUrl]);
 
   const onWindowPage = view === "window" || view === "hold";
+  // the Tiffin Allowance sub-tab follows the window picker too (its own list, not the window's rows)
+  const showsWindow = onWindowPage || view === "tiffin";
   const known = !!window && list.some((w) => sameWindow(w, window));
   const status = useConsolidatedWindow(cycle, onWindowPage && known ? window : null);
   const rows = useConsolidatedRows(cycle, onWindowPage && known ? window : null);
@@ -123,6 +126,8 @@ export default function ConsolidatedCyclePage({ cycle }: { cycle: ConsolidatedCy
     body = <PeriodError error={windows.error} onRetry={() => void windows.refetch()} retrying={windows.isFetching} />;
   } else if (windows.isLoading || !window || !known) {
     body = <PayrollLoader label="Loading the windows" />;
+  } else if (view === "tiffin") {
+    body = <TiffinTab cycle={cycle} period={window} url={url} setUrl={setUrl} />;
   } else if (view === "hold") {
     body = (
       <WindowHoldPage
@@ -225,7 +230,7 @@ export default function ConsolidatedCyclePage({ cycle }: { cycle: ConsolidatedCy
 
           <ViewOnlyTabNote show={viewLocked} />
 
-          {onWindowPage && !setupProblem && list.length > 0 && window && (
+          {showsWindow && !setupProblem && list.length > 0 && window && (
             <WindowPicker
               windows={list}
               window={window}

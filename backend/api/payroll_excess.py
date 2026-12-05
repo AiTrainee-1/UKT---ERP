@@ -319,8 +319,13 @@ def apply_scope(emp_id: int, scope: Scope) -> tuple[Decimal, Decimal] | None:
     amounts = scope_amounts([emp_id], scope).get(emp_id, MonthAmounts())
     before = d2(payroll.final_salary or ZERO)
     bonus = amounts.net
+    # a production row's Tiffin Allowance (production_tiffin.py, 0 on staff rows) stays in the NET
     after = round_up_rupee(
-        d2(payroll.gross_salary or ZERO) + d2(payroll.ot_amount or ZERO) + bonus - d2(payroll.deductions or ZERO)
+        d2(payroll.gross_salary or ZERO)
+        + d2(payroll.ot_amount or ZERO)
+        + bonus
+        + d2(payroll.tiffin_allowance or ZERO)
+        - d2(payroll.deductions or ZERO)
     )
     Payroll.objects.filter(pk=payroll.pk).update(bonus=bonus, final_salary=after)
     slip = SalarySlip.objects.filter(scope.slip_q(), employee_id=emp_id).order_by("-id").first()

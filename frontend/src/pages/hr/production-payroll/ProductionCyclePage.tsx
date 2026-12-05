@@ -37,12 +37,14 @@ import { PayslipTab } from "./PayslipTab";
 import { periodStateOf } from "./period-workflow";
 import { PeriodStateChip } from "./PeriodStateChip";
 import { PeriodPicker } from "./PeriodPicker";
+import { TiffinTab } from "./tiffin/TiffinTab";
 
 // Each tab's own permission key (the same on every cycle page); a key with no setting follows "production_payroll".
 const TAB_KEY: Record<ProductionTab, string> = {
   payroll: "production_payroll.payroll",
   employees: "production_payroll.employees",
   salary: "production_payroll.salary",
+  tiffin: "production_payroll.tiffin",
   payslip: "production_payroll.payslip",
 };
 
@@ -51,6 +53,7 @@ const TAB_LABEL: Record<ProductionTab, string> = {
   payroll: "Payroll",
   employees: "Employees",
   salary: "Excess",
+  tiffin: "Tiffin Allowance",
   payslip: "Payslip",
 };
 
@@ -180,6 +183,8 @@ export default function ProductionCyclePage({ cycle }: { cycle: PayCycle }) {
     body = <EmployeesTab cycle={cycle} period={period} url={url} setUrl={setUrl} onPeriodChange={changePeriod} />;
   } else if (tab === "payslip") {
     body = <PayslipTab cycle={cycle} period={period} url={url} setUrl={setUrl} />;
+  } else if (tab === "tiffin") {
+    body = <TiffinTab cycle={cycle} period={period} url={url} setUrl={setUrl} />;
   } else {
     body = <ExcessTab cycle={cycle} period={period} />;
   }

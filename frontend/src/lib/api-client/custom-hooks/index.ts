@@ -44,6 +44,7 @@ export * from "./production-cycles";
 export * from "./production-payroll-pages";
 // Weekly source of truth (2026-12-04): the Weekly page generates every category; BiWeekly / Monthly consolidate windows
 export * from "./production-consolidation";
+export * from "./production-tiffin";
 export * from "./production-shift-rules";
 export * from "./production-shifts";
 export * from "./shared-endpoints";

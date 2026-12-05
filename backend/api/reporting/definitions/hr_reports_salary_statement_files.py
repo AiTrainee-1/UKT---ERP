@@ -44,6 +44,13 @@ sub totals and unit totals add up the same columns the screen's lines do.
 The Production Salary Statement (hr-production-salary-statement, 2026-11-06: "the same enhancements across all Production
 Payroll pages") is drawn by the very same builders. What differs is a ``StatementLayout``: which columns add up, the
 cards of the totals block and of the Final Summary. Staff is the default layout, so the staff files are unchanged.
+
+The Production Salary Statement's layout also sets (owner 2026-12-05, "match our printed Wages Statement"): its own title
+("Wages Statement From 26-11-2026 To 02-12-2026"), the company's name before each unit's band ("UKTextiles - HO - Head
+Office"), a two-line header with group headings over some columns ("Allowance" over Tiffin Expenses and Incentive Amount,
+"Deductions" over ESI / PF / Advance / Others; every other column's label spans both lines), roomier rows and a wide Sign
+column for the worker's signature. A label with a line break ("26" over "Thu") prints on two lines. Every one of these is
+off in the staff layout.
 """
 
 from __future__ import annotations
@@ -110,6 +117,8 @@ PAD_X = 2.2
 PAD_Y = 1.5
 # Text columns that may wrap, with the widest they are given before wrapping (in ems of the type size)
 WRAP_EMS = {"name": 13.0, "designation": 11.0, "remarks": 8.0, "department": 10.0, "how": 24.0}
+# Columns given at least this width (in ems of the type size) even when empty: the worker's signature
+MIN_EMS = {"sign": 9.0}
 MARGIN = 0.8 * cm
 FOOTER = 1.1 * cm
 _NUMERIC = (CURRENCY, NUMBER, INTEGER, PERCENT, HOURS, MINUTES, DURATION)
@@ -258,6 +267,14 @@ class StatementLayout:
     final_figures: tuple = FINAL_FIGURES
     highlight: str = HIGHLIGHT
     final_highlight: str = FINAL_HIGHLIGHT
+    # (Production, 2026-12-05) the title band's text instead of the report's title; None = the report's title
+    title: str | None = None
+    # written before each unit's name on its band ("UKTextiles - HO - Head Office"); "" = the unit's name alone
+    band_prefix: str = ""
+    # group headings over runs of columns: ((heading, (column key, ...)), ...); the header gets a second line
+    header_groups: tuple = ()
+    # taller worker rows (room to sign in the Sign column)
+    roomy_rows: bool = False
 
 
 def staff_layout() -> StatementLayout:
@@ -267,8 +284,30 @@ def staff_layout() -> StatementLayout:
     return StatementLayout(SUM_KEYS, STATUTORY_SUM_KEYS)
 
 
-def _band_text(line: Line) -> str:
-    return f"{line.text}   {line.count} employee{'' if line.count == 1 else 's'}"
+def _band_text(line: Line, prefix: str = "") -> str:
+    return f"{_band_name(line.text, prefix)}   {line.count} employee{'' if line.count == 1 else 's'}"
+
+
+def _band_name(text: str, prefix: str = "") -> str:
+    """A unit's name on its band, after the company's name when the layout asks for it."""
+    return f"{prefix} - {text}" if prefix else text
+
+
+def _head_label(label: str) -> str:
+    """A header cell's markup: a line break in the label ("26" over "Thu") prints as one."""
+    return "<br/>".join(escape(part) for part in label.split("\n"))
+
+
+def header_plan(cols, groups) -> list[tuple[str, int, int]]:
+    """The group headings over the columns as (heading, first index, last index), in column order; [] = one header line.
+    A group whose columns are not all there, or not side by side, is left out."""
+    keys = [c.key for c in cols]
+    plan = []
+    for heading, members in groups or ():
+        idx = [keys.index(k) for k in members if k in keys]
+        if idx and len(idx) == len(members) and idx == list(range(idx[0], idx[0] + len(idx))):
+            plan.append((heading, idx[0], idx[-1]))
+    return sorted(plan, key=lambda g: g[1])
 
 
 # ── PDF ───────────────────────────────────────────────────────────────────────
@@ -325,6 +364,7 @@ class _UnitTable(Table):
     with the unit's band again, worded "(contd.)" and naming the department that carries on."""
 
     contd_style: ParagraphStyle | None = None
+    head_rows = 1  # the header's lines (2 with group headings)
 
     def split(self, availWidth, availHeight):
         self._calc(availWidth, availHeight)
@@ -332,14 +372,16 @@ class _UnitTable(Table):
         band, department = self._carrying_on(n)
         if band is None:
             return super().split(availWidth, availHeight)
-        self.repeatRows = (0, band)  # the header and the unit's band are copied to the top of the next part ...
+        h = self.head_rows
+        self.repeatRows = (*range(h), band)  # the header and the unit's band are copied to the top of the next part ...
         try:
             parts = super().split(availWidth, availHeight)
         finally:
-            self.repeatRows = 1
+            self.repeatRows = h
         if len(parts) == 2:
             first, rest = parts
-            first.repeatRows = rest.repeatRows = 1
+            first.repeatRows = rest.repeatRows = h
+            first.head_rows = rest.head_rows = h
             original = _first(self._cellvalues[band][0])
             # ... where the band is reworded "(contd.)"
             text = f"<b>{escape(original.title)}</b>&nbsp;&nbsp;(contd.)"
@@ -349,19 +391,19 @@ class _UnitTable(Table):
             cell.title = original.title
             cell.department = department
             # the repeated row is the very list the earlier part draws: reword a copy, not the original
-            row = list(rest._cellvalues[1])
+            row = list(rest._cellvalues[h])
             row[0] = type(row[0])((cell,))
-            rest._cellvalues[1] = row
+            rest._cellvalues[h] = row
         return parts
 
     def _carrying_on(self, n: int) -> tuple[int | None, str]:
         """(the band row of the unit row `n` belongs to, the department carrying on at row `n`) when the next page starts
         inside a unit; (None, "") when it starts a new unit or nothing splits."""
         rows = self._cellvalues
-        if n <= 1 or n >= len(rows) or isinstance(_first(rows[n][0]), _Band):
+        if n <= self.head_rows or n >= len(rows) or isinstance(_first(rows[n][0]), _Band):
             return None, ""
         department, closed = "", isinstance(_first(rows[n][0]), _Heading)
-        for i in range(n - 1, 0, -1):
+        for i in range(n - 1, self.head_rows - 1, -1):
             cell = _first(rows[i][0])
             if isinstance(cell, _Band):
                 if not closed and not department:
@@ -408,7 +450,7 @@ def _measure(cols, lines, size, regular, bold) -> tuple[list[float], list[float]
             widest = max(widest, pdfmetrics.stringWidth(text, font, size))
             if c.key in WRAP_EMS:
                 two = max(two, _two_lines(text, font, size))
-        one = max(header, widest + 2 * PAD_X + 0.6)
+        one = max(header, widest + 2 * PAD_X + 0.6, MIN_EMS.get(c.key, 0.0) * size)
         if c.key in WRAP_EMS:
             two_lines = max(header, two + 2 * PAD_X + 0.6)
             need.append(max(two_lines, min(one, WRAP_EMS[c.key] * size)))
@@ -463,10 +505,14 @@ def unit_chunks(lines: list[Line]) -> list[list[Line]]:
     return chunks
 
 
-def _table(cols, lines, sum_keys, avail, regular, bold, base_style, fit=None) -> list:
+def _table(cols, lines, sum_keys, avail, regular, bold, base_style, fit=None, layout=None) -> list:
     """The flowables of one unit-by-unit table. `fit` = (type size, column widths) shared by several tables, so every
-    unit's page has the same columns."""
+    unit's page has the same columns. `layout`: its group headings, band prefix and roomy rows (None: none of them)."""
     size, widths = fit if fit is not None else fit_columns(cols, lines, avail, regular, bold)
+    groups = header_plan(cols, layout.header_groups) if layout is not None else []
+    prefix = layout.band_prefix if layout is not None else ""
+    roomy = bool(layout is not None and layout.roomy_rows)
+    h = 2 if groups else 1
     leading = round(size * 1.2, 2)
     aligns = [_align(c) for c in cols]
     first_sum = min((i for i, c in enumerate(cols) if c.key in sum_keys), default=len(cols))
@@ -484,25 +530,47 @@ def _table(cols, lines, sum_keys, avail, regular, bold, base_style, fit=None) ->
     s_heading = style("ud", fontName=bold, textColor=BRAND, leftIndent=label_indent)
     s_closing = style("uc", fontName=bold, leftIndent=label_indent)
 
-    data: list[list] = [[Paragraph(escape(c.label), s_head) for c in cols]]
+    span_cmds: list[tuple] = []
+    if groups:
+        # two header lines: a group's heading over its columns, their labels under it; every other column's label spans
+        # both lines
+        top: list = [""] * len(cols)
+        under: list = [""] * len(cols)
+        grouped: set[int] = set()
+        for heading, first, last in groups:
+            top[first] = Paragraph(escape(heading), s_head)
+            span_cmds += [("SPAN", (first, 0), (last, 0)), ("LINEBELOW", (first, 0), (last, 0), 0.5, colors.white)]
+            for i in range(first, last + 1):
+                under[i] = Paragraph(_head_label(cols[i].label), s_head)
+                grouped.add(i)
+        for i, c in enumerate(cols):
+            if i not in grouped:
+                top[i] = Paragraph(_head_label(c.label), s_head)
+                span_cmds.append(("SPAN", (i, 0), (i, 1)))
+        data: list[list] = [top, under]
+        # thin rules between the header's cells, so each label under a group heading reads as its own cell
+        span_cmds.append(("INNERGRID", (0, 0), (-1, 1), 0.25, colors.HexColor("#4B6A8F")))
+    else:
+        data = [[Paragraph(_head_label(c.label), s_head) for c in cols]]
     cmds: list[tuple] = [
-        ("FONTNAME", (0, 1), (-1, -1), regular),
-        ("FONTSIZE", (0, 1), (-1, -1), size),
-        ("LEADING", (0, 1), (-1, -1), leading),
-        ("TEXTCOLOR", (0, 1), (-1, -1), INK),
+        ("FONTNAME", (0, h), (-1, -1), regular),
+        ("FONTSIZE", (0, h), (-1, -1), size),
+        ("LEADING", (0, h), (-1, -1), leading),
+        ("TEXTCOLOR", (0, h), (-1, -1), INK),
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-        ("BACKGROUND", (0, 0), (-1, 0), BRAND),
-        ("LINEBELOW", (0, 0), (-1, 0), 0.25, GRID),
+        ("BACKGROUND", (0, 0), (-1, h - 1), BRAND),
+        ("LINEBELOW", (0, h - 1), (-1, h - 1), 0.25, GRID),
         ("LEFTPADDING", (0, 0), (-1, -1), PAD_X),
         ("RIGHTPADDING", (0, 0), (-1, -1), PAD_X),
         ("TOPPADDING", (0, 0), (-1, -1), PAD_Y),
         ("BOTTOMPADDING", (0, 0), (-1, -1), PAD_Y),
+        *span_cmds,
     ]
     for i, a in enumerate(aligns):
-        cmds.append(("ALIGN", (i, 1), (i, -1), a.upper()))
+        cmds.append(("ALIGN", (i, h), (i, -1), a.upper()))
 
     blank = [""] * len(cols)
-    heights: list[float | None] = [None]  # None = as tall as the row's text
+    heights: list[float | None] = [None] * h  # None = as tall as the row's text
     gap = round(leading + 2 * PAD_Y, 2)  # a blank row is as tall as a one-line row
     last_band, last_heading = 0, 0
     for line in lines:
@@ -514,11 +582,12 @@ def _table(cols, lines, sum_keys, avail, regular, bold, base_style, fit=None) ->
             continue
         cmds.append(("LINEBELOW", (0, r), (-1, r), 0.25, GRID))
         if line.kind == BAND:
+            name = _band_name(line.text, prefix)
             cell = _Band(
-                f"<b>{escape(line.text)}</b>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;{line.count} employee{'' if line.count == 1 else 's'}",
+                f"<b>{escape(name)}</b>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;{line.count} employee{'' if line.count == 1 else 's'}",
                 s_band,
             )
-            cell.title = line.text
+            cell.title = name
             data.append([cell, *blank[1:]])
             cmds += [
                 ("SPAN", (0, r), (-1, r)),
@@ -546,6 +615,8 @@ def _table(cols, lines, sum_keys, avail, regular, bold, base_style, fit=None) ->
                 if _is_zero(c, v):
                     cmds.append(("TEXTCOLOR", (i, r), (i, r), ZERO_INK))
             data.append(row)
+            if roomy:
+                cmds += [("TOPPADDING", (0, r), (-1, r), PAD_Y + 3), ("BOTTOMPADDING", (0, r), (-1, r), PAD_Y + 3)]
             if line.zebra:
                 cmds.append(("BACKGROUND", (0, r), (-1, r), ZEBRA))
             # a band or heading never ends a page: it travels with the first row after it
@@ -574,13 +645,15 @@ def _table(cols, lines, sum_keys, avail, regular, bold, base_style, fit=None) ->
                 cmds.append(("LINEABOVE", (0, r), (-1, r), 0.6, BRAND))
             if line.kind == GRAND:
                 cmds += [("LINEABOVE", (0, r), (-1, r), 1.0, BRAND), ("LINEBELOW", (0, r), (-1, r), 1.0, BRAND)]
-    table = _UnitTable(data, colWidths=widths, rowHeights=heights, repeatRows=1, splitByRow=1)
+    table = _UnitTable(data, colWidths=widths, rowHeights=heights, repeatRows=h, splitByRow=1)
+    table.head_rows = h
     table.setStyle(TableStyle(cmds))
     return [table]
 
 
-def _header(out, avail, regular, bold, rupee_ok, base_style) -> list:
-    """The letterhead and the title band (title left; the filters and "Amounts in ₹" right). No headline figures."""
+def _header(out, avail, regular, bold, rupee_ok, base_style, title_text: str | None = None) -> list:
+    """The letterhead and the title band (title left; the filters and "Amounts in ₹" right). No headline figures.
+    `title_text`: the band's title instead of the report's (the layout's)."""
     co = company()
     story: list = []
     name = Paragraph(escape(co.name), base_style("co", fontName=bold, fontSize=13, leading=15, textColor=BRAND))
@@ -617,7 +690,7 @@ def _header(out, avail, regular, bold, rupee_ok, base_style) -> list:
         [
             [
                 Paragraph(
-                    escape(out.spec.title.upper()),
+                    escape((title_text or out.spec.title).upper()),
                     base_style("t", fontName=bold, fontSize=11.5, leading=14, textColor=colors.white),
                 ),
                 Paragraph(
@@ -724,7 +797,7 @@ def statement_pdf(out, blocks, layout: StatementLayout | None = None) -> bytes:
         return ParagraphStyle(name, **values)
 
     cols = [c for c in out.columns if c.key != "unit"]
-    story = _header(out, avail, regular, bold, rupee_ok, base_style)
+    story = _header(out, avail, regular, bold, rupee_ok, base_style, layout.title)
     lines = statement_lines(blocks, sum_keys, out.totals)
     # no explanatory notes in the file (owner 2026-11-05); each unit ends with its own summary, the statement with the
     # all-units summary (several units) and the signatures
@@ -738,7 +811,7 @@ def statement_pdf(out, blocks, layout: StatementLayout | None = None) -> bytes:
         for i, (chunk, block) in enumerate(zip(chunks, blocks)):
             if i:
                 story.append(PageBreak())
-            story += _table(cols, chunk, sum_keys, avail, regular, bold, base_style, fit=fit)
+            story += _table(cols, chunk, sum_keys, avail, regular, bold, base_style, fit=fit, layout=layout)
             title = f"{block.title} Total"  # e.g. "HO – Head Office Total"
             cards = [
                 Spacer(1, 14),
@@ -767,7 +840,7 @@ def statement_pdf(out, blocks, layout: StatementLayout | None = None) -> bytes:
             recap = [Line(BAND, text="All units", title="All units", count=employees)]
             recap += [Line(UNIT_TOTAL, values=b.total, text=f"{b.title} total") for b in blocks]
             recap += [grand] if grand else []
-            story += _table(cols, recap, sum_keys, avail, regular, bold, base_style, fit=fit)
+            story += _table(cols, recap, sum_keys, avail, regular, bold, base_style, fit=fit, layout=layout)
             closing = [
                 Spacer(1, 14),
                 *_cards(
@@ -859,13 +932,18 @@ X_UNIT_BG, X_UNIT_INK, X_ZERO = "E0E7FF", "312E81", "9AA3AF"
 X_MONEY = "[>=10000000]##\\,##\\,##\\,##0.00;[>=100000]##\\,##\\,##0.00;##,##0.00"
 _X_FORMATS = {CURRENCY: X_MONEY, NUMBER: "0.00", INTEGER: "0", PERCENT: '0.##"%"'}
 _X_CAPS = {"name": 30, "designation": 26, "remarks": 22, "department": 22, "how": 48}
+_X_MIN = {"sign": 22}  # the worker's signature
 
 
 class _Sheet:
     """Writes one unit-by-unit table onto a worksheet."""
 
-    def __init__(self, ws, cols):
+    def __init__(self, ws, cols, layout=None):
         self.ws, self.cols, self.n = ws, cols, len(cols)
+        self.layout = layout
+        self.band_prefix = layout.band_prefix if layout is not None else ""
+        self.roomy = bool(layout is not None and layout.roomy_rows)
+        self.head_rows = 1
         thin = Side(style="thin", color=X_GRID)
         self.border = Border(left=thin, right=thin, top=thin, bottom=thin)
         self.strong_top = Border(left=thin, right=thin, top=Side(style="medium", color=X_BRAND), bottom=thin)
@@ -907,14 +985,40 @@ class _Sheet:
         return r
 
     def header(self):
+        """The column header (two lines when the layout has group headings: the heading merged over its columns, every
+        other label merged down both lines). Returns the header's LAST row."""
         ws = self.ws
-        ws.append([safe_cell(c.label) for c in self.cols])
-        r = ws.max_row
-        for i in range(1, self.n + 1):
-            cell = ws.cell(row=r, column=i)
-            cell.font, cell.fill, cell.border = self.f_head, self.fill["brand"], self.border
-            cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
-        ws.row_dimensions[r].height = 32
+        groups = header_plan(self.cols, self.layout.header_groups) if self.layout is not None else []
+        if groups:
+            grouped = {i for _h, first, last in groups for i in range(first, last + 1)}
+            top = [None if i in grouped else safe_cell(c.label) for i, c in enumerate(self.cols)]
+            for heading, first, _last in groups:
+                top[first] = heading
+            ws.append(top)
+            ws.append([safe_cell(c.label) if i in grouped else None for i, c in enumerate(self.cols)])
+            r = ws.max_row
+            for row in (r - 1, r):
+                for i in range(1, self.n + 1):
+                    cell = ws.cell(row=row, column=i)
+                    cell.font, cell.fill, cell.border = self.f_head, self.fill["brand"], self.border
+                    cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+            for _heading, first, last in groups:
+                if last > first:
+                    ws.merge_cells(start_row=r - 1, start_column=first + 1, end_row=r - 1, end_column=last + 1)
+            for i in range(self.n):
+                if i not in grouped:
+                    ws.merge_cells(start_row=r - 1, start_column=i + 1, end_row=r, end_column=i + 1)
+            ws.row_dimensions[r - 1].height = 20
+            ws.row_dimensions[r].height = 30
+            self.head_rows = 2
+        else:
+            ws.append([safe_cell(c.label) for c in self.cols])
+            r = ws.max_row
+            for i in range(1, self.n + 1):
+                cell = ws.cell(row=r, column=i)
+                cell.font, cell.fill, cell.border = self.f_head, self.fill["brand"], self.border
+                cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+            ws.row_dimensions[r].height = 32
         self.first_band_row = r
         return r
 
@@ -930,7 +1034,7 @@ class _Sheet:
             if ws.max_row > self.first_band_row:  # a later unit: printed from a fresh page (owner 2026-11-05)
                 ws.row_breaks.append(Break(id=ws.max_row))
             values = [None] * self.n
-            values[0] = _band_text(line)
+            values[0] = _band_text(line, self.band_prefix)
             if self.unit_col:
                 values[self.unit_col - 1] = line.unit
             ws.append(values)
@@ -981,6 +1085,8 @@ class _Sheet:
             cell.alignment = Alignment(horizontal=_align(c), vertical="center", wrap_text=wrap)
             if isinstance(cell.value, str):
                 cell.data_type = "s"  # never a formula, even if it starts with = + - @
+        if line.kind == ROW and self.roomy:
+            ws.row_dimensions[r].height = 24  # room to sign
         if line.kind in (HEADING, SUB, UNIT_TOTAL, GRAND):
             ws.cell(row=r, column=self.label_col).alignment = Alignment(horizontal="left", vertical="center")
             if line.kind == GRAND:
@@ -1068,7 +1174,7 @@ class _Sheet:
                     v = line.values.get(c.key)
                     text = _cell_text(c, v)
                     longest = max(longest, len(text))
-            width = max(words + 2, longest + 2)
+            width = max(words + 2, longest + 2, _X_MIN.get(c.key, 0))
             if c.key in _X_CAPS:
                 width = min(width, _X_CAPS[c.key])
             if c.key == "unit":
@@ -1096,11 +1202,11 @@ def _letterhead(ws, sheet: _Sheet, out, title: str, rupee_ok_text: str) -> None:
     sheet.text_row(f"{filt}   |   {rupee_ok_text}", Font(name="Calibri", size=11, bold=True), sheet.fill["soft"])
 
 
-def _print_setup(ws, header_row: int, last_row: int, n: int, footer: str) -> None:
+def _print_setup(ws, header_row: int, last_row: int, n: int, footer: str, head_rows: int = 1) -> None:
     ws.sheet_view.showGridLines = False
     if last_row > header_row:
         ws.auto_filter.ref = f"A{header_row}:{get_column_letter(n)}{last_row}"
-    ws.print_title_rows = f"{header_row}:{header_row}"
+    ws.print_title_rows = f"{header_row - head_rows + 1}:{header_row}"
     ws.page_setup.orientation = "landscape"
     ws.page_setup.paperSize = 8  # A3, as the PDF
     ws.page_setup.fitToWidth = 1
@@ -1127,11 +1233,11 @@ def statement_xlsx(out, blocks, layout: StatementLayout | None = None) -> bytes:
     ws = wb.active
     ws.title = sheet_title(out.spec.title)
     cols = list(out.columns)
-    sheet = _Sheet(ws, cols)
+    sheet = _Sheet(ws, cols, layout)
     lines = statement_lines(blocks, layout.sum_keys, out.totals)
     sheet.widths(lines)
 
-    _letterhead(ws, sheet, out, out.spec.title, money)
+    _letterhead(ws, sheet, out, layout.title or out.spec.title, money)
     stamp = f"Generated {display_date(out.generated_at[:10])} {out.generated_at[11:]} by {out.generated_by}"
     sheet.text_row(stamp, sheet.f_note, merge=False)
     ws.append([])
@@ -1183,7 +1289,7 @@ def statement_xlsx(out, blocks, layout: StatementLayout | None = None) -> bytes:
         )  # fmt: skip
     sheet.signatures(end + 3)
     ws.freeze_panes = f"D{header_row + 1}"
-    _print_setup(ws, header_row, last_row, len(cols), f"{co.name} - {out.spec.title}")
+    _print_setup(ws, header_row, last_row, len(cols), f"{co.name} - {out.spec.title}", sheet.head_rows)
 
     taken = {ws.title}
     for section in out.sections:

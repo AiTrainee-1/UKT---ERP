@@ -896,7 +896,9 @@ class AutomaticAndExportTests(WeeklySourceTestCase):
         data = r.json()
         lines = [row for row in data["rows"] if not row.get("_kind")]
         self.assertEqual([row["code"] for row in lines], ["WSRB"])
-        self.assertEqual(lines[0]["days"], 14)
+        # the fortnight prints one column per day (owner 2026-12-05: the printed Wages Statement), every day paid
+        self.assertEqual([c["key"] for c in data["columns"]][5:19], [f"d{i}" for i in range(1, 15)])
+        self.assertTrue(all(lines[0][f"d{i}"] is not None for i in range(1, 15)))
         self.assertTrue(any("window" in n for n in data["notes"]))
         r = self.client.get(
             "/api/reports/run/hr-production-salary-statement",

@@ -2,8 +2,8 @@ import type { PayCycle } from "@/lib/api-client/custom-hooks";
 import type { SettingMeta } from "./kit/catalog";
 import { CYCLE_INFO, CYCLES, isConsolidated } from "./production-payroll/cycles";
 
-/** The sub-tabs: the read-only Overview, one per pay cycle (its period rule), and Pay & Bonus. */
-export type ProductionPayrollSubTab = "overview" | PayCycle | "payBonus";
+/** The sub-tabs: the read-only Overview, one per pay cycle (its period rule), Pay & Bonus and Tiffin Allowance. */
+export type ProductionPayrollSubTab = "overview" | PayCycle | "payBonus" | "tiffin";
 
 type ProductionSettingMeta = Omit<SettingMeta, "tab"> & { subTab: ProductionPayrollSubTab };
 
@@ -12,6 +12,7 @@ export const PRODUCTION_SECTIONS = {
   shift: "Shifts earned, pay and PF / ESI",
   pay: "Rate for new production employees",
   bonus: "Production statutory bonus",
+  tiffin: "Tiffin Allowance",
 } as const;
 
 /**
@@ -152,6 +153,52 @@ const BLOCKS: ProductionSettingMeta[] = [
     purpose:
       "The production statutory bonus has its own settings now, apart from staff: Settings, Bonus, Production bonus settings (rate, wage ceiling, eligibility limit, minimum days, wage base, leavers, financial year and rounding).",
     keywords: ["bonus", "production bonus", "moved", "where"],
+  },
+  // Tiffin Allowance (owner 2026-12-05, production_tiffin.py): one company-wide rule, saved on its own
+  {
+    id: "tiffin-enabled",
+    subTab: "tiffin",
+    section: S.tiffin,
+    title: "Pay the Tiffin Allowance",
+    purpose:
+      "On: every production payroll generated adds the allowance for each day that earned the minimum shifts. Off: nobody earns it. Payroll already finalized or paid never changes.",
+    keywords: ["tiffin", "tiffin allowance", "tiffen", "food", "meal", "night shift", "allowance", "on", "off"],
+  },
+  {
+    id: "tiffin-min-shifts",
+    subTab: "tiffin",
+    section: S.tiffin,
+    title: "Minimum shifts in a day",
+    purpose:
+      "A day that earns at least this many shifts earns the allowance: 2.00 = a day worker who stays on into the night. The shifts are the ones the wages pay; a day still in progress earns nothing.",
+    keywords: ["tiffin", "minimum shifts", "2 shifts", "night", "eligible day", "earned shifts"],
+  },
+  {
+    id: "tiffin-amount",
+    subTab: "tiffin",
+    section: S.tiffin,
+    title: "Allowance per eligible day",
+    purpose:
+      "The amount paid for each eligible day (₹30 when it was added). It is added to the pay outside the gross, so PF, ESI and the bonus stay on the wages.",
+    keywords: ["tiffin", "amount", "rupees", "per day", "30", "rate"],
+  },
+  {
+    id: "tiffin-categories",
+    subTab: "tiffin",
+    section: S.tiffin,
+    title: "Pay categories",
+    purpose:
+      "The production pay categories that earn it: Weekly, BiWeekly and / or Monthly. A worker in a category left out earns nothing.",
+    keywords: ["tiffin", "weekly", "biweekly", "monthly", "category", "categories", "pay cycle"],
+  },
+  {
+    id: "tiffin-history",
+    subTab: "tiffin",
+    section: S.tiffin,
+    title: "When a change applies",
+    purpose:
+      "A draft week follows the rule saved when it is generated (again); a finalized or paid week keeps the allowance it paid.",
+    keywords: ["tiffin", "regenerate", "finalized", "paid", "history"],
   },
 ];
 

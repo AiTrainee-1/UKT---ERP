@@ -335,7 +335,7 @@ describe("the BiWeekly page", () => {
     ).not.toBeNull();
     // one row of sub-tabs
     const tabs = [...document.body.querySelectorAll('[role="tab"]')].map((t) => text(t.querySelector(".ptab-label")));
-    expect(tabs.map((t) => t.replace(/\(\d+\)$/, ""))).toEqual(["This Window", "Hold", "Moved out", "History"]);
+    expect(tabs.map((t) => t.replace(/\(\d+\)$/, ""))).toEqual(["This Window", "Hold", "Tiffin Allowance", "Moved out", "History"]);
   });
 
   it("opens on the window due next, lists its weeks with their state, each linked to its week on the Weekly page", async () => {

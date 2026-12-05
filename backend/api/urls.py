@@ -275,6 +275,8 @@ from .production_period_workflow_views import (
     production_batches, production_batch, production_batch_statement, production_batch_bank_check,
     production_batch_download_statement, production_batch_download_report, production_batch_download_bank_file,
 )
+# Production Tiffin Allowance (2026-12-05): the rule and the Tiffin Allowance tab of every cycle
+from .production_tiffin_views import production_tiffin_rows, production_tiffin_settings
 from .payroll_insights_views import (
     staff_payroll_details, staff_payroll_issues, staff_payroll_rules,
     production_payroll_details, production_payroll_issues, production_payroll_rules,
@@ -933,6 +935,8 @@ urlpatterns = [
     path("payroll/production/batches", production_batches),
     path("payroll/production/batch", production_batch),
     path("payroll/production/batch/statement", production_batch_statement),
+    path("payroll/production/tiffin", production_tiffin_rows),
+    path("production-tiffin-settings", production_tiffin_settings),
     path("payroll/production/batch/bank-check", production_batch_bank_check),
     path("payroll/production/batch/download/statement", production_batch_download_statement),
     path("payroll/production/batch/download/report", production_batch_download_report),

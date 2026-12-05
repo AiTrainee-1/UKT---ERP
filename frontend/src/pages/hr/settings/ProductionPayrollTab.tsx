@@ -1,6 +1,6 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { CalendarDays, CalendarRange, Factory, IndianRupee, LayoutList } from "lucide-react";
+import { CalendarDays, CalendarRange, Factory, IndianRupee, LayoutList, Soup } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { PillTabs } from "@/components/ui/pill-tabs";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -29,6 +29,7 @@ import { CYCLE_INFO, CYCLES, isConsolidated, type ConsolidatedCycle, type Day } 
 import { PayBonusPanel } from "./production-payroll/PayBonusPanel";
 import { ProductionOverview } from "./production-payroll/ProductionOverview";
 import { ShiftPanel } from "./production-payroll/ShiftPanel";
+import { TiffinPanel } from "./production-payroll/TiffinPanel";
 import {
   cyclePayload,
   payBonusPayload,
@@ -43,6 +44,7 @@ const SUB_TABS: { value: ProductionPayrollSubTab; label: string; icon: ReactNode
   { value: "biweekly", label: "BiWeekly", icon: <CalendarRange size={13} /> },
   { value: "monthly", label: "Monthly", icon: <Factory size={13} /> },
   { value: "payBonus", label: "Pay & Bonus", icon: <IndianRupee size={13} /> },
+  { value: "tiffin", label: "Tiffin Allowance", icon: <Soup size={13} /> },
 ];
 const SUB_TAB_VALUES = SUB_TABS.map((t) => t.value);
 
@@ -193,8 +195,9 @@ export default function ProductionPayrollTab({ readOnly = false }: { readOnly?: 
       "Failed to save Pay & Bonus settings",
     );
 
+  // the Tiffin Allowance sub-tab keeps its own draft and Save (its own API), so it never counts here
   const dirtyOf = (tab: ProductionPayrollSubTab): boolean =>
-    tab === "overview" ? false : tab === "payBonus" ? payBonus.dirty : drafts[tab].dirty;
+    tab === "overview" || tab === "tiffin" ? false : tab === "payBonus" ? payBonus.dirty : drafts[tab].dirty;
   const unsavedElsewhere = SUB_TABS.filter((t) => t.value !== subTab && dirtyOf(t.value)).map((t) => t.label);
 
   return (
@@ -272,6 +275,8 @@ export default function ProductionPayrollTab({ readOnly = false }: { readOnly?: 
               />
             ),
           )}
+
+          {subTab === "tiffin" && <TiffinPanel readOnly={sub.readOnly} />}
 
           {subTab === "payBonus" && (
             <PayBonusPanel

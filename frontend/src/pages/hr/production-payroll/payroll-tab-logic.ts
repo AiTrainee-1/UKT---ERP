@@ -6,6 +6,7 @@
  */
 
 import type { CyclePeriod, PayCycle } from "@/lib/api-client/custom-hooks";
+import { TIFFIN_URL_DEFAULTS } from "./tiffin/logic";
 import { PRODUCTION_URL_DEFAULTS } from "./logic";
 
 /**
@@ -17,6 +18,8 @@ export const PRODUCTION_PAGE_URL_DEFAULTS: Record<string, string> = {
   ...PRODUCTION_URL_DEFAULTS,
   layout: "table",
   pdept: "",
+  // the Tiffin Allowance tab's filters (tiffin/logic.ts)
+  ...TIFFIN_URL_DEFAULTS,
 };
 
 /** The Report Center report the Export menu downloads: Reports > HR Reports > Production Salary Statement. */

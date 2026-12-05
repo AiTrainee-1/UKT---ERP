@@ -56,6 +56,7 @@ export const SETTINGS_SUBTAB_MODULE: Record<string, Record<string, string>> = {
     biweekly: "settings.production_payroll.biweekly",
     monthly: "settings.production_payroll.monthly",
     payBonus: "settings.production_payroll.pay_bonus",
+    tiffin: "settings.production_payroll.tiffin",
   },
   bonus: { staff: "settings.bonus.staff", production: "settings.bonus.production" },
   pf_esi: { staff: "settings.pf_esi.staff", production: "settings.pf_esi.production" },

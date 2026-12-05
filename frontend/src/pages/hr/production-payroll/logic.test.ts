@@ -282,7 +282,7 @@ describe("the page's state in its address", () => {
   });
 
   it("knows its tabs and the Payroll tab's sub-pages, in Staff Payroll's order (owner 2026-12-03)", () => {
-    expect(PRODUCTION_TABS).toEqual(["payroll", "employees", "salary", "payslip"]);
+    expect(PRODUCTION_TABS).toEqual(["payroll", "employees", "salary", "tiffin", "payslip"]);
     expect(PRODUCTION_VIEWS).toEqual([
       "this_period",
       "hold",

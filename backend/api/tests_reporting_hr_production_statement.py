@@ -52,18 +52,25 @@ W2 = (date(2026, 2, 9), date(2026, 2, 15))
 FORTNIGHT = (date(2026, 2, 2), date(2026, 2, 15))
 W1_QS = {"cycle": "weekly", "dateFrom": "2026-02-02", "dateTo": "2026-02-08"}
 
-LABELS = [
-    "SNO", "ID NO", "Name", "Designation", "Rate / Shift", "Days Paid", "Days Worked", "Absent", "Shifts",
-    "Gross Earned", "PF", "ESI", "TDS", "Advance", "Others", "Total Deduction", "NET", "Remarks", "Unit",
+# The printed Wages Statement (owner 2026-12-05): one column per day of the period, the shifts that day earned
+HEAD = ["S.NO", "EmpName", "Designation", "EmpId", "Wages / Shift"]
+TAIL = [
+    "T.Shift", "Tiffin Expenses", "Incentive Amount", "Gross Wages", "ESI", "PF", "Advance", "Others", "Total Deduct",
+    "Net Salary", "Remarks", "Sign", "Unit",
 ]  # fmt: skip
+CATALOG_DAYS = ["26\nThu", "27\nFri", "28\nSat", "29\nSun", "30\nMon", "1\nTue", "2\nWed"]  # a Thursday week
+W1_DAYS = ["2\nMon", "3\nTue", "4\nWed", "5\nThu", "6\nFri", "7\nSat", "8\nSun"]
+LABELS = HEAD + CATALOG_DAYS + TAIL
+W1_LABELS = HEAD + W1_DAYS + TAIL
+DAY_KEYS = [f"d{i}" for i in range(1, 8)]
 KEYS = [
-    "sno", "code", "name", "designation", "rate", "days", "worked", "absent", "shifts", "eSalary", "pf", "esi", "tds",
-    "advance", "others", "totalDeduction", "net", "remarks", "unit",
+    "sno", "name", "designation", "code", "rate", *DAY_KEYS, "shifts", "tiffin", "incentive", "eSalary", "esi", "pf",
+    "advance", "others", "totalDeduction", "net", "remarks", "sign", "unit",
 ]  # fmt: skip
-SUMMED = ["eSalary", "pf", "esi", "tds", "advance", "others", "totalDeduction", "net"]
-# taken straight from Production Payroll > Salary's statement row (ESI, NET and Total Deduction are rounded)
-SAME_KEYS = ["code", "name", "designation", "rate", "days", "worked", "absent", "shifts", "eSalary", "pf", "tds"]
-SAME_KEYS += ["advance", "others", "remarks"]
+SUMMED = [*DAY_KEYS, "shifts", "tiffin", "incentive", "eSalary", "esi", "pf", "advance", "others", "totalDeduction"]
+SUMMED += ["net"]
+# taken straight from Production Payroll > Salary's statement row (ESI, NET and Total Deduction are rounded; Others adds TDS)
+SAME_KEYS = ["code", "name", "designation", "rate", "shifts", "eSalary", "pf", "advance", "remarks"]
 
 CYCLES = {
     "weekly": {"weekStart": "monday"},
@@ -269,9 +276,18 @@ class CatalogTests(_World):
         self.assertEqual([c.key for c in spec.columns], KEYS)
         self.assertEqual([c.key for c in spec.columns if c.total == "sum"], SUMMED)
         types = {c.key: c.type for c in spec.columns}
-        for key in ("days", "worked", "absent", "shifts"):
+        for key in (*DAY_KEYS, "shifts"):
             self.assertEqual(types[key], "number", key)
         self.assertEqual(types["rate"], "currency")
+
+    def test_a_run_prints_its_own_days_and_a_long_window_prints_weeks(self):
+        self.assertEqual([c["label"] for c in self.get()["columns"]], W1_LABELS)
+        heads = P.period_heads(date(2026, 2, 1), date(2026, 2, 28))
+        self.assertEqual(
+            [(key, label) for key, label, _a, _b in heads],
+            [("w1", "Week 1\n1 Feb"), ("w2", "Week 2\n8 Feb"), ("w3", "Week 3\n15 Feb"), ("w4", "Week 4\n22 Feb")],
+        )
+        self.assertEqual(len(P.period_heads(date(2026, 2, 2), date(2026, 2, 15))), 14)  # a fortnight: its 14 days
 
     def test_the_catalog_offers_a_cycle_and_a_pay_period(self):
         r = self.client.get("/api/reports/catalog", **hdr(self.admin))
@@ -317,6 +333,8 @@ class ContentTests(_World):
             v = statement[code]
             for key in SAME_KEYS:
                 self.assertEqual(row[key], v[key] if v[key] != "" else row[key], (code, key))
+            self.assertAlmostEqual(row["others"], v["others"] + v["tds"], 2)
+            self.assertEqual((row["tiffin"], row["incentive"], row["sign"]), (v["tiffin"], v["bonus"], ""))
             self.assertEqual(row["esi"], ceil_rupee(v["esi"]), code)
             self.assertEqual(row["net"], ceil_rupee(v["net"]), code)
             self.assertAlmostEqual(row["totalDeduction"], v["totalDeduction"] - v["esi"] + ceil_rupee(v["esi"]), 2)
@@ -324,18 +342,23 @@ class ContentTests(_World):
     def test_the_known_workers(self):
         rows = by_code(self.get())
         raja, mani, kala, velu = rows["P101"], rows["P102"], rows["P103"], rows["P104"]
-        self.assertEqual(
-            (raja["rate"], raja["days"], raja["worked"], raja["absent"], raja["shifts"]), (500, 7, 6, 1, 6)
-        )
+        self.assertEqual((raja["rate"], raja["shifts"]), (500, 6))
+        self.assertEqual([raja[k] for k in DAY_KEYS], [1, 1, 1, 1, 1, 1, 0])  # absent on the Sunday
+        self.assertEqual([velu[k] for k in DAY_KEYS], [1, 1, 1, 0.5, 1.5, 1, 0])
         self.assertEqual(raja["eSalary"], 3000)
         self.assertEqual((raja["pf"], raja["esi"]), (180, 12))  # ESI 11.25 rounded up
         # 180 + 12; NET 3,000 - 192 = 2,808 (owner 2026-11-10: the engine rounds the ESI up BEFORE taking the deductions
         # off, so the net no longer comes out of 2,808.75 as 2,809)
         self.assertEqual((raja["totalDeduction"], raja["net"]), (192, 2808))
         self.assertEqual((mani["advance"], mani["net"]), (1000, 2000))
-        self.assertEqual((kala["eSalary"], kala["tds"], kala["net"]), (2500, 250, 2250))
+        self.assertEqual((kala["eSalary"], kala["others"], kala["net"]), (2500, 250, 2250))  # TDS 250 in Others
         self.assertEqual((velu["others"], velu["eSalary"], velu["net"]), (250, 3000, 2750))
         self.assertEqual(velu["remarks"], "")
+
+    def test_the_tiffin_allowance_is_its_own_column_inside_gross_wages(self):
+        Payroll.objects.filter(employee=self.raja, period_start=W1[0]).update(tiffin_allowance=Decimal("60.00"))
+        raja = by_code(self.get())["P101"]
+        self.assertEqual((raja["tiffin"], raja["eSalary"]), (60, 3060))
 
     def test_unit_by_unit_head_office_first_no_unit_last_serials_from_1(self):
         body = self.get()
@@ -359,8 +382,8 @@ class ContentTests(_World):
         rows = data_rows(body)
         for key in SUMMED:
             self.assertAlmostEqual(body["totals"][key], sum(r[key] for r in rows), 2, key)
-        self.assertIsNone(body["totals"].get("rate"))  # a rate and the day counts are never added up
-        self.assertIsNone(body["totals"].get("days"))
+        self.assertIsNone(body["totals"].get("rate"))  # a rate is never added up
+        self.assertEqual(body["totals"]["d1"], 6)  # every worker's Monday
         packing = next(r for r in body["rows"] if r["name"] == "Packing Sub total")
         self.assertEqual(packing["net"], 2250 + 2750)
         unit = next(r for r in body["rows"] if r["name"] == "HO – Head Office total")
@@ -373,7 +396,7 @@ class ContentTests(_World):
         notes = " ".join(body["notes"])
         self.assertIn("Production Salary Statement From 02-02-2026 To 08-02-2026 (Weekly pay period)", notes)
         self.assertIn("1 active production employee(s) on the Weekly cycle", notes)
-        self.assertIn("ESI and NET are rounded up", notes)
+        self.assertIn("ESI and Net Salary are rounded up", notes)
 
     def test_the_filters_echo_names_the_period_printed(self):
         body = self.get()
@@ -397,14 +420,13 @@ class ContentTests(_World):
         bd["summary"] = {**bd["summary"], "totalDays": 4, "periodDays": 7}
         SalarySlip.objects.filter(pk=slip.pk).update(breakdown_details=bd)
         selvi = by_code(self.get())["P201"]
-        self.assertEqual(selvi["days"], 4)
         self.assertEqual(selvi["remarks"], "PART PERIOD 4 OF 7 DAYS")
         self.assertEqual(self.statement()["P201"]["days"], 4)  # the Salary tab says the same
         # catch-up days before the period (production_coverage.py) make more days than the period has
         bd["summary"] = {**bd["summary"], "totalDays": 9, "periodDays": 7}
         SalarySlip.objects.filter(pk=slip.pk).update(breakdown_details=bd)
         selvi = by_code(self.get())["P201"]
-        self.assertEqual((selvi["days"], selvi["remarks"]), (9, "9 DAYS INCL. CATCH-UP"))
+        self.assertEqual(selvi["remarks"], "9 DAYS INCL. CATCH-UP")
 
 
 class PeriodTests(_World):
@@ -486,13 +508,19 @@ class ExportTests(_World):
         wb = load_workbook(io.BytesIO(r.content))
         self.assertEqual(wb.sheetnames, ["Production Salary Statement", "PF ESI TDS"])
         ws = wb.active
-        self.assertEqual([c.value for c in ws[HEADER_ROW]], LABELS)
-        cells = [[c.value for c in row] for row in ws.iter_rows(min_row=HEADER_ROW + 1)]
+        # two header rows: the group headings Allowance / Deductions over their columns, every other label merged down
+        top, sub = [c.value for c in ws[HEADER_ROW]], [c.value for c in ws[HEADER_ROW + 1]]
+        self.assertEqual([b if b is not None else a for a, b in zip(top, sub)], W1_LABELS)
+        self.assertEqual(top[W1_LABELS.index("Tiffin Expenses")], "Allowance")
+        self.assertEqual(top[W1_LABELS.index("ESI")], "Deductions")
+        cells = [[c.value for c in row] for row in ws.iter_rows(min_row=HEADER_ROW + 2)]
         firsts = [row[0] for row in cells]
         names = [row[KEYS.index("name")] for row in cells]
-        # each unit opens with its band, the rows carry the screen's figures
-        self.assertIn("HO – Head Office   4 employees", firsts)
-        self.assertIn("U-1 – Unit 1   1 employee", firsts)
+        # each unit opens with its band (after the company's name, as the printed sheet), the rows carry the screen's figures
+        from .reporting.branding import company
+
+        self.assertIn(f"{company().name} - HO – Head Office   4 employees", firsts)
+        self.assertIn(f"{company().name} - U-1 – Unit 1   1 employee", firsts)
         lines = {row[KEYS.index("code")]: row for row in cells if isinstance(row[0], int)}
         for code, want in by_code(screen).items():
             for k, key in enumerate(KEYS):
@@ -507,18 +535,18 @@ class ExportTests(_World):
         self.assertEqual(names[packing + 2], "Weaving")
         # each unit's totals block and Final Summary, the all-units recap, the Final Summary and the signatures
         text = " ".join(str(v) for row in cells for v in row if v is not None)
-        for words in ("HO – Head Office Total", "Total Employees", "Gross Earned", "HO – Head Office: Final Summary",
-                      "All units Total", "Final Summary", "Detection Amount", "Net Pay", "Prepared By", "Checked By",
+        for words in ("HO – Head Office Total", "Total Employees", "Gross Wages", "HO – Head Office: Final Summary",
+                      "All units Total", "Final Summary", "Tiffin Expenses", "Net Pay", "Prepared By", "Checked By",
                       "HRM", "Auditor", "MD"):  # fmt: skip
             self.assertIn(words, text)
         total = next(row for row in cells if row[0] == "TOTAL")
         self.assertEqual(total[KEYS.index("name")], "6 employees in 3 units")
         self.assertAlmostEqual(total[KEYS.index("net")], screen["totals"]["net"], 2)
         header = " ".join(str(c.value) for row in ws.iter_rows(max_row=HEADER_ROW - 1) for c in row if c.value)
-        self.assertIn("PRODUCTION SALARY STATEMENT", header)
+        self.assertIn("WAGES STATEMENT FROM 02-02-2026 TO 08-02-2026", header.upper())
         self.assertIn("Pay period: 02-Feb-2026 to 08-Feb-2026", header)
         self.assertIn("Amounts in ₹", header)
-        self.assertNotIn("Gross Earned is the pay", text)  # no notes in the file
+        self.assertNotIn("Tiffin Expenses is the Tiffin Allowance", text)  # no notes in the file
 
     def test_the_pf_esi_tds_sheet(self):
         ws = load_workbook(io.BytesIO(self.export("xlsx").content))["PF ESI TDS"]
@@ -542,14 +570,15 @@ class ExportTests(_World):
             pages = [re.sub(r"\s+", " ", (p.extract_text() or "").replace("\xa0", " ")) for p in pdf.pages]
             self.assertEqual(round(pdf.pages[0].width), 1191)  # A3 landscape
         text = " ".join(pages)
-        self.assertIn("PRODUCTION SALARY STATEMENT", pages[0])
+        self.assertIn("WAGES STATEMENT FROM 02-02-2026 TO 08-02-2026", pages[0])
         self.assertIn("Pay period: 02-Feb-2026 to 08-Feb-2026", pages[0])
         self.assertIn("HO – Head Office 4 employees", pages[0])
         # each unit on a page of its own, then the all-units page, then the PF / ESI / TDS details
         self.assertTrue(any(p.startswith("U-1 – Unit 1") or "U-1 – Unit 1 1 employee" in p for p in pages[1:]))
         self.assertNotIn("U-1 – Unit 1 1 employee", pages[0])
-        self.assertIn("TOTAL 6 employees in 3 units", text)
-        for words in ("Gross Earned", "Detection Amount", "Net Pay", "Prepared By", "Auditor"):
+        self.assertIn("TOTAL 6 employees in 3", text)
+        for words in ("Allowance", "Deductions", "T.Shift", "Gross Wages", "Tiffin Expenses", "Net Salary", "Sign",
+                      "Net Pay", "Prepared By", "Auditor"):  # fmt: skip
             self.assertIn(words, text)
         self.assertIn("PF, ESI & TDS DETAILS", pages[-1])
         self.assertNotIn("PF, ESI & TDS DETAILS", pages[0])

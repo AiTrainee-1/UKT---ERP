@@ -183,6 +183,9 @@ def _from_row(slip, payroll, v: dict, kind: str) -> SlipFigures:
         earnings.append(("OT Wages", ot))
     if bonus:
         earnings.extend(_bonus_lines(slip, bonus))
+    tiffin = _dec(getattr(payroll, "tiffin_allowance", 0))
+    if tiffin:
+        earnings.append((_tiffin_label(slip), tiffin))
 
     return SlipFigures(
         earnings=earnings,
@@ -203,6 +206,15 @@ def _bonus_lines(slip, bonus: Decimal) -> list[tuple[str, Decimal]]:
         lines = [("Excess (added by HR)", excess)] if excess else []
         return lines + ([("Detection (taken off by HR)", -detection)] if detection else [])
     return [("Bonus", bonus)]
+
+
+def _tiffin_label(slip) -> str:
+    """"Tiffin allowance (3 days x 30.00)" from the slip's breakdown (production_tiffin.py), else just the name."""
+    block = ((getattr(slip, "breakdown_details", None) or {}).get("tiffin")) or {}
+    days, rate = block.get("eligibleDays"), block.get("amountPerDay")
+    if days and rate:
+        return f"Tiffin allowance ({days} day{'' if days == 1 else 's'} x {_dec(rate):,.2f})"
+    return "Tiffin allowance"
 
 
 def _from_slip(slip) -> SlipFigures:
